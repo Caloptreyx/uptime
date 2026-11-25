@@ -1,0 +1,75 @@
+services:
+  timescaledb:
+    image: timescale/timescaledb:latest-pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pulsegrid
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pulsegrid_dev}
+      POSTGRES_DB: pulsegrid
+    ports:
+      - "127.0.0.1:5439:5432"
+    volumes:
+      - pulsegrid_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pulsegrid -d pulsegrid"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  auth:
+    build:
+      context: .
+      dockerfile: Dockerfile.auth
+    restart: unless-stopped
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://pulsegrid:${POSTGRES_PASSWORD:-pulsegrid_dev}@timescaledb:5432/pulsegrid
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-change_me_to_a_long_random_32_byte_secret_string}
+      BETTER_AUTH_URL: ${PUBLIC_URL:-http://localhost:4100}
+      AUTH_PORT: 4101
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:4100}
+
+  server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+      auth:
+        condition: service_started
+    ports:
+      - "4100:4100"
+    environment:
+      DATABASE_URL: postgres://pulsegrid:${POSTGRES_PASSWORD:-pulsegrid_dev}@timescaledb:5432/pulsegrid
+      AUTH_SERVICE_URL: http://auth:4101
+      SERVER_BIND: 0.0.0.0:4100
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:4100}
+      WEB_DIST_DIR: /app/web
+      BOOTSTRAP_WORKER_NAME: ${BOOTSTRAP_WORKER_NAME:-local-probe}
+      BOOTSTRAP_WORKER_REGION: ${BOOTSTRAP_WORKER_REGION:-local}
+      BOOTSTRAP_WORKER_TOKEN: ${BOOTSTRAP_WORKER_TOKEN:-pgw_dev_local_probe_token_change_me}
+      RUST_LOG: ${RUST_LOG:-pulsegrid_server=info,tower_http=info}
+
+  probe:
+    build:
+      context: .
+      dockerfile: Dockerfile.probe
+    restart: unless-stopped
+    depends_on:
+      - server
+    environment:
+      PULSEGRID_SERVER_URL: ws://server:4100/ws/probe
+      PULSEGRID_WORKER_TOKEN: ${BOOTSTRAP_WORKER_TOKEN:-pgw_dev_local_probe_token_change_me}
+      PULSEGRID_REGION: ${BOOTSTRAP_WORKER_REGION:-local}
+      PULSEGRID_SPOOL_PATH: /data/probe.spool.jsonl
+      RUST_LOG: ${RUST_LOG:-pulsegrid_probe=info}
+    volumes:
+      - pulsegrid_probe_spool:/data
+
+volumes:
+  pulsegrid_pgdata:
+  pulsegrid_probe_spool:

@@ -1,0 +1,12 @@
+FROM rust:1.87-slim-bookworm AS builder
+WORKDIR /src
+RUN apt-get update && apt-get install -y pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
+COPY Cargo.toml Cargo.lock* ./
+COPY crates ./crates
+RUN cargo build --release --bin pulsegrid-probe
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y ca-certificates iputils-ping && rm -rf /var/lib/apt/lists/*
+WORKDIR /data
+COPY --from=builder /src/target/release/pulsegrid-probe /usr/local/bin/pulsegrid-probe
+CMD ["pulsegrid-probe"]

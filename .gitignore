@@ -1,0 +1,9 @@
+/target
+/services/auth/node_modules
+/services/auth/dist
+/web/node_modules
+/web/dist
+.env
+*.log
+*.spool.jsonl
+.DS_Store
