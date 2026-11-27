@@ -252,6 +252,11 @@ pub fn build_router(state: AppState) -> Router {
             put(status_pages::update_status_page_monitors),
         )
         .route(
+            "/api/v1/status-pages/{id}/structure",
+            get(status_pages::get_status_page_structure)
+                .put(status_pages::update_status_page_structure),
+        )
+        .route(
             "/api/v1/status-pages/{id}/maintenance",
             post(status_pages::create_maintenance),
         )

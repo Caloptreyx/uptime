@@ -2,6 +2,8 @@ import {
   AlertTriangle,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Lock,
   Moon,
   Rss,
@@ -12,10 +14,148 @@ import { useParams } from "react-router-dom";
 import { ArrowGlyph, BrandMark } from "../components/BrandMark";
 import { StatusBadge } from "../components/StatusBadge";
 import {
+  type DailyUptimeBar,
+  type PublicComponentItem,
+  type PublicSectionItem,
   type PublicStatusLockedPayload,
   type PublicStatusPayload,
   api,
 } from "../lib/api";
+import {
+  isLightColorTheme,
+  resolveDataThemeAttr,
+} from "../lib/status-themes";
+
+function barStatusBucket(uptimePct: number): "up" | "warn" | "down" {
+  if (uptimePct >= 99.5) return "up";
+  if (uptimePct >= 95) return "warn";
+  return "down";
+}
+
+function bucketColor(bucket: "up" | "warn" | "down"): string {
+  return bucket === "up"
+    ? "var(--st-up)"
+    : bucket === "warn"
+      ? "var(--st-warn)"
+      : "var(--st-down)";
+}
+
+function UptimeBarStrip({
+  bars,
+  barStyle,
+  barDays,
+  precision,
+  label,
+  compact = false,
+}: {
+  bars: DailyUptimeBar[];
+  barStyle: string;
+  barDays: number;
+  precision: number;
+  label: string;
+  compact?: boolean;
+}) {
+  const heightCls = compact ? "h-5" : "h-7";
+
+  if (bars.length === 0) {
+    return (
+      <div
+        className={`${heightCls} w-full rounded-[2px]`}
+        style={{ backgroundColor: "var(--p-surface-2)" }}
+        role="img"
+        aria-label={`Daily uptime history for ${label}`}
+      />
+    );
+  }
+
+  if (barStyle === "signal") {
+    return (
+      <div>
+        <div
+          className={`flex ${heightCls} w-full overflow-hidden rounded-[3px]`}
+          role="img"
+          aria-label={`Daily uptime history for ${label}`}
+        >
+          {bars.map((b, idx) => {
+            const cur = barStatusBucket(b.uptime_pct);
+            const prev =
+              idx > 0 ? barStatusBucket(bars[idx - 1].uptime_pct) : cur;
+            return (
+              <div
+                key={b.day}
+                title={`${new Date(b.day).toLocaleDateString()} — ${b.uptime_pct.toFixed(precision)}% (${b.total_checks} checks, avg ${Math.round(b.avg_latency_ms)} ms)`}
+                className="h-full flex-1 opacity-90 transition-opacity hover:opacity-100"
+                style={{
+                  backgroundColor: bucketColor(cur),
+                  borderLeft:
+                    idx > 0 && prev !== cur
+                      ? "1.5px solid var(--p-bg)"
+                      : undefined,
+                }}
+              />
+            );
+          })}
+        </div>
+        {!compact && (
+          <div
+            className="mt-1.5 flex justify-between font-mono text-[12px]"
+            style={{ color: "var(--p-muted)" }}
+          >
+            <span>{Math.min(bars.length, barDays)} days ago</span>
+            <span>Today</span>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const gapCls = barStyle === "blocks" ? "gap-[1.5px]" : "gap-[2.5px]";
+  const radiusCls = barStyle === "blocks" ? "rounded-[1px]" : "rounded-[2px]";
+
+  return (
+    <div>
+      <div
+        className={`flex ${heightCls} items-end ${gapCls}`}
+        role="img"
+        aria-label={`Daily uptime history for ${label}`}
+      >
+        {bars.map((b) => {
+          const cur = barStatusBucket(b.uptime_pct);
+          return (
+            <div
+              key={b.day}
+              title={`${new Date(b.day).toLocaleDateString()} — ${b.uptime_pct.toFixed(precision)}% (${b.total_checks} checks, avg ${Math.round(b.avg_latency_ms)} ms)`}
+              className={`h-full flex-1 ${radiusCls} opacity-85 transition-opacity hover:opacity-100`}
+              style={{ backgroundColor: bucketColor(cur) }}
+            />
+          );
+        })}
+      </div>
+      {!compact && (
+        <div
+          className="mt-1.5 flex justify-between font-mono text-[12px]"
+          style={{ color: "var(--p-muted)" }}
+        >
+          <span>{Math.min(bars.length, barDays)} days ago</span>
+          <span>Today</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function sectionStatusBadge(status: string): string {
+  switch (status) {
+    case "major_outage":
+      return "down";
+    case "degraded_performance":
+      return "degraded";
+    case "under_maintenance":
+      return "maintenance";
+    default:
+      return "up";
+  }
+}
 
 export function PublicStatusPage({
   initialData,
@@ -47,9 +187,27 @@ export function PublicStatusPage({
   const [subscribed, setSubscribed] = useState(false);
   const [subErr, setSubErr] = useState<string | null>(null);
 
-  const [themeOverride, setThemeOverride] = useState<"dark" | "light" | null>(
-    null,
+  // Theme override + system preference tracking
+  const [themeOverride, setThemeOverride] = useState<string | null>(null);
+  const [systemPrefersLight, setSystemPrefersLight] = useState(() =>
+    typeof window !== "undefined"
+      ? window.matchMedia("(prefers-color-scheme: light)").matches
+      : false,
   );
+
+  // Collapsed section map (sectionKey -> boolean)
+  const [collapsedSections, setCollapsedSections] = useState<
+    Record<string, boolean>
+  >({});
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    const listener = (e: MediaQueryListEvent) =>
+      setSystemPrefersLight(e.matches);
+    mq.addEventListener("change", listener);
+    return () => mq.removeEventListener("change", listener);
+  }, []);
 
   const fetchBySlug = useCallback(async (slug: string) => {
     setErr(null);
@@ -91,10 +249,59 @@ export function PublicStatusPage({
     fetchBySlug(routeSlug);
   }, [routeSlug, initialData, initialLocked, fetchBySlug]);
 
+  // Initialize default collapsed state whenever page sections load
+  useEffect(() => {
+    if (!data?.sections) return;
+    const init: Record<string, boolean> = {};
+    for (const sec of data.sections) {
+      const key = sec.id ?? sec.name;
+      init[key] = sec.collapsible && sec.collapsed_by_default;
+    }
+    setCollapsedSections(init);
+  }, [data?.slug, data?.sections]);
+
+  // Apply custom document title and favicon when configured
+  useEffect(() => {
+    if (!data) return;
+    document.title = data.title;
+    if (!data.favicon_url) return;
+    let link = document.querySelector<HTMLLinkElement>("link[rel='icon']");
+    const prevHref = link?.href;
+    if (!link) {
+      link = document.createElement("link");
+      link.rel = "icon";
+      document.head.appendChild(link);
+    }
+    link.href = data.favicon_url;
+    return () => {
+      if (link && prevHref) link.href = prevHref;
+    };
+  }, [data]);
+
   const activeSlug = data?.slug ?? locked?.slug ?? routeSlug;
-  const activeTheme =
-    themeOverride ??
-    ((data?.theme ?? locked?.theme) === "light" ? "light" : "dark");
+  const baseTheme = data?.theme ?? locked?.theme ?? "forest";
+  const effectiveTheme = themeOverride ?? baseTheme;
+  const dataThemeAttr = resolveDataThemeAttr(
+    effectiveTheme,
+    systemPrefersLight,
+  );
+  const currentlyLight = isLightColorTheme(
+    dataThemeAttr ?? (effectiveTheme === "system" && systemPrefersLight ? "light" : "forest"),
+  );
+
+  const toggleLightDark = () => {
+    if (currentlyLight) {
+      setThemeOverride(
+        !isLightColorTheme(baseTheme) && baseTheme !== "system"
+          ? baseTheme
+          : "forest",
+      );
+    } else {
+      setThemeOverride(
+        isLightColorTheme(baseTheme) ? baseTheme : "light",
+      );
+    }
+  };
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -178,7 +385,7 @@ export function PublicStatusPage({
 
     return (
       <div
-        data-theme={activeTheme === "light" ? "light" : undefined}
+        data-theme={dataThemeAttr}
         className="flex min-h-screen items-center justify-center px-5 py-12"
         style={gateStyle}
       >
@@ -261,7 +468,10 @@ export function PublicStatusPage({
     );
   }
 
-  const precision = Math.max(0, Math.min(4, data.uptime_precision ?? 2));
+  const precision = Math.max(0, Math.min(6, data.uptime_precision ?? 2));
+  const layoutTheme = data.layout_theme || "classic";
+  const barStyle = data.bar_style || "bars";
+  const barDays = data.bar_days || 90;
 
   const bannerMap: Record<
     string,
@@ -294,13 +504,33 @@ export function PublicStatusPage({
   };
   const banner = bannerMap[data.overall_status] ?? bannerMap.operational;
 
-  const groups = data.components.reduce<
-    Record<string, typeof data.components>
-  >((acc, comp) => {
-    acc[comp.group_name] = acc[comp.group_name] || [];
-    acc[comp.group_name].push(comp);
-    return acc;
-  }, {});
+  // Use structured sections from API (falling back to grouping components if needed)
+  const sections: PublicSectionItem[] =
+    data.sections && data.sections.length > 0
+      ? data.sections
+      : Object.entries(
+          data.components.reduce<Record<string, PublicComponentItem[]>>(
+            (acc, comp) => {
+              acc[comp.group_name] = acc[comp.group_name] || [];
+              acc[comp.group_name].push(comp);
+              return acc;
+            },
+            {},
+          ),
+        ).map(([name, components], idx) => ({
+          id: null,
+          name,
+          sort_order: idx,
+          collapsible: data.sections_collapsible_default ?? true,
+          collapsed_by_default: data.sections_collapsed_default ?? false,
+          overall_status: "operational",
+          uptime_pct: null,
+          components,
+        }));
+
+  const toggleSection = (key: string) => {
+    setCollapsedSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
 
   const accentStyle: React.CSSProperties = data.accent_color
     ? ({
@@ -311,9 +541,507 @@ export function PublicStatusPage({
       } as React.CSSProperties)
     : { backgroundColor: "var(--p-bg)", color: "var(--p-ink)" };
 
+  const operationalCount = data.components.filter(
+    (c) => c.status === "up",
+  ).length;
+  const uptimeValues = data.components
+    .map((c) => c.uptime_90d)
+    .filter((v): v is number => v != null);
+  const avgOverallUptime =
+    uptimeValues.length > 0
+      ? uptimeValues.reduce((a, b) => a + b, 0) / uptimeValues.length
+      : null;
+
+  const containerWidth =
+    layoutTheme === "spark" ? "max-w-[1040px]" : "max-w-[920px]";
+
+  const renderIncidentsAndMaintenances = () => (
+    <>
+      {data.active_incidents.length > 0 && (
+        <section
+          aria-labelledby="public-active-incidents"
+          className="space-y-3"
+        >
+          <h2
+            id="public-active-incidents"
+            className="text-[18px] font-medium"
+            style={{ color: "var(--st-down)" }}
+          >
+            Active incidents
+          </h2>
+          <div
+            className="divide-y overflow-hidden rounded-[8px] border"
+            style={{
+              borderColor: "var(--st-down-line)",
+              backgroundColor: "var(--st-down-bg)",
+            }}
+          >
+            {data.active_incidents.map((inc) => (
+              <article
+                key={inc.id}
+                className="p-5"
+                style={{ borderColor: "var(--st-down-line)" }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-[16px] font-medium">{inc.title}</h3>
+                  <span
+                    className="rounded-[4px] border px-2 py-0.5 font-mono text-[12px] capitalize"
+                    style={{
+                      color: "var(--st-down)",
+                      borderColor: "var(--st-down-line)",
+                    }}
+                  >
+                    {inc.status}
+                  </span>
+                </div>
+                {inc.cause && (
+                  <p
+                    className="mt-2 text-[15px] leading-[1.55]"
+                    style={{ color: "var(--p-ink)" }}
+                  >
+                    {inc.cause}
+                  </p>
+                )}
+                <p
+                  className="mt-2 font-mono text-[13px]"
+                  style={{ color: "var(--p-muted)" }}
+                >
+                  Started {new Date(inc.started_at).toLocaleString()}
+                </p>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {data.maintenances && data.maintenances.length > 0 && (
+        <section aria-labelledby="public-maintenance" className="space-y-3">
+          <h2
+            id="public-maintenance"
+            className="flex items-center gap-2 text-[18px] font-medium"
+            style={{ color: "var(--st-info)" }}
+          >
+            <CalendarClock className="h-4 w-4" />
+            Scheduled maintenance
+          </h2>
+          <div
+            className="divide-y overflow-hidden rounded-[8px] border"
+            style={{
+              borderColor: "var(--st-info-line)",
+              backgroundColor: "var(--st-info-bg)",
+            }}
+          >
+            {data.maintenances.map((mw) => (
+              <div key={mw.id} className="p-5">
+                <div className="text-[16px] font-medium">{mw.title}</div>
+                {mw.description && (
+                  <p
+                    className="mt-1 text-[14px]"
+                    style={{ color: "var(--p-muted)" }}
+                  >
+                    {mw.description}
+                  </p>
+                )}
+                <div
+                  className="mt-2 font-mono text-[13px]"
+                  style={{ color: "var(--st-info)" }}
+                >
+                  {new Date(mw.starts_at).toLocaleString()} —{" "}
+                  {new Date(mw.ends_at).toLocaleString()}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+    </>
+  );
+
+  const renderSections = () => {
+    if (sections.length === 0) {
+      return (
+        <div
+          className="pg-panel p-8 text-center text-[14px]"
+          style={{ color: "var(--p-muted)" }}
+        >
+          No monitors have been assigned to this status page yet.
+        </div>
+      );
+    }
+
+    // --- SIGNAL LAYOUT: Compact hierarchical dashboard with section rollups ---
+    if (layoutTheme === "signal") {
+      return (
+        <div className="space-y-3">
+          {sections.map((sec) => {
+            const key = sec.id ?? sec.name;
+            const collapsed = sec.collapsible && !!collapsedSections[key];
+            return (
+              <section
+                key={key}
+                className="overflow-hidden rounded-[6px] border"
+                style={{
+                  borderColor: "var(--p-line)",
+                  backgroundColor: "var(--p-surface)",
+                }}
+              >
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 ${
+                    sec.collapsible ? "cursor-pointer select-none" : ""
+                  }`}
+                  onClick={() => sec.collapsible && toggleSection(key)}
+                >
+                  <div className="flex items-center gap-2.5">
+                    {sec.collapsible ? (
+                      collapsed ? (
+                        <ChevronRight
+                          className="h-4 w-4"
+                          style={{ color: "var(--p-muted)" }}
+                        />
+                      ) : (
+                        <ChevronDown
+                          className="h-4 w-4"
+                          style={{ color: "var(--p-muted)" }}
+                        />
+                      )
+                    ) : null}
+                    <h2 className="text-[15px] font-medium">{sec.name}</h2>
+                    <span className="pg-chip font-mono text-[11px]">
+                      {sec.components.length}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    {sec.uptime_pct != null && (
+                      <span
+                        className="font-mono text-[13px] tabular-nums"
+                        style={{ color: "var(--p-muted)" }}
+                      >
+                        {sec.uptime_pct.toFixed(precision)}% uptime
+                      </span>
+                    )}
+                    <StatusBadge status={sectionStatusBadge(sec.overall_status)} />
+                  </div>
+                </div>
+
+                {!collapsed && (
+                  <div
+                    className="divide-y border-t"
+                    style={{
+                      borderColor: "var(--p-line)",
+                      backgroundColor: "var(--p-bg)",
+                    }}
+                  >
+                    {sec.components.map((c) => (
+                      <div
+                        key={c.monitor_id}
+                        className="space-y-2 py-3 pl-9 pr-4"
+                        style={{ borderColor: "var(--p-line)" }}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[14px] font-medium">
+                            {c.name}
+                          </span>
+                          <div className="flex items-center gap-3">
+                            <span
+                              className="font-mono text-[12px] tabular-nums"
+                              style={{ color: "var(--p-muted)" }}
+                            >
+                              {c.uptime_90d != null
+                                ? `${c.uptime_90d.toFixed(precision)}%`
+                                : "—"}
+                            </span>
+                            <StatusBadge status={c.status} />
+                          </div>
+                        </div>
+                        <UptimeBarStrip
+                          bars={c.daily_bars}
+                          barStyle={barStyle}
+                          barDays={barDays}
+                          precision={precision}
+                          label={c.name}
+                          compact
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            );
+          })}
+        </div>
+      );
+    }
+
+    // --- FLAT LAYOUT: Minimalist border-ruled layout with crisp 1px dividers ---
+    if (layoutTheme === "flat") {
+      return (
+        <div className="space-y-8">
+          {sections.map((sec) => {
+            const key = sec.id ?? sec.name;
+            const collapsed = sec.collapsible && !!collapsedSections[key];
+            return (
+              <section key={key} className="space-y-2">
+                <div
+                  className={`flex items-center justify-between border-b pb-2.5 ${
+                    sec.collapsible ? "cursor-pointer select-none" : ""
+                  }`}
+                  style={{ borderColor: "var(--p-line-strong)" }}
+                  onClick={() => sec.collapsible && toggleSection(key)}
+                >
+                  <div className="flex items-center gap-2">
+                    {sec.collapsible &&
+                      (collapsed ? (
+                        <ChevronRight
+                          className="h-4 w-4"
+                          style={{ color: "var(--p-muted)" }}
+                        />
+                      ) : (
+                        <ChevronDown
+                          className="h-4 w-4"
+                          style={{ color: "var(--p-muted)" }}
+                        />
+                      ))}
+                    <h2 className="font-mono text-[13px] font-medium uppercase tracking-[0.06em]">
+                      {sec.name}
+                    </h2>
+                  </div>
+                  <span
+                    className="font-mono text-[12px]"
+                    style={{ color: "var(--p-muted)" }}
+                  >
+                    {sec.uptime_pct != null
+                      ? `${sec.uptime_pct.toFixed(precision)}% · `
+                      : ""}
+                    {barDays}d
+                  </span>
+                </div>
+
+                {!collapsed && (
+                  <div
+                    className="divide-y"
+                    style={{ borderColor: "var(--p-line)" }}
+                  >
+                    {sec.components.map((c) => (
+                      <div
+                        key={c.monitor_id}
+                        className="space-y-2 py-3.5"
+                        style={{ borderColor: "var(--p-line)" }}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[14px] font-medium">
+                            {c.name}
+                          </span>
+                          <div className="flex items-center gap-3">
+                            <span
+                              className="font-mono text-[12px] tabular-nums"
+                              style={{ color: "var(--p-muted)" }}
+                            >
+                              {c.uptime_90d != null
+                                ? `${c.uptime_90d.toFixed(precision)}%`
+                                : "No history"}
+                            </span>
+                            <StatusBadge status={c.status} />
+                          </div>
+                        </div>
+                        <UptimeBarStrip
+                          bars={c.daily_bars}
+                          barStyle={barStyle}
+                          barDays={barDays}
+                          precision={precision}
+                          label={c.name}
+                          compact
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            );
+          })}
+        </div>
+      );
+    }
+
+    // --- SPARK LAYOUT: Compact 2-column grid per category ---
+    if (layoutTheme === "spark") {
+      return (
+        <div className="space-y-6">
+          {sections.map((sec) => {
+            const key = sec.id ?? sec.name;
+            const collapsed = sec.collapsible && !!collapsedSections[key];
+            return (
+              <section key={key} className="space-y-3">
+                <div
+                  className={`flex items-center justify-between ${
+                    sec.collapsible ? "cursor-pointer select-none" : ""
+                  }`}
+                  onClick={() => sec.collapsible && toggleSection(key)}
+                >
+                  <div className="flex items-center gap-2">
+                    {sec.collapsible &&
+                      (collapsed ? (
+                        <ChevronRight
+                          className="h-4 w-4"
+                          style={{ color: "var(--p-muted)" }}
+                        />
+                      ) : (
+                        <ChevronDown
+                          className="h-4 w-4"
+                          style={{ color: "var(--p-muted)" }}
+                        />
+                      ))}
+                    <h2 className="text-[16px] font-medium">{sec.name}</h2>
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    {sec.uptime_pct != null && (
+                      <span
+                        className="font-mono text-[13px] tabular-nums"
+                        style={{ color: "var(--p-muted)" }}
+                      >
+                        {sec.uptime_pct.toFixed(precision)}%
+                      </span>
+                    )}
+                    <StatusBadge status={sectionStatusBadge(sec.overall_status)} />
+                  </div>
+                </div>
+
+                {!collapsed && (
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                    {sec.components.map((c) => (
+                      <div
+                        key={c.monitor_id}
+                        className="pg-panel space-y-2.5 p-4"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-[14px] font-medium">
+                            {c.name}
+                          </span>
+                          <StatusBadge status={c.status} />
+                        </div>
+                        <UptimeBarStrip
+                          bars={c.daily_bars}
+                          barStyle={barStyle}
+                          barDays={barDays}
+                          precision={precision}
+                          label={c.name}
+                          compact
+                        />
+                        <div
+                          className="flex justify-between font-mono text-[12px]"
+                          style={{ color: "var(--p-muted)" }}
+                        >
+                          <span>{barDays}-day uptime</span>
+                          <span className="tabular-nums">
+                            {c.uptime_90d != null
+                              ? `${c.uptime_90d.toFixed(precision)}%`
+                              : "—"}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            );
+          })}
+        </div>
+      );
+    }
+
+    // --- CLASSIC LAYOUT (default) ---
+    return (
+      <div className="space-y-6">
+        {sections.map((sec) => {
+          const key = sec.id ?? sec.name;
+          const collapsed = sec.collapsible && !!collapsedSections[key];
+          return (
+            <section key={key} className="pg-panel overflow-hidden">
+              <div
+                className={`flex items-center justify-between px-5 py-3.5 ${
+                  !collapsed ? "border-b" : ""
+                } ${sec.collapsible ? "cursor-pointer select-none" : ""}`}
+                style={{ borderColor: "var(--p-line)" }}
+                onClick={() => sec.collapsible && toggleSection(key)}
+              >
+                <div className="flex items-center gap-2">
+                  {sec.collapsible &&
+                    (collapsed ? (
+                      <ChevronRight
+                        className="h-4 w-4"
+                        style={{ color: "var(--p-muted)" }}
+                      />
+                    ) : (
+                      <ChevronDown
+                        className="h-4 w-4"
+                        style={{ color: "var(--p-muted)" }}
+                      />
+                    ))}
+                  <h2 className="text-[16px] font-medium">{sec.name}</h2>
+                </div>
+                <div className="flex items-center gap-3">
+                  {collapsed && (
+                    <StatusBadge
+                      status={sectionStatusBadge(sec.overall_status)}
+                    />
+                  )}
+                  <span
+                    className="font-mono text-[13px]"
+                    style={{ color: "var(--p-muted)" }}
+                  >
+                    {barDays}-day history
+                  </span>
+                </div>
+              </div>
+
+              {!collapsed && (
+                <div
+                  className="divide-y"
+                  style={{ borderColor: "var(--p-line)" }}
+                >
+                  {sec.components.map((c) => (
+                    <div
+                      key={c.monitor_id}
+                      className="space-y-3 px-5 py-4"
+                      style={{ borderColor: "var(--p-line)" }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <span className="text-[15px] font-medium">
+                          {c.name}
+                        </span>
+                        <div className="flex items-center gap-3">
+                          <span
+                            className="font-mono text-[13px] tabular-nums"
+                            style={{ color: "var(--p-muted)" }}
+                          >
+                            {c.uptime_90d != null
+                              ? `${c.uptime_90d.toFixed(precision)}% uptime`
+                              : "No history yet"}
+                          </span>
+                          <StatusBadge status={c.status} />
+                        </div>
+                      </div>
+
+                      <UptimeBarStrip
+                        bars={c.daily_bars}
+                        barStyle={barStyle}
+                        barDays={barDays}
+                        precision={precision}
+                        label={c.name}
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          );
+        })}
+      </div>
+    );
+  };
+
   return (
     <div
-      data-theme={activeTheme === "light" ? "light" : undefined}
+      data-theme={dataThemeAttr}
       className="min-h-screen"
       style={accentStyle}
     >
@@ -327,11 +1055,14 @@ export function PublicStatusPage({
       <header
         className="border-b"
         style={{
-          backgroundColor: "var(--p-surface)",
+          backgroundColor:
+            layoutTheme === "flat" ? "var(--p-bg)" : "var(--p-surface)",
           borderColor: "var(--p-line)",
         }}
       >
-        <div className="mx-auto flex max-w-[920px] flex-wrap items-center justify-between gap-4 px-5 py-5 sm:px-8">
+        <div
+          className={`mx-auto flex ${containerWidth} flex-wrap items-center justify-between gap-4 px-5 py-5 sm:px-8`}
+        >
           <div className="flex items-center gap-3">
             {data.logo_url ? (
               <img
@@ -385,18 +1116,16 @@ export function PublicStatusPage({
             )}
             <button
               type="button"
-              onClick={() =>
-                setThemeOverride(activeTheme === "light" ? "dark" : "light")
-              }
+              onClick={toggleLightDark}
               aria-label={
-                activeTheme === "light"
+                currentlyLight
                   ? "Switch to dark appearance"
                   : "Switch to light appearance"
               }
               className="pg-icon-btn border"
               style={{ borderColor: "var(--p-line-strong)" }}
             >
-              {activeTheme === "light" ? (
+              {currentlyLight ? (
                 <Moon className="h-4 w-4" />
               ) : (
                 <Sun className="h-4 w-4" />
@@ -408,7 +1137,7 @@ export function PublicStatusPage({
 
       <main
         id="status-main"
-        className="pg-enter mx-auto max-w-[920px] space-y-8 px-5 py-8 sm:px-8 sm:py-10"
+        className={`pg-enter mx-auto ${containerWidth} space-y-8 px-5 py-8 sm:px-8 sm:py-10`}
       >
         {/* Overall status headline band */}
         <section
@@ -438,249 +1167,90 @@ export function PublicStatusPage({
           </span>
         </section>
 
-        {/* Active Incidents */}
-        {data.active_incidents.length > 0 && (
+        {/* Spark layout KPI strip */}
+        {layoutTheme === "spark" && (
           <section
-            aria-labelledby="public-active-incidents"
-            className="space-y-3"
+            aria-label="Availability overview"
+            className="grid grid-cols-2 gap-3 md:grid-cols-4"
           >
-            <h2
-              id="public-active-incidents"
-              className="text-[18px] font-medium"
-              style={{ color: "var(--st-down)" }}
-            >
-              Active incidents
-            </h2>
-            <div
-              className="divide-y overflow-hidden rounded-[8px] border"
-              style={{
-                borderColor: "var(--st-down-line)",
-                backgroundColor: "var(--st-down-bg)",
-              }}
-            >
-              {data.active_incidents.map((inc) => (
-                <article
-                  key={inc.id}
-                  className="p-5"
-                  style={{ borderColor: "var(--st-down-line)" }}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-[16px] font-medium">{inc.title}</h3>
-                    <span
-                      className="rounded-[4px] border px-2 py-0.5 font-mono text-[12px] capitalize"
-                      style={{
-                        color: "var(--st-down)",
-                        borderColor: "var(--st-down-line)",
-                      }}
-                    >
-                      {inc.status}
-                    </span>
-                  </div>
-                  {inc.cause && (
-                    <p
-                      className="mt-2 text-[15px] leading-[1.55]"
-                      style={{ color: "var(--p-ink)" }}
-                    >
-                      {inc.cause}
-                    </p>
-                  )}
-                  <p
-                    className="mt-2 font-mono text-[13px]"
-                    style={{ color: "var(--p-muted)" }}
-                  >
-                    Started {new Date(inc.started_at).toLocaleString()}
-                  </p>
-                </article>
-              ))}
-            </div>
-          </section>
-        )}
-
-        {/* Scheduled Maintenances */}
-        {data.maintenances && data.maintenances.length > 0 && (
-          <section aria-labelledby="public-maintenance" className="space-y-3">
-            <h2
-              id="public-maintenance"
-              className="flex items-center gap-2 text-[18px] font-medium"
-              style={{ color: "var(--st-info)" }}
-            >
-              <CalendarClock className="h-4 w-4" />
-              Scheduled maintenance
-            </h2>
-            <div
-              className="divide-y overflow-hidden rounded-[8px] border"
-              style={{
-                borderColor: "var(--st-info-line)",
-                backgroundColor: "var(--st-info-bg)",
-              }}
-            >
-              {data.maintenances.map((mw) => (
-                <div key={mw.id} className="p-5">
-                  <div className="text-[16px] font-medium">{mw.title}</div>
-                  {mw.description && (
-                    <p
-                      className="mt-1 text-[14px]"
-                      style={{ color: "var(--p-muted)" }}
-                    >
-                      {mw.description}
-                    </p>
-                  )}
-                  <div
-                    className="mt-2 font-mono text-[13px]"
-                    style={{ color: "var(--st-info)" }}
-                  >
-                    {new Date(mw.starts_at).toLocaleString()} —{" "}
-                    {new Date(mw.ends_at).toLocaleString()}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
-
-        {/* Component Groups with 90-day uptime bars */}
-        {Object.entries(groups).map(([groupName, comps]) => (
-          <section key={groupName} className="pg-panel overflow-hidden">
-            <div
-              className="flex items-center justify-between border-b px-5 py-3.5"
-              style={{ borderColor: "var(--p-line)" }}
-            >
-              <h2 className="text-[16px] font-medium">{groupName}</h2>
-              <span
-                className="font-mono text-[13px]"
+            <div className="pg-panel p-4">
+              <div
+                className="text-[12px] uppercase tracking-[0.05em]"
                 style={{ color: "var(--p-muted)" }}
               >
-                90-day history
-              </span>
+                Operational
+              </div>
+              <div className="mt-1 font-mono text-[22px] font-medium tabular-nums">
+                {operationalCount} / {data.components.length}
+              </div>
             </div>
-
-            <div
-              className="divide-y"
-              style={{ borderColor: "var(--p-line)" }}
-            >
-              {comps.map((c) => (
-                <div
-                  key={c.monitor_id}
-                  className="space-y-3 px-5 py-4"
-                  style={{ borderColor: "var(--p-line)" }}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <span className="text-[15px] font-medium">{c.name}</span>
-                    <div className="flex items-center gap-3">
-                      <span
-                        className="font-mono text-[13px] tabular-nums"
-                        style={{ color: "var(--p-muted)" }}
-                      >
-                        {c.uptime_90d != null
-                          ? `${c.uptime_90d.toFixed(precision)}% uptime`
-                          : "No history yet"}
-                      </span>
-                      <StatusBadge status={c.status} />
-                    </div>
-                  </div>
-
-                  <div>
-                    <div
-                      className="flex h-7 items-end gap-[2px]"
-                      role="img"
-                      aria-label={`Daily uptime history for ${c.name}`}
-                    >
-                      {c.daily_bars.length === 0 ? (
-                        <div
-                          className="h-full w-full rounded-[2px]"
-                          style={{ backgroundColor: "var(--p-surface-2)" }}
-                        />
-                      ) : (
-                        c.daily_bars.map((b) => {
-                          const bg =
-                            b.uptime_pct >= 99.5
-                              ? "var(--st-up)"
-                              : b.uptime_pct >= 95
-                                ? "var(--st-warn)"
-                                : "var(--st-down)";
-                          return (
-                            <div
-                              key={b.day}
-                              title={`${new Date(b.day).toLocaleDateString()} — ${b.uptime_pct.toFixed(precision)}% (${b.total_checks} checks, avg ${Math.round(b.avg_latency_ms)} ms)`}
-                              className="h-full flex-1 rounded-[2px] opacity-85 transition-opacity hover:opacity-100"
-                              style={{ backgroundColor: bg }}
-                            />
-                          );
-                        })
-                      )}
-                    </div>
-                    {c.daily_bars.length > 0 && (
-                      <div
-                        className="mt-1.5 flex justify-between font-mono text-[12px]"
-                        style={{ color: "var(--p-muted)" }}
-                      >
-                        <span>{c.daily_bars.length} days ago</span>
-                        <span>Today</span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-        ))}
-
-        {/* Recent Incidents History */}
-        {data.recent_incidents && data.recent_incidents.length > 0 && (
-          <section
-            aria-labelledby="public-recent-incidents"
-            className="pg-panel overflow-hidden"
-          >
-            <div
-              className="border-b px-5 py-3.5"
-              style={{ borderColor: "var(--p-line)" }}
-            >
-              <h2
-                id="public-recent-incidents"
-                className="text-[16px] font-medium"
+            <div className="pg-panel p-4">
+              <div
+                className="text-[12px] uppercase tracking-[0.05em]"
+                style={{ color: "var(--p-muted)" }}
               >
-                Recent incidents
-              </h2>
+                {barDays}-day average
+              </div>
+              <div
+                className="mt-1 font-mono text-[22px] font-medium tabular-nums"
+                style={{ color: "var(--st-up)" }}
+              >
+                {avgOverallUptime != null
+                  ? `${avgOverallUptime.toFixed(precision)}%`
+                  : "—"}
+              </div>
             </div>
-            <div
-              className="divide-y"
-              style={{ borderColor: "var(--p-line)" }}
-            >
-              {data.recent_incidents.slice(0, 6).map((inc) => (
-                <div
-                  key={inc.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5"
-                  style={{ borderColor: "var(--p-line)" }}
-                >
-                  <div className="min-w-0">
-                    <div className="text-[15px] font-medium">{inc.title}</div>
-                    {inc.cause && (
-                      <div
-                        className="mt-0.5 text-[13px]"
-                        style={{ color: "var(--p-muted)" }}
-                      >
-                        {inc.cause}
-                      </div>
-                    )}
-                  </div>
-                  <div
-                    className="flex items-center gap-3 font-mono text-[12px]"
-                    style={{ color: "var(--p-muted)" }}
-                  >
-                    <span className="capitalize">{inc.status}</span>
-                    <span>{new Date(inc.started_at).toLocaleDateString()}</span>
-                  </div>
-                </div>
-              ))}
+            <div className="pg-panel p-4">
+              <div
+                className="text-[12px] uppercase tracking-[0.05em]"
+                style={{ color: "var(--p-muted)" }}
+              >
+                Active incidents
+              </div>
+              <div
+                className="mt-1 font-mono text-[22px] font-medium tabular-nums"
+                style={{
+                  color:
+                    data.active_incidents.length > 0
+                      ? "var(--st-down)"
+                      : "var(--p-ink)",
+                }}
+              >
+                {data.active_incidents.length}
+              </div>
+            </div>
+            <div className="pg-panel p-4">
+              <div
+                className="text-[12px] uppercase tracking-[0.05em]"
+                style={{ color: "var(--p-muted)" }}
+              >
+                Maintenances
+              </div>
+              <div
+                className="mt-1 font-mono text-[22px] font-medium tabular-nums"
+                style={{ color: "var(--st-info)" }}
+              >
+                {data.maintenances.length}
+              </div>
             </div>
           </section>
         )}
 
-        {/* Subscribe form (Email & Webhook) */}
-        <section className="pg-panel p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        {renderIncidentsAndMaintenances()}
+
+        {renderSections()}
+
+        {/* Subscribe to Updates (Email or Webhook) */}
+        <section
+          aria-labelledby="public-subscribe-heading"
+          className="pg-panel space-y-4 p-6"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h2 className="text-[17px] font-medium">
+              <h2
+                id="public-subscribe-heading"
+                className="text-[17px] font-medium"
+              >
                 Subscribe to incident updates
               </h2>
               <p
@@ -692,62 +1262,82 @@ export function PublicStatusPage({
               </p>
             </div>
             <div
-              className="flex rounded-[6px] border p-1"
-              style={{ borderColor: "var(--p-line)" }}
+              className="inline-flex rounded-[4px] border p-0.5"
+              style={{
+                borderColor: "var(--p-line)",
+                backgroundColor: "var(--p-bg)",
+              }}
             >
-              {(["email", "webhook"] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => {
-                    setSubMode(m);
-                    setSubscribed(false);
-                    setSubErr(null);
-                  }}
-                  className="rounded-[4px] px-3 py-1.5 text-[12px] font-medium capitalize transition"
-                  style={{
-                    backgroundColor:
-                      subMode === m ? "var(--p-active)" : "transparent",
-                    color:
-                      subMode === m ? "var(--p-accent)" : "var(--p-muted)",
-                  }}
-                >
-                  {m}
-                </button>
-              ))}
+              <button
+                type="button"
+                onClick={() => {
+                  setSubMode("email");
+                  setSubscribed(false);
+                  setSubErr(null);
+                }}
+                className="rounded-[3px] px-3 py-1 text-[13px] font-medium transition"
+                style={{
+                  backgroundColor:
+                    subMode === "email" ? "var(--p-surface-2)" : "transparent",
+                  color:
+                    subMode === "email" ? "var(--p-accent)" : "var(--p-muted)",
+                }}
+              >
+                Email
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSubMode("webhook");
+                  setSubscribed(false);
+                  setSubErr(null);
+                }}
+                className="rounded-[3px] px-3 py-1 text-[13px] font-medium transition"
+                style={{
+                  backgroundColor:
+                    subMode === "webhook"
+                      ? "var(--p-surface-2)"
+                      : "transparent",
+                  color:
+                    subMode === "webhook"
+                      ? "var(--p-accent)"
+                      : "var(--p-muted)",
+                }}
+              >
+                Webhook
+              </button>
             </div>
           </div>
 
           {subscribed ? (
-            <p
+            <div
               role="status"
-              className="mt-4 rounded-[4px] border px-4 py-3 text-[14px]"
+              className="rounded-[4px] border px-4 py-3 text-[14px]"
               style={{
-                color: "var(--st-up)",
                 borderColor: "var(--st-up-line)",
                 backgroundColor: "var(--st-up-bg)",
+                color: "var(--st-up)",
               }}
             >
-              Subscribed via {subMode}. You will receive incident updates for{" "}
-              {data.title}.
-            </p>
+              Subscribed. Future incident notices will be delivered via{" "}
+              {subMode === "webhook" ? "JSON webhook" : "email"}.
+            </div>
           ) : subMode === "email" ? (
             <form
               onSubmit={handleSubscribe}
-              className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end"
+              className="flex flex-col gap-3 sm:flex-row sm:items-end"
             >
               <div className="flex-1">
-                <label htmlFor="status-sub-email" className="pg-label">
+                <label htmlFor="sub-email" className="pg-label">
                   Email address
                 </label>
                 <input
-                  id="status-sub-email"
+                  id="sub-email"
                   type="email"
                   required
-                  autoComplete="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@company.example"
+                  placeholder="you@company.com"
                   className="pg-input"
                 />
               </div>
@@ -756,37 +1346,37 @@ export function PublicStatusPage({
                 disabled={submitting}
                 className="pg-btn pg-btn--primary"
               >
-                <span>{submitting ? "Subscribing..." : "Subscribe"}</span>
-                {!submitting && <ArrowGlyph />}
+                <span>{submitting ? "Subscribing" : "Subscribe"}</span>
+                <ArrowGlyph />
               </button>
             </form>
           ) : (
-            <form onSubmit={handleSubscribe} className="mt-4 space-y-3">
+            <form onSubmit={handleSubscribe} className="space-y-3">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label htmlFor="status-sub-webhook" className="pg-label">
-                    Webhook URL
+                  <label htmlFor="sub-webhook-url" className="pg-label">
+                    Webhook URL (HTTPS)
                   </label>
                   <input
-                    id="status-sub-webhook"
+                    id="sub-webhook-url"
                     type="url"
                     required
                     value={webhookUrl}
                     onChange={(e) => setWebhookUrl(e.target.value)}
-                    placeholder="https://ops.example.com/hooks/status"
+                    placeholder="https://ops.example.com/pulsegrid-events"
                     className="pg-input font-mono"
                   />
                 </div>
                 <div>
-                  <label htmlFor="status-sub-secret" className="pg-label">
-                    HMAC-SHA256 signing secret (optional)
+                  <label htmlFor="sub-webhook-secret" className="pg-label">
+                    HMAC signing secret (optional)
                   </label>
                   <input
-                    id="status-sub-secret"
+                    id="sub-webhook-secret"
                     type="text"
                     value={webhookSecret}
                     onChange={(e) => setWebhookSecret(e.target.value)}
-                    placeholder="whsec_..."
+                    placeholder="X-PulseGrid-Signature header key"
                     className="pg-input font-mono"
                   />
                 </div>
@@ -797,16 +1387,16 @@ export function PublicStatusPage({
                 className="pg-btn pg-btn--primary"
               >
                 <span>
-                  {submitting ? "Subscribing..." : "Subscribe webhook"}
+                  {submitting ? "Subscribing" : "Subscribe webhook"}
                 </span>
-                {!submitting && <ArrowGlyph />}
+                <ArrowGlyph />
               </button>
             </form>
           )}
           {subErr && (
             <p
               role="alert"
-              className="mt-2 text-[13px]"
+              className="text-[13px]"
               style={{ color: "var(--st-down)" }}
             >
               {subErr}
@@ -814,15 +1404,65 @@ export function PublicStatusPage({
           )}
         </section>
 
+        {/* Recent Incidents */}
+        {data.recent_incidents.length > 0 && (
+          <section
+            aria-labelledby="public-past-incidents"
+            className="space-y-3"
+          >
+            <h2 id="public-past-incidents" className="text-[18px] font-medium">
+              Past incidents (30 days)
+            </h2>
+            <div className="pg-panel divide-y overflow-hidden">
+              {data.recent_incidents.map((inc) => (
+                <article
+                  key={inc.id}
+                  className="p-5"
+                  style={{ borderColor: "var(--p-line)" }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-[15px] font-medium">{inc.title}</h3>
+                    <span
+                      className="font-mono text-[13px]"
+                      style={{ color: "var(--st-up)" }}
+                    >
+                      Resolved
+                    </span>
+                  </div>
+                  {inc.cause && (
+                    <p
+                      className="mt-1.5 text-[14px]"
+                      style={{ color: "var(--p-muted)" }}
+                    >
+                      {inc.cause}
+                    </p>
+                  )}
+                  <p
+                    className="mt-2 font-mono text-[12px]"
+                    style={{ color: "var(--p-muted)" }}
+                  >
+                    {new Date(inc.started_at).toLocaleString()} —{" "}
+                    {inc.resolved_at
+                      ? new Date(inc.resolved_at).toLocaleString()
+                      : ""}
+                  </p>
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
+
         <footer
-          className="flex flex-wrap items-center justify-between gap-2 border-t pt-6 text-[13px]"
-          style={{
-            borderColor: "var(--p-line)",
-            color: "var(--p-muted)",
-          }}
+          className="space-y-2 border-t pt-6 text-center text-[13px]"
+          style={{ borderColor: "var(--p-line)", color: "var(--p-muted)" }}
         >
-          <span>{data.footer_text || data.title}</span>
-          {!data.hide_powered_by && <span>Monitored with PulseGrid</span>}
+          {data.footer_text && <p>{data.footer_text}</p>}
+          {!data.hide_powered_by && (
+            <div className="flex items-center justify-center gap-2">
+              <BrandMark size={16} />
+              <span>Monitored with PulseGrid</span>
+            </div>
+          )}
         </footer>
       </main>
     </div>

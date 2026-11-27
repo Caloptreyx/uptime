@@ -244,8 +244,14 @@ export interface StatusPageItem {
   description: string | null;
   custom_domain: string | null;
   theme: string;
+  layout_theme: string;
+  bar_style: string;
+  bar_days: number;
+  sections_collapsible_default: boolean;
+  sections_collapsed_default: boolean;
   accent_color: string | null;
   logo_url: string | null;
+  favicon_url: string | null;
   custom_css: string | null;
   footer_text: string | null;
   hide_powered_by: boolean;
@@ -254,6 +260,29 @@ export interface StatusPageItem {
   uptime_precision: number;
   created_at: string;
   updated_at: string;
+}
+
+export interface StatusPageStructureMonitor {
+  monitor_id: string;
+  monitor_name: string;
+  monitor_type: string;
+  status: string;
+  display_name: string | null;
+  sort_order: number;
+}
+
+export interface StatusPageStructureSection {
+  id: string | null;
+  name: string;
+  sort_order: number;
+  collapsible: boolean;
+  collapsed_by_default: boolean;
+  monitors: StatusPageStructureMonitor[];
+}
+
+export interface StatusPageStructureResponse {
+  status_page_id: string;
+  sections: StatusPageStructureSection[];
 }
 
 export interface MaintenanceItem {
@@ -320,14 +349,41 @@ export interface PublicStatusLockedPayload {
   hide_powered_by: boolean;
 }
 
+export interface PublicComponentItem {
+  monitor_id: string;
+  name: string;
+  monitor_type: string;
+  group_name: string;
+  status: string;
+  uptime_90d: number | null;
+  daily_bars: DailyUptimeBar[];
+}
+
+export interface PublicSectionItem {
+  id: string | null;
+  name: string;
+  sort_order: number;
+  collapsible: boolean;
+  collapsed_by_default: boolean;
+  overall_status: string;
+  uptime_pct: number | null;
+  components: PublicComponentItem[];
+}
+
 export interface PublicStatusPayload {
   slug: string;
   title: string;
   description: string | null;
   custom_domain: string | null;
   theme: string;
+  layout_theme: string;
+  bar_style: string;
+  bar_days: number;
+  sections_collapsible_default: boolean;
+  sections_collapsed_default: boolean;
   accent_color: string | null;
   logo_url: string | null;
+  favicon_url: string | null;
   custom_css: string | null;
   footer_text: string | null;
   hide_powered_by: boolean;
@@ -335,15 +391,8 @@ export interface PublicStatusPayload {
   uptime_precision: number;
   overall_status: string;
   updated_at: string;
-  components: Array<{
-    monitor_id: string;
-    name: string;
-    monitor_type: string;
-    group_name: string;
-    status: string;
-    uptime_90d: number | null;
-    daily_bars: DailyUptimeBar[];
-  }>;
+  sections: PublicSectionItem[];
+  components: PublicComponentItem[];
   active_incidents: Array<{
     id: string;
     title: string;

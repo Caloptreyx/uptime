@@ -392,7 +392,7 @@ pub struct CheckResultDto {
     pub metadata: serde_json::Value,
 }
 
-#[derive(Debug, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct DailyUptimeBar {
     pub day: DateTime<Utc>,
     pub total_checks: i64,
