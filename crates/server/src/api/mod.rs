@@ -37,7 +37,7 @@ async fn health(State(state): State<AppState>) -> (StatusCode, Json<serde_json::
             StatusCode::OK,
             Json(serde_json::json!({
                 "ok": true,
-                "service": "pulsegrid-server",
+                "service": "uptime-server",
                 "database": "connected",
                 "db_ms": db_ms,
                 "connected_workers": state.hub.connected_count().await,
@@ -47,7 +47,7 @@ async fn health(State(state): State<AppState>) -> (StatusCode, Json<serde_json::
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({
                 "ok": false,
-                "service": "pulsegrid-server",
+                "service": "uptime-server",
                 "database": "error",
                 "db_ms": db_ms,
                 "error": err.to_string(),
@@ -57,7 +57,7 @@ async fn health(State(state): State<AppState>) -> (StatusCode, Json<serde_json::
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({
                 "ok": false,
-                "service": "pulsegrid-server",
+                "service": "uptime-server",
                 "database": "timeout",
                 "db_ms": db_ms,
             })),

@@ -153,7 +153,7 @@ export function AuthPage({
         <div className="flex items-center gap-3">
           <BrandMark size={28} />
           <span className="text-[18px] font-medium tracking-[-0.02em]">
-            PulseGrid
+            Uptime
           </span>
         </div>
 
@@ -228,7 +228,7 @@ export function AuthPage({
               >
                 {useBackupCode
                   ? "Use one of your saved single-use recovery codes to complete sign-in."
-                  : "Open your TOTP authenticator app and enter the 6-digit code for PulseGrid."}
+                  : "Open your TOTP authenticator app and enter the 6-digit code for Uptime."}
               </p>
 
               <form onSubmit={handleVerifyTwoFactor} className="mt-6 space-y-4">
@@ -323,7 +323,7 @@ export function AuthPage({
               <h2 className="text-[24px] leading-[1.15] tracking-[-0.03em]">
                 {mode === "register"
                   ? "Create an account"
-                  : "Sign in to PulseGrid"}
+                  : "Sign in to Uptime"}
               </h2>
               <p
                 className="mt-2 text-[14px] leading-[1.55]"

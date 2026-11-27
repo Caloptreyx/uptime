@@ -8,4 +8,5 @@
 *.spool.jsonl
 .DS_Store
 .taste-skill/
+*.tsbuildinfo
 

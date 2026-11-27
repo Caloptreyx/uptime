@@ -1,0 +1,105 @@
+# Coolify 1-Click Docker Compose Stack for Uptime
+# Paste directly into Coolify -> New Resource -> Docker Compose,
+# or deploy from GitHub (Caloptreyx/uptime) with Compose Location: /docker-compose.coolify.yml
+
+services:
+  timescaledb:
+    image: timescale/timescaledb:latest-pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: uptime
+      POSTGRES_PASSWORD: ${SERVICE_PASSWORD_POSTGRES}
+      POSTGRES_DB: uptime
+    volumes:
+      - uptime-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U uptime -d uptime"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  auth:
+    image: ghcr.io/caloptreyx/uptime-auth:${UPTIME_VERSION:-latest}
+    restart: unless-stopped
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://uptime:${SERVICE_PASSWORD_POSTGRES}@timescaledb:5432/uptime
+      BETTER_AUTH_SECRET: ${SERVICE_BASE64_AUTHSECRET}
+      BETTER_AUTH_URL: ${SERVICE_URL_SERVER_4100}
+      AUTH_PORT: 4101
+      TWO_FACTOR_ISSUER: ${TWO_FACTOR_ISSUER:-Uptime}
+      DISABLE_PASSWORD_AUTH: ${DISABLE_PASSWORD_AUTH:-false}
+      OIDC_PROVIDER_ID: ${OIDC_PROVIDER_ID:-}
+      OIDC_PROVIDER_NAME: ${OIDC_PROVIDER_NAME:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_DISCOVERY_URL: ${OIDC_DISCOVERY_URL:-}
+      OIDC_AUTH_URL: ${OIDC_AUTH_URL:-}
+      OIDC_TOKEN_URL: ${OIDC_TOKEN_URL:-}
+      OIDC_USERINFO_URL: ${OIDC_USERINFO_URL:-}
+      OIDC_SCOPES: ${OIDC_SCOPES:-}
+      OIDC_PROVIDERS_JSON: ${OIDC_PROVIDERS_JSON:-}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4101/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  server:
+    image: ghcr.io/caloptreyx/uptime-server:${UPTIME_VERSION:-latest}
+    restart: unless-stopped
+    expose:
+      - "4100"
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+      auth:
+        condition: service_healthy
+    environment:
+      SERVICE_URL_SERVER_4100: ${SERVICE_URL_SERVER_4100}
+      DATABASE_URL: postgres://uptime:${SERVICE_PASSWORD_POSTGRES}@timescaledb:5432/uptime
+      AUTH_SERVICE_URL: http://auth:4101
+      SERVER_BIND: 0.0.0.0:4100
+      PUBLIC_URL: ${SERVICE_URL_SERVER_4100}
+      BETTER_AUTH_SECRET: ${SERVICE_BASE64_AUTHSECRET}
+      WEB_DIST_DIR: /app/web
+      BOOTSTRAP_WORKER_NAME: ${BOOTSTRAP_WORKER_NAME:-primary-probe}
+      BOOTSTRAP_WORKER_REGION: ${BOOTSTRAP_WORKER_REGION:-local}
+      BOOTSTRAP_WORKER_TOKEN: ${SERVICE_PASSWORD_WORKERTOKEN}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      RUST_LOG: ${RUST_LOG:-pulsegrid_server=info,tower_http=info}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4100/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  probe:
+    image: ghcr.io/caloptreyx/uptime-probe:${UPTIME_VERSION:-latest}
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    environment:
+      UPTIME_SERVER_URL: ws://server:4100/ws/probe
+      UPTIME_WORKER_TOKEN: ${SERVICE_PASSWORD_WORKERTOKEN}
+      UPTIME_REGION: ${BOOTSTRAP_WORKER_REGION:-local}
+      UPTIME_SPOOL_PATH: /data/probe.spool.jsonl
+      RUST_LOG: ${RUST_LOG:-pulsegrid_probe=info}
+    volumes:
+      - uptime-probe-spool:/data
+
+volumes:
+  uptime-pgdata:
+  uptime-probe-spool:

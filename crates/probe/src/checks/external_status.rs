@@ -18,7 +18,7 @@ pub async fn check_external_status(
     let start = Instant::now();
     let client = match reqwest::Client::builder()
         .timeout(timeout)
-        .user_agent("PulseGrid-Probe/1.0")
+        .user_agent("Uptime-Probe/1.0")
         .build()
     {
         Ok(c) => c,
@@ -99,10 +99,11 @@ fn parse_external_feed(
     let hint = provider_hint.trim().to_lowercase();
     let comp_filter = component_name.map(str::trim).filter(|s| !s.is_empty());
 
-    // 1. PulseGrid /summary.json: { overall_status, components: [{ name, status }] }
-    let is_pulsegrid = hint == "pulsegrid"
+    // 1. Uptime /summary.json: { overall_status, components: [{ name, status }] }
+    let is_uptime = hint == "uptime"
+        || hint == "pulsegrid"
         || (hint == "auto" && json.get("overall_status").and_then(|v| v.as_str()).is_some());
-    if is_pulsegrid {
+    if is_uptime {
         if let Some(target) = comp_filter {
             if let Some(comps) = json.get("components").and_then(|v| v.as_array()) {
                 let matched = comps.iter().find(|c| {
@@ -112,12 +113,12 @@ fn parse_external_feed(
                         .unwrap_or(false)
                 });
                 let Some(c) = matched else {
-                    return Err(format!("component '{target}' not found in PulseGrid feed"));
+                    return Err(format!("component '{target}' not found in Uptime feed"));
                 };
                 let raw_status = c.get("status").and_then(|v| v.as_str()).unwrap_or("pending");
                 let status = map_component_status(raw_status);
                 return Ok(ParsedFeedStatus {
-                    provider: "pulsegrid",
+                    provider: "uptime",
                     status,
                     summary: format!("Component '{}' is {}", target, raw_status),
                     component: Some(target.to_string()),
@@ -127,10 +128,10 @@ fn parse_external_feed(
         let overall = json
             .get("overall_status")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| "missing overall_status in PulseGrid feed".to_string())?;
+            .ok_or_else(|| "missing overall_status in Uptime feed".to_string())?;
         let status = map_overall_status(overall);
         return Ok(ParsedFeedStatus {
-            provider: "pulsegrid",
+            provider: "uptime",
             status,
             summary: format!("External status: {overall}"),
             component: None,

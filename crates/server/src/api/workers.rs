@@ -114,11 +114,11 @@ pub async fn create_worker(
         + "/ws/probe";
 
     let docker_command = format!(
-        "docker run -d --restart unless-stopped --name pulsegrid-probe-{} \\\n  -e PULSEGRID_SERVER_URL=\"{}\" \\\n  -e PULSEGRID_WORKER_TOKEN=\"{}\" \\\n  -e PULSEGRID_REGION=\"{}\" \\\n  ghcr.io/pulsegrid/probe:latest",
+        "docker run -d --restart unless-stopped --name uptime-probe-{} \\\n  -e UPTIME_SERVER_URL=\"{}\" \\\n  -e UPTIME_WORKER_TOKEN=\"{}\" \\\n  -e UPTIME_REGION=\"{}\" \\\n  ghcr.io/caloptreyx/uptime-probe:latest",
         worker.region, ws_url, raw_token, worker.region
     );
     let cli_command = format!(
-        "pulsegrid-probe --server-url \"{}\" --token \"{}\" --region \"{}\"",
+        "uptime-probe --server-url \"{}\" --token \"{}\" --region \"{}\"",
         ws_url, raw_token, worker.region
     );
 

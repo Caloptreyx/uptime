@@ -1,0 +1,64 @@
+# Render Blueprint for Uptime
+# Note: Requires a PostgreSQL database with TimescaleDB extension (e.g. Timescale Cloud, Neon, or self-hosted Postgres+TimescaleDB).
+# Set DATABASE_URL in the Render dashboard for both `uptime-auth` and `uptime-server`.
+
+services:
+  - type: pserv
+    name: uptime-auth
+    runtime: docker
+    dockerfilePath: ./Dockerfile.auth
+    plan: starter
+    healthCheckPath: /health
+    envVars:
+      - key: AUTH_PORT
+        value: "4101"
+      - key: DATABASE_URL
+        sync: false
+      - key: BETTER_AUTH_SECRET
+        generateValue: true
+      - key: BETTER_AUTH_URL
+        sync: false
+      - key: TWO_FACTOR_ISSUER
+        value: Uptime
+
+  - type: web
+    name: uptime-server
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: AUTH_SERVICE_URL
+        fromService:
+          type: pserv
+          name: uptime-auth
+          property: hostport
+      - key: BETTER_AUTH_SECRET
+        fromService:
+          type: pserv
+          name: uptime-auth
+          envVarKey: BETTER_AUTH_SECRET
+      - key: BOOTSTRAP_WORKER_TOKEN
+        generateValue: true
+      - key: BOOTSTRAP_WORKER_REGION
+        value: render
+      - key: WEB_DIST_DIR
+        value: /app/web
+
+  - type: worker
+    name: uptime-probe
+    runtime: docker
+    dockerfilePath: ./Dockerfile.probe
+    plan: starter
+    envVars:
+      - key: UPTIME_SERVER_URL
+        sync: false
+      - key: UPTIME_WORKER_TOKEN
+        fromService:
+          type: web
+          name: uptime-server
+          envVarKey: BOOTSTRAP_WORKER_TOKEN
+      - key: UPTIME_REGION
+        value: render

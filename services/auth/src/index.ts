@@ -2,16 +2,9 @@ import { serve } from "@hono/node-server";
 import { getMigrations } from "better-auth/db/migration";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
-import { auth, enabledAuthProviders, pool } from "./auth.js";
+import { auth, enabledAuthProviders, pool, trustedOrigins } from "./auth.js";
 
 const app = new Hono();
-
-const trustedOrigins = (
-  process.env.CORS_ORIGINS || "http://localhost:5173,http://localhost:4100"
-)
-  .split(",")
-  .map((s) => s.trim())
-  .filter(Boolean);
 
 app.use(
   "/api/auth/*",
@@ -28,7 +21,7 @@ app.use(
 app.get("/health", async (c) => {
   try {
     await pool.query("SELECT 1");
-    return c.json({ ok: true, service: "pulsegrid-auth" });
+    return c.json({ ok: true, service: "uptime-auth" });
   } catch (err) {
     return c.json({ ok: false, error: String(err) }, 500);
   }
@@ -99,20 +92,20 @@ app.on(["POST", "GET", "OPTIONS"], "/api/auth/*", (c) => {
 });
 
 async function bootstrap() {
-  console.log("[pulsegrid-auth] Running Better Auth database migrations...");
+  console.log("[uptime-auth] Running Better Auth database migrations...");
   const { toBeCreated, toBeAdded, runMigrations } = await getMigrations(
     auth.options,
   );
   if (toBeCreated.length > 0 || toBeAdded.length > 0) {
     console.log(
-      `[pulsegrid-auth] Applying schema updates: create=${toBeCreated.length}, alter=${toBeAdded.length}`,
+      `[uptime-auth] Applying schema updates: create=${toBeCreated.length}, alter=${toBeAdded.length}`,
     );
     await runMigrations();
   } else {
-    console.log("[pulsegrid-auth] Auth schema is up to date.");
+    console.log("[uptime-auth] Auth schema is up to date.");
   }
 
-  const port = Number(process.env.AUTH_PORT || 4101);
+  const port = Number(process.env.AUTH_PORT || process.env.PORT || 4101);
   serve(
     {
       fetch: app.fetch,
@@ -121,13 +114,13 @@ async function bootstrap() {
     },
     (info) => {
       console.log(
-        `[pulsegrid-auth] Listening on http://${info.address}:${info.port} (SSO providers: ${enabledAuthProviders.length})`,
+        `[uptime-auth] Listening on http://${info.address}:${info.port} (SSO providers: ${enabledAuthProviders.length})`,
       );
     },
   );
 }
 
 bootstrap().catch((err) => {
-  console.error("[pulsegrid-auth] Fatal startup error:", err);
+  console.error("[uptime-auth] Fatal startup error:", err);
   process.exit(1);
 });

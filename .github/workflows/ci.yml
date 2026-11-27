@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust workspace tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run cargo test
+        run: cargo test --workspace
+
+  web-and-auth:
+    name: Auth & Frontend typecheck + build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Typecheck & build auth service
+        working-directory: services/auth
+        run: |
+          pnpm install --frozen-lockfile || pnpm install
+          pnpm typecheck
+          pnpm build
+      - name: Typecheck & build web dashboard
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile || pnpm install
+          pnpm typecheck
+          pnpm build

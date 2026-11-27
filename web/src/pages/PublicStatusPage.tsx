@@ -1363,7 +1363,7 @@ export function PublicStatusPage({
                     required
                     value={webhookUrl}
                     onChange={(e) => setWebhookUrl(e.target.value)}
-                    placeholder="https://ops.example.com/pulsegrid-events"
+                    placeholder="https://ops.example.com/uptime-events"
                     className="pg-input font-mono"
                   />
                 </div>
@@ -1376,7 +1376,7 @@ export function PublicStatusPage({
                     type="text"
                     value={webhookSecret}
                     onChange={(e) => setWebhookSecret(e.target.value)}
-                    placeholder="X-PulseGrid-Signature header key"
+                    placeholder="X-Uptime-Signature header key"
                     className="pg-input font-mono"
                   />
                 </div>
@@ -1460,7 +1460,7 @@ export function PublicStatusPage({
           {!data.hide_powered_by && (
             <div className="flex items-center justify-center gap-2">
               <BrandMark size={16} />
-              <span>Monitored with PulseGrid</span>
+              <span>Monitored with Uptime</span>
             </div>
           )}
         </footer>

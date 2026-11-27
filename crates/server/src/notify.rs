@@ -264,13 +264,13 @@ pub async fn notify_status_page_subscribers(
                 let mut req = http
                     .post(url)
                     .header("Content-Type", "application/json")
-                    .header("User-Agent", "PulseGrid-StatusWebhook/0.1");
+                    .header("User-Agent", "Uptime-StatusWebhook/1.0");
                 if let Some(secret) = target.webhook_secret.as_deref().filter(|s| !s.is_empty())
                     && let Ok(mut mac) = HmacSha256::new_from_slice(secret.as_bytes())
                 {
                     mac.update(&body);
                     let sig = hex::encode(mac.finalize().into_bytes());
-                    req = req.header("X-PulseGrid-Signature", format!("sha256={sig}"));
+                    req = req.header("X-Uptime-Signature", format!("sha256={sig}"));
                 }
                 match req.body(body).send().await {
                     Ok(resp) if resp.status().is_success() => {
@@ -399,7 +399,7 @@ async fn send_discord(
         _ => 0x7EC8E3u32,
     };
     let payload = serde_json::json!({
-        "username": "PulseGrid",
+        "username": "Uptime",
         "embeds": [{
             "title": event.title,
             "description": event.message,
@@ -493,7 +493,7 @@ async fn send_webhook(
     let mut req = http
         .post(url)
         .header("Content-Type", "application/json")
-        .header("User-Agent", "PulseGrid-Webhook/0.1");
+        .header("User-Agent", "Uptime-Webhook/1.0");
 
     if let Some(secret) = config.get("secret").and_then(|v| v.as_str())
         && !secret.is_empty()
@@ -501,7 +501,7 @@ async fn send_webhook(
         let mut mac = HmacSha256::new_from_slice(secret.as_bytes())?;
         mac.update(&body);
         let sig = hex::encode(mac.finalize().into_bytes());
-        req = req.header("X-PulseGrid-Signature", format!("sha256={sig}"));
+        req = req.header("X-Uptime-Signature", format!("sha256={sig}"));
     }
 
     let resp = req.body(body).send().await?;
@@ -566,7 +566,7 @@ async fn send_smtp(config: &serde_json::Value, event: &AlertEvent) -> anyhow::Re
     let email = Message::builder()
         .from(from.parse()?)
         .to(to.parse()?)
-        .subject(format!("[PulseGrid] {}", event.title))
+        .subject(format!("[Uptime] {}", event.title))
         .header(ContentType::TEXT_PLAIN)
         .body(format!(
             "Monitor: {}\nStatus: {}\nRegion: {}\n\n{}",
@@ -624,7 +624,7 @@ async fn send_apprise(
     };
 
     let mut payload = serde_json::json!({
-        "title": format!("[PulseGrid] {}", event.title),
+        "title": format!("[Uptime] {}", event.title),
         "body": format!(
             "{}\nMonitor: {} ({})",
             event.message,

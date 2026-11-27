@@ -82,7 +82,7 @@ export function AdminPage({ currentUserId }: { currentUserId: string }) {
           style={{ color: "var(--p-muted)" }}
         >
           Manage users, organizations, global probes, and check volume across
-          this PulseGrid instance.
+          this Uptime instance.
         </p>
       </div>
 

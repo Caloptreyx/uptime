@@ -301,6 +301,15 @@ impl FromRequestParts<AppState> for AuthContext {
 /// Transparently reverse-proxies `/api/auth/*` to the Better Auth service so the browser
 /// communicates with a single origin and receives first-party HttpOnly session cookies.
 pub async fn proxy_better_auth(State(state): State<AppState>, req: Request) -> Response {
+    static PROXY_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = PROXY_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(15))
+            .build()
+            .expect("build auth proxy client")
+    });
+
     let method = req.method().clone();
     let path_and_query = req
         .uri()
@@ -309,9 +318,13 @@ pub async fn proxy_better_auth(State(state): State<AppState>, req: Request) -> R
         .unwrap_or("/api/auth");
     let target_url = format!("{}{}", state.config.auth_service_url, path_and_query);
 
-    let mut builder = state.http.request(method, &target_url);
+    let has_forwarded_host = req.headers().contains_key("x-forwarded-host");
+    let mut builder = client.request(method, &target_url);
     for (name, value) in req.headers() {
         if name == HOST {
+            if !has_forwarded_host {
+                builder = builder.header("x-forwarded-host", value);
+            }
             continue;
         }
         builder = builder.header(name, value);

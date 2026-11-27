@@ -1814,7 +1814,7 @@ export function StatusPagesPage() {
                 className="h-4 w-4 accent-[#c6f19d]"
               />
               <span style={{ color: "var(--p-muted)" }}>
-                Hide &ldquo;Monitored with PulseGrid&rdquo; credit
+                Hide &ldquo;Monitored with Uptime&rdquo; credit
               </span>
             </label>
             {editingPage.password_protected && (

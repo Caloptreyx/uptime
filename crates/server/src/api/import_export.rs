@@ -474,7 +474,7 @@ pub fn parse_imported_monitors(
     let format = match requested_format.trim().to_lowercase().as_str() {
         "uptime_kuma" | "kuma" => "uptime_kuma".to_string(),
         "uptimekit" => "uptimekit".to_string(),
-        "pulsegrid" => "pulsegrid".to_string(),
+        "uptime" | "pulsegrid" => "uptime".to_string(),
         _ => detect_import_format(payload)?,
     };
 
@@ -482,12 +482,12 @@ pub fn parse_imported_monitors(
     let mut skipped = Vec::new();
 
     match format.as_str() {
-        "pulsegrid" => {
+        "uptime" | "pulsegrid" => {
             let list = payload
                 .get("monitors")
                 .and_then(|v| v.as_array())
                 .or_else(|| payload.as_array())
-                .ok_or_else(|| "expected a PulseGrid JSON object with 'monitors' array".to_string())?;
+                .ok_or_else(|| "expected an Uptime JSON object with 'monitors' array".to_string())?;
 
             for (idx, item) in list.iter().enumerate() {
                 match serde_json::from_value::<DeclarativeMonitorSpec>(item.clone()) {
@@ -504,7 +504,7 @@ pub fn parse_imported_monitors(
                             .and_then(|v| v.as_str())
                             .map(String::from)
                             .unwrap_or_else(|| format!("Monitor #{}", idx + 1)),
-                        reason: format!("invalid PulseGrid monitor schema: {e}"),
+                        reason: format!("invalid Uptime monitor schema: {e}"),
                     }),
                 }
             }

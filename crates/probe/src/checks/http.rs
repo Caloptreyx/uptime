@@ -168,7 +168,7 @@ pub async fn execute_http_raw(
         .timeout(timeout)
         .redirect(redirect_policy)
         .danger_accept_invalid_certs(!cfg.verify_tls)
-        .user_agent("PulseGrid-Probe/0.1")
+        .user_agent("Uptime-Probe/1.0")
         .build()
         .map_err(|e| (start.elapsed().as_secs_f32() * 1000.0, format!("http client error: {e}")))?;
 

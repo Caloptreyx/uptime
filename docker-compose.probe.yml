@@ -1,0 +1,24 @@
+# Standalone Remote Regional Probe Stack
+# Deploy on any VPS, Coolify server, or Docker host to monitor from additional regions.
+#
+# Required env vars:
+#   UPTIME_SERVER_URL=wss://uptime.example.com/ws/probe
+#   UPTIME_WORKER_TOKEN=pgw_...
+#   UPTIME_REGION=eu-central
+
+services:
+  probe:
+    image: ghcr.io/caloptreyx/uptime-probe:${UPTIME_VERSION:-latest}
+    restart: unless-stopped
+    environment:
+      UPTIME_SERVER_URL: ${UPTIME_SERVER_URL:?Set UPTIME_SERVER_URL (e.g. wss://uptime.example.com/ws/probe)}
+      UPTIME_WORKER_TOKEN: ${UPTIME_WORKER_TOKEN:?Set UPTIME_WORKER_TOKEN from the Workers page}
+      UPTIME_REGION: ${UPTIME_REGION:-remote}
+      UPTIME_SPOOL_PATH: /data/probe.spool.jsonl
+      UPTIME_MAX_CONCURRENCY: ${UPTIME_MAX_CONCURRENCY:-64}
+      RUST_LOG: ${RUST_LOG:-pulsegrid_probe=info}
+    volumes:
+      - uptime_probe_spool:/data
+
+volumes:
+  uptime_probe_spool:

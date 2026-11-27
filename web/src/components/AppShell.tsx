@@ -119,7 +119,7 @@ export function AppShell({
               className="text-[16px] font-medium leading-tight tracking-[-0.02em]"
               style={{ color: "var(--p-ink)" }}
             >
-              PulseGrid
+              Uptime
             </div>
             <div
               className="mt-0.5 flex items-center gap-1.5 font-mono text-[12px] leading-none"
@@ -433,7 +433,7 @@ export function AppShell({
             className="text-[16px] font-medium tracking-[-0.02em]"
             style={{ color: "var(--p-ink)" }}
           >
-            PulseGrid
+            Uptime
           </span>
         </Link>
         <button

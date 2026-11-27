@@ -1,0 +1,14 @@
+.git
+.github
+.env
+.env.*
+!.env.example
+target
+web/node_modules
+web/dist
+services/auth/node_modules
+services/auth/dist
+*.log
+*.spool.jsonl
+.DS_Store
+.taste-skill

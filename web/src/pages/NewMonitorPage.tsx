@@ -1234,7 +1234,7 @@ export function NewMonitorPage() {
                   <option value="auto">Auto-detect</option>
                   <option value="statuspage">Atlassian Statuspage</option>
                   <option value="instatus">Instatus</option>
-                  <option value="pulsegrid">PulseGrid / UptimeKit</option>
+                  <option value="uptime">Uptime / UptimeKit</option>
                 </select>
               </div>
               <div>
@@ -1254,7 +1254,7 @@ export function NewMonitorPage() {
             <p className="text-[13px]" style={{ color: "var(--p-muted)" }}>
               Supports Statuspage JSON (<code>/api/v2/status.json</code> or{" "}
               <code>/api/v2/summary.json</code>), Instatus{" "}
-              <code>/summary.json</code>, and PulseGrid{" "}
+              <code>/summary.json</code>, and Uptime{" "}
               <code>/summary.json</code> feeds. Leave component filter blank to
               track overall page status.
             </p>

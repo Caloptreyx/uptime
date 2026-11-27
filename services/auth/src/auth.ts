@@ -17,14 +17,49 @@ export const pool = new Pool({
   max: 10,
 });
 
-const trustedOrigins = (
+function normalizeUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+    return trimmed;
+  }
+  return `https://${trimmed}`;
+}
+
+const rawBaseURL =
+  process.env.BETTER_AUTH_URL?.trim() ||
+  process.env.PUBLIC_URL?.trim() ||
+  process.env.SERVICE_URL_SERVER?.trim() ||
+  process.env.SERVICE_FQDN_SERVER?.trim() ||
+  process.env.RENDER_EXTERNAL_URL?.trim() ||
+  (process.env.RAILWAY_PUBLIC_DOMAIN?.trim()
+    ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN.trim()}`
+    : "") ||
+  "http://localhost:4100";
+
+const baseURL = normalizeUrl(rawBaseURL);
+
+const configuredOrigins = (
   process.env.CORS_ORIGINS || "http://localhost:5173,http://localhost:4100"
 )
   .split(",")
-  .map((s) => s.trim())
+  .map((s) => s.trim().replace(/\/+$/, ""))
   .filter(Boolean);
 
-const baseURL = process.env.BETTER_AUTH_URL || "http://localhost:4100";
+try {
+  const baseOrigin = new URL(baseURL).origin;
+  if (
+    !configuredOrigins.some(
+      (o) => o.toLowerCase() === baseOrigin.toLowerCase(),
+    )
+  ) {
+    configuredOrigins.push(baseOrigin);
+  }
+} catch {
+  // ignore malformed URL
+}
+
+export const trustedOrigins = configuredOrigins;
+
 const secret =
   process.env.BETTER_AUTH_SECRET ||
   "change_me_to_a_long_random_32_byte_secret_string";
@@ -110,7 +145,7 @@ function buildOidcProviders(): {
         }
       }
     } catch (err) {
-      console.error("[pulsegrid-auth] Invalid OIDC_PROVIDERS_JSON:", err);
+      console.error("[uptime-auth] Invalid OIDC_PROVIDERS_JSON:", err);
     }
   }
 
@@ -154,7 +189,7 @@ const plugins = [
     membershipLimit: 500,
   }),
   twoFactor({
-    issuer: process.env.TOTP_ISSUER || "PulseGrid",
+    issuer: process.env.TWO_FACTOR_ISSUER || process.env.TOTP_ISSUER || "Uptime",
   }),
   ...(oidc.configs.length > 0
     ? [genericOAuth({ config: oidc.configs })]
@@ -162,7 +197,7 @@ const plugins = [
 ];
 
 export const auth = betterAuth({
-  appName: "PulseGrid",
+  appName: "Uptime",
   baseURL,
   secret,
   database: pool,

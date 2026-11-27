@@ -21,7 +21,7 @@ pub async fn check_synthetic(cfg: &HttpSyntheticConfig, timeout: Duration) -> Si
         .timeout(timeout)
         .redirect(redirect_policy)
         .danger_accept_invalid_certs(!cfg.verify_tls)
-        .user_agent("PulseGrid-Probe-Synthetic/0.1")
+        .user_agent("Uptime-Probe-Synthetic/1.0")
         .build()
     {
         Ok(c) => c,

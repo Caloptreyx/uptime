@@ -25,23 +25,103 @@ pub struct AppConfig {
     pub smtp: Option<SmtpConfig>,
 }
 
+fn normalize_origin(url: &str) -> Option<String> {
+    let trimmed = url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let with_scheme = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    reqwest::Url::parse(&with_scheme)
+        .ok()
+        .map(|u| u.origin().ascii_serialization())
+        .filter(|o| o != "null")
+}
+
 impl AppConfig {
     pub fn from_env() -> Self {
         let database_url = env::var("DATABASE_URL")
             .unwrap_or_else(|_| "postgres://pulsegrid:pulsegrid_dev@127.0.0.1:5439/pulsegrid".into());
-        let auth_service_url =
+        let raw_auth_url =
             env::var("AUTH_SERVICE_URL").unwrap_or_else(|_| "http://127.0.0.1:4101".into());
-        let server_bind = env::var("SERVER_BIND").unwrap_or_else(|_| "0.0.0.0:4100".into());
-        let public_url = env::var("PUBLIC_URL").unwrap_or_else(|_| "http://localhost:4100".into());
+        let auth_service_url = {
+            let t = raw_auth_url.trim().trim_end_matches('/');
+            if t.starts_with("http://") || t.starts_with("https://") {
+                t.to_string()
+            } else {
+                format!("http://{t}")
+            }
+        };
+        let server_bind = env::var("SERVER_BIND")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                let port = env::var("PORT")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "4100".into());
+                format!("0.0.0.0:{port}")
+            });
+
+        let raw_public_url = env::var("PUBLIC_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                env::var("SERVICE_URL_SERVER")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| {
+                env::var("SERVICE_FQDN_SERVER")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| {
+                env::var("BETTER_AUTH_URL")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| {
+                env::var("RENDER_EXTERNAL_URL")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| {
+                env::var("RAILWAY_PUBLIC_DOMAIN")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|d| format!("https://{}", d.trim().trim_end_matches('/')))
+            })
+            .unwrap_or_else(|| "http://localhost:4100".into());
+
+        let public_url = {
+            let t = raw_public_url.trim().trim_end_matches('/');
+            if t.starts_with("http://") || t.starts_with("https://") {
+                t.to_string()
+            } else {
+                format!("https://{t}")
+            }
+        };
+
         let web_dist_dir = env::var("WEB_DIST_DIR")
             .ok()
             .filter(|s| !s.trim().is_empty());
-        let cors_origins = env::var("CORS_ORIGINS")
+
+        let mut cors_origins: Vec<String> = env::var("CORS_ORIGINS")
             .unwrap_or_else(|_| "http://localhost:5173,http://localhost:4100".into())
             .split(',')
-            .map(|s| s.trim().to_string())
+            .map(|s| s.trim().trim_end_matches('/').to_string())
             .filter(|s| !s.is_empty())
             .collect();
+
+        if let Some(origin) = normalize_origin(&public_url)
+            && !cors_origins.iter().any(|o| o.eq_ignore_ascii_case(&origin))
+        {
+            cors_origins.push(origin);
+        }
 
         let bootstrap_worker_token = env::var("BOOTSTRAP_WORKER_TOKEN")
             .ok()
@@ -67,7 +147,7 @@ impl AppConfig {
                     .ok()
                     .filter(|s| !s.trim().is_empty())
             })
-            .unwrap_or_else(|| format!("pulsegrid-status-access-{}", database_url.len()));
+            .unwrap_or_else(|| format!("uptime-status-access-{}", database_url.len()));
 
         let smtp = match (
             env::var("SMTP_HOST").ok().filter(|s| !s.trim().is_empty()),
@@ -99,7 +179,7 @@ impl AppConfig {
             database_url,
             auth_service_url: auth_service_url.trim_end_matches('/').to_string(),
             server_bind,
-            public_url: public_url.trim_end_matches('/').to_string(),
+            public_url,
             web_dist_dir,
             cors_origins,
             bootstrap_worker_name,

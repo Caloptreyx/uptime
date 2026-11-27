@@ -134,11 +134,11 @@ pub async fn test_channel(
 
     let event = AlertEvent {
         monitor_id: None,
-        monitor_name: "PulseGrid Test".into(),
+        monitor_name: "Uptime Test".into(),
         org_id: ch.org_id,
         status: "test".into(),
         title: format!("Test Alert — {}", ch.name),
-        message: "This is a test notification from PulseGrid. Your integration is working!".into(),
+        message: "This is a test notification from Uptime. Your integration is working!".into(),
         region: Some("system".into()),
         incident_id: None,
     };

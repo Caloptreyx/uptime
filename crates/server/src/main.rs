@@ -41,7 +41,7 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let config = AppConfig::from_env();
-    info!(bind = %config.server_bind, auth_url = %config.auth_service_url, "starting PulseGrid server");
+    info!(bind = %config.server_bind, auth_url = %config.auth_service_url, "starting Uptime server");
 
     let pool = PgPoolOptions::new()
         .max_connections(25)
@@ -142,7 +142,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let listener = tokio::net::TcpListener::bind(&config.server_bind).await?;
-    info!(addr = %config.server_bind, "PulseGrid server ready");
+    info!(addr = %config.server_bind, "Uptime server ready");
     axum::serve(listener, app).await?;
     Ok(())
 }

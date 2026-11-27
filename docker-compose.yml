@@ -3,34 +3,30 @@ services:
     image: timescale/timescaledb:latest-pg17
     restart: unless-stopped
     environment:
-      POSTGRES_USER: pulsegrid
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pulsegrid_dev}
-      POSTGRES_DB: pulsegrid
-    ports:
-      - "127.0.0.1:5439:5432"
+      POSTGRES_USER: ${POSTGRES_USER:-uptime}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-uptime_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-uptime}
     volumes:
-      - pulsegrid_pgdata:/var/lib/postgresql/data
+      - uptime_pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U pulsegrid -d pulsegrid"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-uptime} -d $${POSTGRES_DB:-uptime}"]
       interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 15
 
   auth:
-    build:
-      context: .
-      dockerfile: Dockerfile.auth
+    image: ghcr.io/caloptreyx/uptime-auth:${UPTIME_VERSION:-latest}
     restart: unless-stopped
     depends_on:
       timescaledb:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgres://pulsegrid:${POSTGRES_PASSWORD:-pulsegrid_dev}@timescaledb:5432/pulsegrid
+      DATABASE_URL: postgres://${POSTGRES_USER:-uptime}:${POSTGRES_PASSWORD:-uptime_change_me}@timescaledb:5432/${POSTGRES_DB:-uptime}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-change_me_to_a_long_random_32_byte_secret_string}
       BETTER_AUTH_URL: ${PUBLIC_URL:-http://localhost:4100}
       AUTH_PORT: 4101
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:4100}
-      TWO_FACTOR_ISSUER: ${TWO_FACTOR_ISSUER:-PulseGrid}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:4100}
+      TWO_FACTOR_ISSUER: ${TWO_FACTOR_ISSUER:-Uptime}
       DISABLE_PASSWORD_AUTH: ${DISABLE_PASSWORD_AUTH:-false}
       OIDC_PROVIDER_ID: ${OIDC_PROVIDER_ID:-}
       OIDC_PROVIDER_NAME: ${OIDC_PROVIDER_NAME:-}
@@ -46,28 +42,33 @@ services:
       GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4101/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   server:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: ghcr.io/caloptreyx/uptime-server:${UPTIME_VERSION:-latest}
     restart: unless-stopped
     depends_on:
       timescaledb:
         condition: service_healthy
       auth:
-        condition: service_started
+        condition: service_healthy
     ports:
-      - "4100:4100"
+      - "${UPTIME_PORT:-4100}:4100"
     environment:
-      DATABASE_URL: postgres://pulsegrid:${POSTGRES_PASSWORD:-pulsegrid_dev}@timescaledb:5432/pulsegrid
+      DATABASE_URL: postgres://${POSTGRES_USER:-uptime}:${POSTGRES_PASSWORD:-uptime_change_me}@timescaledb:5432/${POSTGRES_DB:-uptime}
       AUTH_SERVICE_URL: http://auth:4101
       SERVER_BIND: 0.0.0.0:4100
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:4100}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:4100}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-change_me_to_a_long_random_32_byte_secret_string}
       WEB_DIST_DIR: /app/web
       BOOTSTRAP_WORKER_NAME: ${BOOTSTRAP_WORKER_NAME:-local-probe}
       BOOTSTRAP_WORKER_REGION: ${BOOTSTRAP_WORKER_REGION:-local}
-      BOOTSTRAP_WORKER_TOKEN: ${BOOTSTRAP_WORKER_TOKEN:-pgw_dev_local_probe_token_change_me}
+      BOOTSTRAP_WORKER_TOKEN: ${BOOTSTRAP_WORKER_TOKEN:-pgw_change_me_local_probe_token}
       METRICS_TOKEN: ${METRICS_TOKEN:-}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
@@ -75,23 +76,27 @@ services:
       SMTP_USERNAME: ${SMTP_USERNAME:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       RUST_LOG: ${RUST_LOG:-pulsegrid_server=info,tower_http=info}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4100/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
 
   probe:
-    build:
-      context: .
-      dockerfile: Dockerfile.probe
+    image: ghcr.io/caloptreyx/uptime-probe:${UPTIME_VERSION:-latest}
     restart: unless-stopped
     depends_on:
-      - server
+      server:
+        condition: service_healthy
     environment:
-      PULSEGRID_SERVER_URL: ws://server:4100/ws/probe
-      PULSEGRID_WORKER_TOKEN: ${BOOTSTRAP_WORKER_TOKEN:-pgw_dev_local_probe_token_change_me}
-      PULSEGRID_REGION: ${BOOTSTRAP_WORKER_REGION:-local}
-      PULSEGRID_SPOOL_PATH: /data/probe.spool.jsonl
+      UPTIME_SERVER_URL: ws://server:4100/ws/probe
+      UPTIME_WORKER_TOKEN: ${BOOTSTRAP_WORKER_TOKEN:-pgw_change_me_local_probe_token}
+      UPTIME_REGION: ${BOOTSTRAP_WORKER_REGION:-local}
+      UPTIME_SPOOL_PATH: /data/probe.spool.jsonl
       RUST_LOG: ${RUST_LOG:-pulsegrid_probe=info}
     volumes:
-      - pulsegrid_probe_spool:/data
+      - uptime_probe_spool:/data
 
 volumes:
-  pulsegrid_pgdata:
-  pulsegrid_probe_spool:
+  uptime_pgdata:
+  uptime_probe_spool:

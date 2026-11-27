@@ -10,7 +10,7 @@ pub async fn check(cfg: &FivemConfig, timeout: Duration) -> SingleCheckOutcome {
 
     let client = match reqwest::Client::builder()
         .timeout(timeout)
-        .user_agent("PulseGrid-Probe-FiveM/0.1")
+        .user_agent("Uptime-Probe-FiveM/1.0")
         .build()
     {
         Ok(c) => c,

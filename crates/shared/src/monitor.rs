@@ -582,9 +582,9 @@ impl MonitorConfig {
                     ));
                 }
                 let p = c.provider.trim().to_lowercase();
-                if !["auto", "statuspage", "instatus", "pulsegrid"].contains(&p.as_str()) {
+                if !["auto", "statuspage", "instatus", "uptime", "pulsegrid"].contains(&p.as_str()) {
                     return Err(ConfigValidationError::Invalid(
-                        "provider must be one of: auto, statuspage, instatus, pulsegrid".into(),
+                        "provider must be one of: auto, statuspage, instatus, uptime".into(),
                     ));
                 }
                 Ok(())

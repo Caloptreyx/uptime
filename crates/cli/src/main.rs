@@ -5,17 +5,17 @@ use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
 
-/// PulseGrid CLI — declarative GitOps/Terraform-style monitor config sync and import tool.
+/// Uptime CLI — declarative GitOps/Terraform-style monitor config sync and import tool.
 #[derive(Parser, Debug)]
-#[command(name = "pulsegrid", version, about)]
+#[command(name = "uptime", version, about)]
 struct Cli {
-    /// PulseGrid server base URL (e.g. https://status.example.com)
-    #[arg(long, env = "PULSEGRID_URL", default_value = "http://127.0.0.1:4100")]
-    url: String,
+    /// Uptime server base URL (e.g. https://status.example.com)
+    #[arg(long, env = "UPTIME_URL")]
+    url: Option<String>,
 
     /// Organization API token (`pgk_...`) generated in Security settings
-    #[arg(long, env = "PULSEGRID_TOKEN")]
-    token: String,
+    #[arg(long, env = "UPTIME_TOKEN")]
+    token: Option<String>,
 
     #[command(subcommand)]
     command: Commands,
@@ -29,18 +29,18 @@ enum Commands {
         #[arg(short, long)]
         out: Option<PathBuf>,
     },
-    /// Preview changes between a declarative config file and the live PulseGrid server
+    /// Preview changes between a declarative config file and the live Uptime server
     Diff {
-        /// Path to PulseGrid declarative JSON config file
+        /// Path to Uptime declarative JSON config file
         #[arg(short, long)]
         file: PathBuf,
         /// Also preview deletion of monitors not listed in the file
         #[arg(long)]
         prune: bool,
     },
-    /// Reconcile a declarative JSON config file against the live PulseGrid server
+    /// Reconcile a declarative JSON config file against the live Uptime server
     Apply {
-        /// Path to PulseGrid declarative JSON config file
+        /// Path to Uptime declarative JSON config file
         #[arg(short, long)]
         file: PathBuf,
         /// Show planned changes without mutating server state
@@ -50,12 +50,12 @@ enum Commands {
         #[arg(long)]
         prune: bool,
     },
-    /// Import monitors from Uptime Kuma, UptimeKit, or PulseGrid JSON backup files
+    /// Import monitors from Uptime Kuma, UptimeKit, or Uptime JSON backup files
     Import {
         /// Path to backup JSON file
         #[arg(short, long)]
         file: PathBuf,
-        /// Source format: auto | uptime_kuma | uptimekit | pulsegrid
+        /// Source format: auto | uptime_kuma | uptimekit | uptime
         #[arg(long, default_value = "auto")]
         format: String,
         /// Preview parsed monitors without importing them
@@ -100,9 +100,18 @@ fn print_apply_report(report: &Value) {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let base = cli.url.trim_end_matches('/');
+    let env_opt = |k: &str| std::env::var(k).ok().filter(|s| !s.trim().is_empty());
+    let raw_url = cli
+        .url
+        .or_else(|| env_opt("PULSEGRID_URL"))
+        .unwrap_or_else(|| "http://127.0.0.1:4100".into());
+    let raw_token = cli
+        .token
+        .or_else(|| env_opt("PULSEGRID_TOKEN"))
+        .ok_or_else(|| anyhow::anyhow!("API token is required (--token, UPTIME_TOKEN, or PULSEGRID_TOKEN)"))?;
+    let base = raw_url.trim_end_matches('/');
     let client = Client::new();
-    let auth_header = format!("Bearer {}", cli.token.trim());
+    let auth_header = format!("Bearer {}", raw_token.trim());
 
     match cli.command {
         Commands::Export { out } => {

@@ -176,16 +176,16 @@ export function SecurityPage({
   const origin =
     typeof window !== "undefined"
       ? window.location.origin
-      : "https://pulsegrid.example.com";
+      : "https://uptime.example.com";
 
-  const cliSnippet = `export PULSEGRID_URL="${origin}"
-export PULSEGRID_TOKEN="${createdToken ?? "pgk_your_api_token"}"
-pulsegrid export --out pulsegrid.json
-pulsegrid diff --file pulsegrid.json
-pulsegrid apply --file pulsegrid.json`;
+  const cliSnippet = `export UPTIME_URL="${origin}"
+export UPTIME_TOKEN="${createdToken ?? "pgk_your_api_token"}"
+uptime export --out uptime.json
+uptime diff --file uptime.json
+uptime apply --file uptime.json`;
 
   const promSnippet = `scrape_configs:
-  - job_name: pulsegrid
+  - job_name: uptime
     metrics_path: /metrics
     # authorization:
     #   credentials: "<METRICS_TOKEN>"
@@ -494,7 +494,7 @@ pulsegrid apply --file pulsegrid.json`;
                 Organization API tokens
               </h2>
               <p className="text-[14px]" style={{ color: "var(--p-muted)" }}>
-                Authenticate <code className="font-mono">pulsegrid</code> CLI
+                Authenticate <code className="font-mono">uptime</code> CLI
                 config sync, CI/CD pipelines, and external automation.
               </p>
             </div>
@@ -679,8 +679,8 @@ pulsegrid apply --file pulsegrid.json`;
           </div>
           <p className="text-[14px]" style={{ color: "var(--p-muted)" }}>
             Version-control your monitors in Git and reconcile drift with{" "}
-            <code className="font-mono">pulsegrid diff</code> and{" "}
-            <code className="font-mono">pulsegrid apply</code>.
+            <code className="font-mono">uptime diff</code> and{" "}
+            <code className="font-mono">uptime apply</code>.
           </p>
           <pre
             className="overflow-x-auto rounded-[4px] border p-3.5 font-mono text-[13px] leading-[1.55]"

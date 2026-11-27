@@ -19,27 +19,75 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 #[derive(Debug, Parser)]
-#[command(name = "pulsegrid-probe", about = "PulseGrid distributed monitoring probe")]
+#[command(name = "uptime-probe", about = "Uptime distributed monitoring probe")]
 struct Args {
-    /// WebSocket URL of PulseGrid server (e.g. ws://localhost:4100/ws/probe)
-    #[arg(long, env = "PULSEGRID_SERVER_URL", default_value = "ws://127.0.0.1:4100/ws/probe")]
-    server_url: String,
+    /// WebSocket URL of Uptime server (e.g. ws://localhost:4100/ws/probe)
+    #[arg(long, env = "UPTIME_SERVER_URL")]
+    server_url: Option<String>,
 
     /// Worker authentication token
-    #[arg(long, env = "PULSEGRID_WORKER_TOKEN")]
-    token: String,
+    #[arg(long, env = "UPTIME_WORKER_TOKEN")]
+    token: Option<String>,
 
     /// Probe region identifier (e.g. us-east, eu-central, local)
-    #[arg(long, env = "PULSEGRID_REGION", default_value = "local")]
-    region: String,
+    #[arg(long, env = "UPTIME_REGION")]
+    region: Option<String>,
 
     /// Path to durable disk spool for results captured while disconnected
-    #[arg(long, env = "PULSEGRID_SPOOL_PATH", default_value = "./probe.spool.jsonl")]
-    spool_path: PathBuf,
+    #[arg(long, env = "UPTIME_SPOOL_PATH")]
+    spool_path: Option<PathBuf>,
 
     /// Maximum concurrent checks
-    #[arg(long, env = "PULSEGRID_MAX_CONCURRENCY", default_value_t = 64)]
+    #[arg(long, env = "UPTIME_MAX_CONCURRENCY")]
+    max_concurrency: Option<usize>,
+}
+
+struct ResolvedArgs {
+    server_url: String,
+    token: String,
+    region: String,
+    spool_path: PathBuf,
     max_concurrency: usize,
+}
+
+impl Args {
+    fn resolve(self) -> anyhow::Result<ResolvedArgs> {
+        let env_opt = |k: &str| std::env::var(k).ok().filter(|s| !s.trim().is_empty());
+        let server_url = self
+            .server_url
+            .or_else(|| env_opt("PULSEGRID_SERVER_URL"))
+            .unwrap_or_else(|| "ws://127.0.0.1:4100/ws/probe".into());
+        let token = self
+            .token
+            .or_else(|| env_opt("PULSEGRID_WORKER_TOKEN"))
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "worker token is required (--token, UPTIME_WORKER_TOKEN, or PULSEGRID_WORKER_TOKEN)"
+                )
+            })?;
+        let region = self
+            .region
+            .or_else(|| env_opt("PULSEGRID_REGION"))
+            .unwrap_or_else(|| "local".into());
+        let spool_path = self
+            .spool_path
+            .or_else(|| env_opt("PULSEGRID_SPOOL_PATH").map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("./probe.spool.jsonl"));
+        let max_concurrency = self
+            .max_concurrency
+            .or_else(|| {
+                env_opt("PULSEGRID_MAX_CONCURRENCY").and_then(|v| v.parse::<usize>().ok())
+            })
+            .unwrap_or(64);
+
+        Ok(ResolvedArgs {
+            server_url,
+            token,
+            region,
+            spool_path,
+            max_concurrency,
+        })
+    }
 }
 
 #[tokio::main]
@@ -52,11 +100,11 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let args = Args::parse();
+    let args = Args::parse().resolve()?;
     info!(
         server = %args.server_url,
         region = %args.region,
-        "starting pulsegrid-probe"
+        "starting uptime-probe"
     );
 
     let spool = Arc::new(DiskSpool::new(&args.spool_path));
@@ -185,7 +233,7 @@ async fn drain_spool_once(
 }
 
 async fn run_ws_session(
-    args: &Args,
+    args: &ResolvedArgs,
     hostname: &str,
     scheduler: &Arc<MonitorScheduler>,
     spool: &Arc<DiskSpool>,
@@ -199,7 +247,7 @@ async fn run_ws_session(
     );
 
     let (ws_stream, _) = connect_async(req).await?;
-    info!("connected to PulseGrid server WebSocket");
+    info!("connected to Uptime server WebSocket");
 
     let (mut sink, mut stream) = ws_stream.split();
     let (out_tx, mut out_rx) = mpsc::channel::<ProbeToServer>(256);

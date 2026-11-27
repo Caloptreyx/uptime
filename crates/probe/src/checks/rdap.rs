@@ -11,7 +11,7 @@ pub async fn check_rdap(cfg: &RdapConfig, timeout: Duration) -> SingleCheckOutco
 
     let client = match reqwest::Client::builder()
         .timeout(timeout)
-        .user_agent("PulseGrid-Probe-RDAP/0.1")
+        .user_agent("Uptime-Probe-RDAP/1.0")
         .build()
     {
         Ok(c) => c,

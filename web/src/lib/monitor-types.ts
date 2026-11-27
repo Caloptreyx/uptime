@@ -142,7 +142,7 @@ export const MONITOR_TYPES: MonitorTypeMeta[] = [
     shortCode: "FEED",
     category: "Web & Synthetic",
     description:
-      "Syndicate third-party Statuspage.io, Instatus, or PulseGrid JSON status feeds.",
+      "Syndicate third-party Statuspage.io, Instatus, or Uptime JSON status feeds.",
   },
 ];
 

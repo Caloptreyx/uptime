@@ -353,7 +353,7 @@ export function IntegrationsPage() {
                   required
                   value={ntfyTopic}
                   onChange={(e) => setNtfyTopic(e.target.value)}
-                  placeholder="pulsegrid-ops"
+                  placeholder="uptime-ops"
                   className="pg-input font-mono"
                 />
               </div>

@@ -147,7 +147,7 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = "pulsegrid-monitors.json";
+      a.download = "uptime-monitors.json";
       a.click();
       URL.revokeObjectURL(url);
     } catch {
@@ -599,7 +599,7 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
         </section>
       )}
 
-      {/* Uptime Kuma / UptimeKit / PulseGrid Importer */}
+      {/* Uptime Kuma / UptimeKit / Uptime Importer */}
       {showImport && (
         <section className="pg-panel space-y-4 p-6">
           <div className="flex items-start justify-between gap-3">
@@ -609,7 +609,7 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
               </h2>
               <p className="mt-1 text-[14px]" style={{ color: "var(--p-muted)" }}>
                 Supports Uptime Kuma backup exports, UptimeKit JSON, and
-                PulseGrid declarative config files.
+                Uptime declarative config files.
               </p>
             </div>
             <button
@@ -636,7 +636,7 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
                 <option value="auto">Auto-detect format</option>
                 <option value="uptime_kuma">Uptime Kuma backup JSON</option>
                 <option value="uptimekit">UptimeKit JSON</option>
-                <option value="pulsegrid">PulseGrid declarative JSON</option>
+                <option value="uptime">Uptime declarative JSON</option>
               </select>
             </div>
             <div>

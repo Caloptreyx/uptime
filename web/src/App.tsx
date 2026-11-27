@@ -119,7 +119,7 @@ function ProtectedApp() {
         style={{ backgroundColor: "var(--p-bg)", color: "var(--p-muted)" }}
       >
         <BrandMark size={22} />
-        <span>Loading PulseGrid</span>
+        <span>Loading Uptime</span>
       </div>
     );
   }
