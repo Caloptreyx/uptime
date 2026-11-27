@@ -132,7 +132,7 @@ async fn main() -> anyhow::Result<()> {
         let index_path = format!("{dist_dir}/index.html");
         info!(dir = %dist_dir, "serving static frontend SPA");
         app = app.fallback_service(
-            ServeDir::new(dist_dir).not_found_service(ServeFile::new(index_path)),
+            ServeDir::new(dist_dir).fallback(ServeFile::new(index_path)),
         );
     }
 
