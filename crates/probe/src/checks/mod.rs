@@ -1,4 +1,5 @@
 pub mod dns;
+pub mod external_status;
 pub mod game;
 pub mod grpc;
 pub mod http;
@@ -99,6 +100,7 @@ async fn run_once(config: &MonitorConfig, timeout: Duration) -> SingleCheckOutco
         MonitorConfig::MinecraftBedrock(c) => game::minecraft_bedrock::check(c, timeout).await,
         MonitorConfig::SourceA2s(c) => game::source_a2s::check(c, timeout).await,
         MonitorConfig::Fivem(c) => game::fivem::check(c, timeout).await,
+        MonitorConfig::ExternalStatus(c) => external_status::check_external_status(c, timeout).await,
         MonitorConfig::Heartbeat(_) => {
             SingleCheckOutcome::down(0.0, "heartbeat monitors are passive and evaluated server-side")
         }
@@ -122,6 +124,7 @@ pub fn probe_capabilities() -> Vec<String> {
         "minecraft_bedrock",
         "source_a2s",
         "fivem",
+        "external_status",
     ]
     .into_iter()
     .map(String::from)

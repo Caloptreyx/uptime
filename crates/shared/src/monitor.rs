@@ -27,6 +27,7 @@ pub enum MonitorType {
     MinecraftBedrock,
     SourceA2s,
     Fivem,
+    ExternalStatus,
 }
 
 impl MonitorType {
@@ -48,6 +49,7 @@ impl MonitorType {
             Self::MinecraftBedrock => "minecraft_bedrock",
             Self::SourceA2s => "source_a2s",
             Self::Fivem => "fivem",
+            Self::ExternalStatus => "external_status",
         }
     }
 
@@ -73,6 +75,7 @@ impl MonitorType {
             "minecraft_bedrock" => Some(Self::MinecraftBedrock),
             "source_a2s" => Some(Self::SourceA2s),
             "fivem" => Some(Self::Fivem),
+            "external_status" => Some(Self::ExternalStatus),
             _ => None,
         }
     }
@@ -419,6 +422,22 @@ pub struct FivemConfig {
     pub expected_hostname: Option<String>,
 }
 
+fn default_external_provider() -> String {
+    "auto".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExternalStatusConfig {
+    /// JSON status feed URL (Statuspage.io /api/v2/status.json, Instatus /summary.json, or PulseGrid /summary.json)
+    pub url: String,
+    /// Provider format: "auto", "statuspage", "instatus", or "pulsegrid"
+    #[serde(default = "default_external_provider")]
+    pub provider: String,
+    /// Optional specific component name to monitor instead of overall page status
+    #[serde(default)]
+    pub component_name: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MonitorConfig {
@@ -438,6 +457,7 @@ pub enum MonitorConfig {
     MinecraftBedrock(MinecraftBedrockConfig),
     SourceA2s(SourceA2sConfig),
     Fivem(FivemConfig),
+    ExternalStatus(ExternalStatusConfig),
 }
 
 impl MonitorConfig {
@@ -459,6 +479,7 @@ impl MonitorConfig {
             Self::MinecraftBedrock(_) => MonitorType::MinecraftBedrock,
             Self::SourceA2s(_) => MonitorType::SourceA2s,
             Self::Fivem(_) => MonitorType::Fivem,
+            Self::ExternalStatus(_) => MonitorType::ExternalStatus,
         }
     }
 
@@ -554,6 +575,20 @@ impl MonitorConfig {
             Self::MinecraftBedrock(c) => validate_host_port(&c.host, c.port),
             Self::SourceA2s(c) => validate_host_port(&c.host, c.port),
             Self::Fivem(c) => validate_host_port(&c.host, c.port),
+            Self::ExternalStatus(c) => {
+                if !c.url.starts_with("http://") && !c.url.starts_with("https://") {
+                    return Err(ConfigValidationError::Invalid(
+                        "external status feed url must start with http:// or https://".into(),
+                    ));
+                }
+                let p = c.provider.trim().to_lowercase();
+                if !["auto", "statuspage", "instatus", "pulsegrid"].contains(&p.as_str()) {
+                    return Err(ConfigValidationError::Invalid(
+                        "provider must be one of: auto, statuspage, instatus, pulsegrid".into(),
+                    ));
+                }
+                Ok(())
+            }
         }
     }
 }

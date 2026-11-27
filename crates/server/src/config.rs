@@ -21,6 +21,7 @@ pub struct AppConfig {
     pub bootstrap_worker_region: Option<String>,
     pub bootstrap_worker_token: Option<String>,
     pub metrics_token: Option<String>,
+    pub status_page_access_secret: String,
     pub smtp: Option<SmtpConfig>,
 }
 
@@ -57,6 +58,16 @@ impl AppConfig {
         let metrics_token = env::var("METRICS_TOKEN")
             .ok()
             .filter(|s| !s.trim().is_empty());
+
+        let status_page_access_secret = env::var("STATUS_PAGE_ACCESS_SECRET")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                env::var("BETTER_AUTH_SECRET")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .unwrap_or_else(|| format!("pulsegrid-status-access-{}", database_url.len()));
 
         let smtp = match (
             env::var("SMTP_HOST").ok().filter(|s| !s.trim().is_empty()),
@@ -95,6 +106,7 @@ impl AppConfig {
             bootstrap_worker_region,
             bootstrap_worker_token,
             metrics_token,
+            status_page_access_secret,
             smtp,
         }
     }

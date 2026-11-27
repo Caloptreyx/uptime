@@ -136,6 +136,14 @@ export const MONITOR_TYPES: MonitorTypeMeta[] = [
     description:
       "Track registrar domain expiration via RDAP with early warning windows.",
   },
+  {
+    type: "external_status",
+    label: "External Status Feed",
+    shortCode: "FEED",
+    category: "Web & Synthetic",
+    description:
+      "Syndicate third-party Statuspage.io, Instatus, or PulseGrid JSON status feeds.",
+  },
 ];
 
 export function getMonitorTypeMeta(type: string): MonitorTypeMeta {

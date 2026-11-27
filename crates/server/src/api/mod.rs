@@ -1,4 +1,5 @@
 pub mod admin;
+pub mod alertmanager;
 pub mod channels;
 pub mod import_export;
 pub mod incidents;
@@ -11,18 +12,57 @@ use crate::AppState;
 use crate::auth::{AuthContext, OrgRole, proxy_better_auth};
 use crate::hub::ws_probe_handler;
 use axum::extract::State;
+use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{any, delete, get, patch, post, put};
 use axum::{Json, Router};
 use futures_util::Stream;
 use pulsegrid_shared::DashboardEvent;
 use std::convert::Infallible;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
 
-async fn health() -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "ok": true, "service": "pulsegrid-server" }))
+async fn health(State(state): State<AppState>) -> (StatusCode, Json<serde_json::Value>) {
+    let start = Instant::now();
+    let db_check = tokio::time::timeout(
+        Duration::from_secs(3),
+        sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(&state.pool),
+    )
+    .await;
+    let db_ms = (start.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+
+    match db_check {
+        Ok(Ok(_)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "service": "pulsegrid-server",
+                "database": "connected",
+                "db_ms": db_ms,
+                "connected_workers": state.hub.connected_count().await,
+            })),
+        ),
+        Ok(Err(err)) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "ok": false,
+                "service": "pulsegrid-server",
+                "database": "error",
+                "db_ms": db_ms,
+                "error": err.to_string(),
+            })),
+        ),
+        Err(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "ok": false,
+                "service": "pulsegrid-server",
+                "database": "timeout",
+                "db_ms": db_ms,
+            })),
+        ),
+    }
 }
 
 async fn get_me(auth: AuthContext) -> Json<serde_json::Value> {
@@ -91,12 +131,17 @@ pub fn build_router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/metrics", get(metrics::get_prometheus_metrics))
         .route("/ws/probe", get(ws_probe_handler))
+        // Custom-domain machine-readable summary feed
+        .route(
+            "/summary.json",
+            get(status_pages::get_public_status_summary_by_host),
+        )
         // Better Auth reverse proxy (same-origin cookies + admin + organization + 2FA + OIDC)
         .route("/api/auth/{*path}", any(proxy_better_auth))
         // Session & real-time dashboard stream
         .route("/api/v1/me", get(get_me))
         .route("/api/v1/events", get(sse_events))
-        // Overview, Monitors & JSON Importer
+        // Overview, Monitors, Groups, Colored Tags & JSON Importer
         .route("/api/v1/overview", get(monitors::get_overview))
         .route(
             "/api/v1/monitors",
@@ -116,6 +161,19 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/monitors/{id}/trigger",
             post(monitors::trigger_monitor_now),
         )
+        .route(
+            "/api/v1/groups",
+            get(monitors::list_groups).post(monitors::create_group),
+        )
+        .route(
+            "/api/v1/groups/{id}",
+            patch(monitors::update_group).delete(monitors::delete_group),
+        )
+        .route(
+            "/api/v1/tags",
+            get(monitors::list_tags).post(monitors::create_tag),
+        )
+        .route("/api/v1/tags/{id}", delete(monitors::delete_tag))
         // Declarative Config Export/Apply (CLI & Terraform/GitOps) + API Tokens
         .route("/api/v1/config/export", get(import_export::export_config))
         .route("/api/v1/config/apply", post(import_export::apply_config))
@@ -143,18 +201,34 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/incidents",
             get(incidents::list_incidents).post(incidents::create_incident),
         )
-        .route("/api/v1/incidents/{id}", get(incidents::get_incident))
+        .route(
+            "/api/v1/incidents/{id}",
+            get(incidents::get_incident).patch(incidents::update_incident),
+        )
         .route(
             "/api/v1/incidents/{id}/updates",
             post(incidents::add_incident_update),
         )
-        // Notification Channels
+        // Notification Channels & Inbound AlertManager Integrations
         .route(
             "/api/v1/channels",
             get(channels::list_channels).post(channels::create_channel),
         )
         .route("/api/v1/channels/{id}", delete(channels::delete_channel))
         .route("/api/v1/channels/{id}/test", post(channels::test_channel))
+        .route(
+            "/api/v1/integrations/alertmanager",
+            get(alertmanager::list_alertmanager_integrations)
+                .post(alertmanager::create_alertmanager_integration),
+        )
+        .route(
+            "/api/v1/integrations/alertmanager/{id}",
+            delete(alertmanager::delete_alertmanager_integration),
+        )
+        .route(
+            "/api/v1/integrations/alertmanager/webhook",
+            post(alertmanager::ingest_alertmanager_webhook),
+        )
         // Scheduled Maintenance Windows
         .route(
             "/api/v1/maintenance",
@@ -189,7 +263,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/status-pages/{id}/subscribers/{sub_id}",
             delete(status_pages::delete_subscriber),
         )
-        // Public Status Page APIs, Custom Domain Host Resolver, Badges, RSS & Unsubscribe
+        // Public Status Page APIs, Unlock Gate, Custom Domain Host Resolver, Badges, RSS & Unsubscribe
         .route(
             "/api/v1/public/status-by-host",
             get(status_pages::get_public_status_by_host),
@@ -197,6 +271,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/public/status/{slug}",
             get(status_pages::get_public_status),
+        )
+        .route(
+            "/api/v1/public/status/{slug}/unlock",
+            post(status_pages::unlock_status_page),
         )
         .route(
             "/api/v1/public/status/{slug}/subscribe",
@@ -208,7 +286,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/status/{slug}/summary.json",
-            get(status_pages::get_public_status),
+            get(status_pages::get_public_status_summary),
         )
         .route(
             "/status/{slug}/badge.svg",

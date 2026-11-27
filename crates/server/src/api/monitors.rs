@@ -24,6 +24,7 @@ pub struct MonitorDto {
     pub confirm_failures: i16,
     pub assigned_regions: Vec<String>,
     pub tags: Vec<String>,
+    pub group_id: Option<Uuid>,
     pub status: String,
     pub paused: bool,
     pub revision: i64,
@@ -31,6 +32,9 @@ pub struct MonitorDto {
     pub last_heartbeat_at: Option<DateTime<Utc>>,
     pub last_checked_at: Option<DateTime<Utc>>,
     pub status_since: DateTime<Utc>,
+    pub ssl_expires_at: Option<DateTime<Utc>>,
+    pub ssl_issuer: Option<String>,
+    pub ssl_days_remaining: Option<i32>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -41,6 +45,7 @@ pub struct MonitorListItem {
     pub monitor: MonitorDto,
     pub uptime_24h: Option<f64>,
     pub avg_latency_24h: Option<f64>,
+    pub status_page_count: i64,
     pub heartbeat_url: Option<String>,
 }
 
@@ -62,6 +67,8 @@ pub struct CreateMonitorRequest {
     pub assigned_regions: Vec<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub group_id: Option<Uuid>,
     #[serde(default)]
     pub channel_ids: Vec<Uuid>,
 }
@@ -93,6 +100,9 @@ pub struct UpdateMonitorRequest {
     pub confirm_failures: Option<i16>,
     pub assigned_regions: Option<Vec<String>>,
     pub tags: Option<Vec<String>>,
+    pub group_id: Option<Uuid>,
+    #[serde(default)]
+    pub clear_group: bool,
     pub paused: Option<bool>,
     pub channel_ids: Option<Vec<Uuid>>,
 }
@@ -206,8 +216,9 @@ pub async fn list_monitors(
     let monitors: Vec<MonitorDto> = sqlx::query_as(
         r#"
         SELECT id, org_id, name, monitor_type, config, interval_secs, timeout_ms, retries,
-               quorum_min_regions, confirm_failures, assigned_regions, tags, status, paused,
+               quorum_min_regions, confirm_failures, assigned_regions, tags, group_id, status, paused,
                revision, heartbeat_token, last_heartbeat_at, last_checked_at, status_since,
+               ssl_expires_at, ssl_issuer, ssl_days_remaining,
                created_at, updated_at
         FROM monitors
         WHERE org_id = $1
@@ -233,13 +244,28 @@ pub async fn list_monitors(
     .fetch_all(&state.pool)
     .await?;
 
+    let sp_counts: Vec<(Uuid, i64)> = sqlx::query_as(
+        r#"
+        SELECT spm.monitor_id, COUNT(*)::bigint
+        FROM status_page_monitors spm
+        JOIN status_pages sp ON sp.id = spm.status_page_id
+        WHERE sp.org_id = $1
+        GROUP BY spm.monitor_id
+        "#,
+    )
+    .bind(&org_id)
+    .fetch_all(&state.pool)
+    .await?;
+
     let stat_map: std::collections::HashMap<Uuid, MonitorStatRow> =
         stats.into_iter().map(|s| (s.monitor_id, s)).collect();
+    let sp_map: std::collections::HashMap<Uuid, i64> = sp_counts.into_iter().collect();
 
     let items = monitors
         .into_iter()
         .map(|m| {
             let st = stat_map.get(&m.id);
+            let status_page_count = sp_map.get(&m.id).copied().unwrap_or(0);
             let heartbeat_url = m
                 .heartbeat_token
                 .as_ref()
@@ -247,6 +273,7 @@ pub async fn list_monitors(
             MonitorListItem {
                 uptime_24h: st.and_then(|s| s.uptime_24h),
                 avg_latency_24h: st.and_then(|s| s.avg_latency_24h),
+                status_page_count,
                 heartbeat_url,
                 monitor: m,
             }
@@ -285,12 +312,13 @@ pub async fn create_monitor(
         r#"
         INSERT INTO monitors (
             org_id, name, monitor_type, config, interval_secs, timeout_ms, retries,
-            quorum_min_regions, confirm_failures, assigned_regions, tags, heartbeat_token
+            quorum_min_regions, confirm_failures, assigned_regions, tags, group_id, heartbeat_token
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
         RETURNING id, org_id, name, monitor_type, config, interval_secs, timeout_ms, retries,
-                  quorum_min_regions, confirm_failures, assigned_regions, tags, status, paused,
+                  quorum_min_regions, confirm_failures, assigned_regions, tags, group_id, status, paused,
                   revision, heartbeat_token, last_heartbeat_at, last_checked_at, status_since,
+                  ssl_expires_at, ssl_issuer, ssl_days_remaining,
                   created_at, updated_at
         "#,
     )
@@ -305,6 +333,7 @@ pub async fn create_monitor(
     .bind(req.confirm_failures.clamp(1, 10))
     .bind(&req.assigned_regions)
     .bind(&req.tags)
+    .bind(req.group_id)
     .bind(&heartbeat_token)
     .fetch_one(&state.pool)
     .await?;
@@ -330,6 +359,7 @@ pub async fn create_monitor(
         monitor,
         uptime_24h: None,
         avg_latency_24h: None,
+        status_page_count: 0,
         heartbeat_url,
     }))
 }
@@ -372,6 +402,31 @@ pub struct DailyUptimeBar {
     pub avg_latency_ms: f64,
 }
 
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct RegionPercentileRow {
+    pub region: String,
+    pub checks_24h: i64,
+    pub uptime_24h: Option<f64>,
+    pub avg_ms: Option<f64>,
+    pub p50_ms: Option<f64>,
+    pub p90_ms: Option<f64>,
+    pub p95_ms: Option<f64>,
+    pub p99_ms: Option<f64>,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct LatencyBucketRow {
+    pub bucket: DateTime<Utc>,
+    pub avg_ms: Option<f64>,
+    pub p50_ms: Option<f64>,
+    pub p90_ms: Option<f64>,
+    pub p99_ms: Option<f64>,
+    pub avg_dns_ms: Option<f64>,
+    pub avg_tcp_ms: Option<f64>,
+    pub avg_tls_ms: Option<f64>,
+    pub avg_ttfb_ms: Option<f64>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct MonitorDetailResponse {
     pub monitor: MonitorDto,
@@ -379,11 +434,16 @@ pub struct MonitorDetailResponse {
     pub regions: Vec<RegionStateDto>,
     pub recent_checks: Vec<CheckResultDto>,
     pub daily_bars: Vec<DailyUptimeBar>,
+    pub region_percentiles: Vec<RegionPercentileRow>,
+    pub latency_buckets: Vec<LatencyBucketRow>,
     pub channel_ids: Vec<Uuid>,
     pub uptime_24h: Option<f64>,
     pub uptime_30d: Option<f64>,
     pub avg_latency_24h: Option<f64>,
+    pub p50_latency_24h: Option<f64>,
+    pub p90_latency_24h: Option<f64>,
     pub p95_latency_24h: Option<f64>,
+    pub p99_latency_24h: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -405,8 +465,9 @@ pub async fn get_monitor_detail(
     let monitor: MonitorDto = sqlx::query_as(
         r#"
         SELECT id, org_id, name, monitor_type, config, interval_secs, timeout_ms, retries,
-               quorum_min_regions, confirm_failures, assigned_regions, tags, status, paused,
+               quorum_min_regions, confirm_failures, assigned_regions, tags, group_id, status, paused,
                revision, heartbeat_token, last_heartbeat_at, last_checked_at, status_since,
+               ssl_expires_at, ssl_issuer, ssl_days_remaining,
                created_at, updated_at
         FROM monitors
         WHERE id = $1
@@ -465,20 +526,79 @@ pub async fn get_monitor_detail(
     .fetch_all(&state.pool)
     .await?;
 
-    let (uptime_24h, avg_latency_24h, p95_latency_24h): (Option<f64>, Option<f64>, Option<f64>) =
-        sqlx::query_as(
-            r#"
-            SELECT
-                (COUNT(*) FILTER (WHERE status IN (1, 2))::double precision / NULLIF(COUNT(*), 0)::double precision) * 100.0,
-                AVG(latency_ms)::double precision,
-                percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms)::double precision
-            FROM check_results
-            WHERE monitor_id = $1 AND checked_at >= NOW() - INTERVAL '24 hours'
-            "#,
-        )
-        .bind(id)
-        .fetch_one(&state.pool)
-        .await?;
+    let (
+        uptime_24h,
+        avg_latency_24h,
+        p50_latency_24h,
+        p90_latency_24h,
+        p95_latency_24h,
+        p99_latency_24h,
+    ): (
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+    ) = sqlx::query_as(
+        r#"
+        SELECT
+            (COUNT(*) FILTER (WHERE status IN (1, 2))::double precision / NULLIF(COUNT(*), 0)::double precision) * 100.0,
+            AVG(latency_ms)::double precision,
+            percentile_cont(0.50) WITHIN GROUP (ORDER BY latency_ms)::double precision,
+            percentile_cont(0.90) WITHIN GROUP (ORDER BY latency_ms)::double precision,
+            percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms)::double precision,
+            percentile_cont(0.99) WITHIN GROUP (ORDER BY latency_ms)::double precision
+        FROM check_results
+        WHERE monitor_id = $1 AND checked_at >= NOW() - INTERVAL '24 hours'
+        "#,
+    )
+    .bind(id)
+    .fetch_one(&state.pool)
+    .await?;
+
+    let region_percentiles: Vec<RegionPercentileRow> = sqlx::query_as(
+        r#"
+        SELECT
+            region,
+            COUNT(*)::bigint AS checks_24h,
+            (COUNT(*) FILTER (WHERE status IN (1, 2))::double precision / NULLIF(COUNT(*), 0)::double precision) * 100.0 AS uptime_24h,
+            AVG(latency_ms)::double precision AS avg_ms,
+            percentile_cont(0.50) WITHIN GROUP (ORDER BY latency_ms)::double precision AS p50_ms,
+            percentile_cont(0.90) WITHIN GROUP (ORDER BY latency_ms)::double precision AS p90_ms,
+            percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms)::double precision AS p95_ms,
+            percentile_cont(0.99) WITHIN GROUP (ORDER BY latency_ms)::double precision AS p99_ms
+        FROM check_results
+        WHERE monitor_id = $1 AND checked_at >= NOW() - INTERVAL '24 hours'
+        GROUP BY region
+        ORDER BY region ASC
+        "#,
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let latency_buckets: Vec<LatencyBucketRow> = sqlx::query_as(
+        r#"
+        SELECT
+            time_bucket('15 minutes', checked_at) AS bucket,
+            AVG(latency_ms)::double precision AS avg_ms,
+            percentile_cont(0.50) WITHIN GROUP (ORDER BY latency_ms)::double precision AS p50_ms,
+            percentile_cont(0.90) WITHIN GROUP (ORDER BY latency_ms)::double precision AS p90_ms,
+            percentile_cont(0.99) WITHIN GROUP (ORDER BY latency_ms)::double precision AS p99_ms,
+            AVG(dns_ms)::double precision AS avg_dns_ms,
+            AVG(tcp_ms)::double precision AS avg_tcp_ms,
+            AVG(tls_ms)::double precision AS avg_tls_ms,
+            AVG(ttfb_ms)::double precision AS avg_ttfb_ms
+        FROM check_results
+        WHERE monitor_id = $1 AND checked_at >= NOW() - INTERVAL '24 hours'
+        GROUP BY bucket
+        ORDER BY bucket ASC
+        "#,
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await?;
 
     let uptime_30d: Option<f64> = sqlx::query_scalar(
         r#"
@@ -509,11 +629,16 @@ pub async fn get_monitor_detail(
         regions,
         recent_checks,
         daily_bars,
+        region_percentiles,
+        latency_buckets,
         channel_ids,
         uptime_24h,
         uptime_30d,
         avg_latency_24h,
+        p50_latency_24h,
+        p90_latency_24h,
         p95_latency_24h,
+        p99_latency_24h,
     }))
 }
 
@@ -526,8 +651,9 @@ pub async fn update_monitor(
     let existing: MonitorDto = sqlx::query_as(
         r#"
         SELECT id, org_id, name, monitor_type, config, interval_secs, timeout_ms, retries,
-               quorum_min_regions, confirm_failures, assigned_regions, tags, status, paused,
+               quorum_min_regions, confirm_failures, assigned_regions, tags, group_id, status, paused,
                revision, heartbeat_token, last_heartbeat_at, last_checked_at, status_since,
+               ssl_expires_at, ssl_issuer, ssl_days_remaining,
                created_at, updated_at
         FROM monitors
         WHERE id = $1
@@ -550,6 +676,14 @@ pub async fn update_monitor(
         (existing.monitor_type.clone(), existing.config.clone())
     };
 
+    let next_group_id = if req.clear_group {
+        None
+    } else if req.group_id.is_some() {
+        req.group_id
+    } else {
+        existing.group_id
+    };
+
     let updated: MonitorDto = sqlx::query_as(
         r#"
         UPDATE monitors
@@ -563,13 +697,15 @@ pub async fn update_monitor(
             confirm_failures = COALESCE($9, confirm_failures),
             assigned_regions = COALESCE($10, assigned_regions),
             tags = COALESCE($11, tags),
-            paused = COALESCE($12, paused),
+            group_id = $12,
+            paused = COALESCE($13, paused),
             revision = revision + 1,
             updated_at = NOW()
         WHERE id = $1
         RETURNING id, org_id, name, monitor_type, config, interval_secs, timeout_ms, retries,
-                  quorum_min_regions, confirm_failures, assigned_regions, tags, status, paused,
+                  quorum_min_regions, confirm_failures, assigned_regions, tags, group_id, status, paused,
                   revision, heartbeat_token, last_heartbeat_at, last_checked_at, status_since,
+                  ssl_expires_at, ssl_issuer, ssl_days_remaining,
                   created_at, updated_at
         "#,
     )
@@ -584,6 +720,7 @@ pub async fn update_monitor(
     .bind(req.confirm_failures.map(|v| v.clamp(1, 10)))
     .bind(req.assigned_regions)
     .bind(req.tags)
+    .bind(next_group_id)
     .bind(req.paused)
     .fetch_one(&state.pool)
     .await?;
@@ -726,4 +863,285 @@ pub fn generate_token(prefix: &str) -> String {
     let mut bytes = [0u8; 24];
     rand::rng().fill(&mut bytes);
     format!("{prefix}_{}", hex::encode(bytes))
+}
+
+// ---------------------------------------------------------------------------
+// Monitor Groups (collapsible / nested) & Colored Tags
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct MonitorGroupDto {
+    pub id: Uuid,
+    pub org_id: String,
+    pub parent_id: Option<Uuid>,
+    pub name: String,
+    pub sort_order: i32,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateGroupRequest {
+    pub name: String,
+    pub parent_id: Option<Uuid>,
+    #[serde(default)]
+    pub sort_order: i32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateGroupRequest {
+    pub name: Option<String>,
+    pub parent_id: Option<Uuid>,
+    #[serde(default)]
+    pub clear_parent: bool,
+    pub sort_order: Option<i32>,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct MonitorTagDto {
+    pub id: Uuid,
+    pub org_id: String,
+    pub name: String,
+    pub color: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateTagRequest {
+    pub name: String,
+    #[serde(default = "default_tag_color")]
+    pub color: String,
+}
+
+fn default_tag_color() -> String {
+    "#c6f19d".into()
+}
+
+fn validate_hex_color(raw: &str) -> ApiResult<String> {
+    let v = raw.trim();
+    let ok = v.starts_with('#')
+        && (v.len() == 4 || v.len() == 7)
+        && v[1..].chars().all(|c| c.is_ascii_hexdigit());
+    if !ok {
+        return Err(ApiError::BadRequest(
+            "color must be a hex color like #c6f19d".into(),
+        ));
+    }
+    Ok(v.to_lowercase())
+}
+
+pub async fn list_groups(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> ApiResult<Json<Vec<MonitorGroupDto>>> {
+    let org_id = auth.active_org_id()?;
+    auth.require_org_role(&org_id, OrgRole::Member)?;
+
+    let groups: Vec<MonitorGroupDto> = sqlx::query_as(
+        r#"
+        SELECT id, org_id, parent_id, name, sort_order, created_at
+        FROM monitor_groups
+        WHERE org_id = $1
+        ORDER BY sort_order ASC, name ASC
+        "#,
+    )
+    .bind(&org_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    Ok(Json(groups))
+}
+
+pub async fn create_group(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(req): Json<CreateGroupRequest>,
+) -> ApiResult<Json<MonitorGroupDto>> {
+    let org_id = auth.active_org_id()?;
+    auth.require_org_role(&org_id, OrgRole::Member)?;
+
+    let name = req.name.trim();
+    if name.is_empty() {
+        return Err(ApiError::BadRequest("group name is required".into()));
+    }
+
+    if let Some(pid) = req.parent_id {
+        let parent_org: Option<String> =
+            sqlx::query_scalar("SELECT org_id FROM monitor_groups WHERE id = $1")
+                .bind(pid)
+                .fetch_optional(&state.pool)
+                .await?;
+        if parent_org.as_deref() != Some(org_id.as_str()) {
+            return Err(ApiError::BadRequest("invalid parent_id".into()));
+        }
+    }
+
+    let group: MonitorGroupDto = sqlx::query_as(
+        r#"
+        INSERT INTO monitor_groups (org_id, parent_id, name, sort_order)
+        VALUES ($1, $2, $3, $4)
+        RETURNING id, org_id, parent_id, name, sort_order, created_at
+        "#,
+    )
+    .bind(&org_id)
+    .bind(req.parent_id)
+    .bind(name)
+    .bind(req.sort_order)
+    .fetch_one(&state.pool)
+    .await?;
+
+    Ok(Json(group))
+}
+
+pub async fn update_group(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateGroupRequest>,
+) -> ApiResult<Json<MonitorGroupDto>> {
+    let existing: MonitorGroupDto = sqlx::query_as(
+        "SELECT id, org_id, parent_id, name, sort_order, created_at FROM monitor_groups WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(&state.pool)
+    .await?;
+
+    auth.require_org_role(&existing.org_id, OrgRole::Member)?;
+
+    if req.parent_id == Some(id) {
+        return Err(ApiError::BadRequest("a group cannot be its own parent".into()));
+    }
+
+    let next_parent = if req.clear_parent {
+        None
+    } else if req.parent_id.is_some() {
+        req.parent_id
+    } else {
+        existing.parent_id
+    };
+
+    let next_name = req
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or(existing.name);
+
+    let updated: MonitorGroupDto = sqlx::query_as(
+        r#"
+        UPDATE monitor_groups
+        SET name = $2, parent_id = $3, sort_order = COALESCE($4, sort_order)
+        WHERE id = $1
+        RETURNING id, org_id, parent_id, name, sort_order, created_at
+        "#,
+    )
+    .bind(id)
+    .bind(&next_name)
+    .bind(next_parent)
+    .bind(req.sort_order)
+    .fetch_one(&state.pool)
+    .await?;
+
+    Ok(Json(updated))
+}
+
+pub async fn delete_group(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let org_id: String = sqlx::query_scalar("SELECT org_id FROM monitor_groups WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.pool)
+        .await?;
+    auth.require_org_role(&org_id, OrgRole::Admin)?;
+
+    sqlx::query("DELETE FROM monitor_groups WHERE id = $1")
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+
+    Ok(Json(serde_json::json!({ "deleted": true })))
+}
+
+pub async fn list_tags(
+    State(state): State<AppState>,
+    auth: AuthContext,
+) -> ApiResult<Json<Vec<MonitorTagDto>>> {
+    let org_id = auth.active_org_id()?;
+    auth.require_org_role(&org_id, OrgRole::Member)?;
+
+    let tags: Vec<MonitorTagDto> = sqlx::query_as(
+        r#"
+        SELECT id, org_id, name, color, created_at
+        FROM monitor_tags
+        WHERE org_id = $1
+        ORDER BY name ASC
+        "#,
+    )
+    .bind(&org_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    Ok(Json(tags))
+}
+
+pub async fn create_tag(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Json(req): Json<CreateTagRequest>,
+) -> ApiResult<Json<MonitorTagDto>> {
+    let org_id = auth.active_org_id()?;
+    auth.require_org_role(&org_id, OrgRole::Member)?;
+
+    let name = req.name.trim().to_lowercase();
+    if name.is_empty() || name.len() > 48 {
+        return Err(ApiError::BadRequest(
+            "tag name must be between 1 and 48 characters".into(),
+        ));
+    }
+    let color = validate_hex_color(&req.color)?;
+
+    let tag: MonitorTagDto = sqlx::query_as(
+        r#"
+        INSERT INTO monitor_tags (org_id, name, color)
+        VALUES ($1, $2, $3)
+        ON CONFLICT (org_id, name) DO UPDATE SET color = EXCLUDED.color
+        RETURNING id, org_id, name, color, created_at
+        "#,
+    )
+    .bind(&org_id)
+    .bind(&name)
+    .bind(&color)
+    .fetch_one(&state.pool)
+    .await?;
+
+    Ok(Json(tag))
+}
+
+pub async fn delete_tag(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let row: (String, String) =
+        sqlx::query_as("SELECT org_id, name FROM monitor_tags WHERE id = $1")
+            .bind(id)
+            .fetch_one(&state.pool)
+            .await?;
+    auth.require_org_role(&row.0, OrgRole::Admin)?;
+
+    sqlx::query("DELETE FROM monitor_tags WHERE id = $1")
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+
+    // Also remove tag from any monitors in this org
+    let _ = sqlx::query("UPDATE monitors SET tags = array_remove(tags, $2) WHERE org_id = $1")
+        .bind(&row.0)
+        .bind(&row.1)
+        .execute(&state.pool)
+        .await;
+
+    Ok(Json(serde_json::json!({ "deleted": true })))
 }

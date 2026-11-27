@@ -29,6 +29,8 @@ pub struct SubscriberNotice {
     pub org_id: String,
     pub status_page_id: Option<Uuid>,
     pub monitor_id: Option<Uuid>,
+    pub event_type: String,
+    pub incident_id: Option<Uuid>,
     pub subject: String,
     pub body: String,
 }
@@ -46,7 +48,10 @@ struct SubscriberTargetRow {
     slug: String,
     page_title: String,
     custom_domain: Option<String>,
-    email: String,
+    subscriber_type: String,
+    email: Option<String>,
+    webhook_url: Option<String>,
+    webhook_secret: Option<String>,
     unsubscribe_token: String,
 }
 
@@ -155,9 +160,10 @@ async fn resolve_smtp_config(
     })
 }
 
-/// Sends email updates to all verified subscribers of affected published status pages.
+/// Sends email & webhook updates to all verified subscribers of affected published status pages.
 pub async fn notify_status_page_subscribers(
     pool: &PgPool,
+    http: &Client,
     public_url: &str,
     global_smtp: Option<&SmtpConfig>,
     notice: SubscriberNotice,
@@ -165,7 +171,8 @@ pub async fn notify_status_page_subscribers(
     let targets: Vec<SubscriberTargetRow> = if let Some(page_id) = notice.status_page_id {
         sqlx::query_as(
             r#"
-            SELECT sp.slug, sp.title AS page_title, sp.custom_domain, s.email, s.unsubscribe_token
+            SELECT sp.slug, sp.title AS page_title, sp.custom_domain,
+                   s.subscriber_type, s.email, s.webhook_url, s.webhook_secret, s.unsubscribe_token
             FROM status_page_subscribers s
             JOIN status_pages sp ON sp.id = s.status_page_id
             WHERE sp.id = $1 AND sp.published = TRUE AND s.verified = TRUE
@@ -178,7 +185,8 @@ pub async fn notify_status_page_subscribers(
     } else if let Some(monitor_id) = notice.monitor_id {
         sqlx::query_as(
             r#"
-            SELECT DISTINCT sp.slug, sp.title AS page_title, sp.custom_domain, s.email, s.unsubscribe_token
+            SELECT DISTINCT sp.slug, sp.title AS page_title, sp.custom_domain,
+                   s.subscriber_type, s.email, s.webhook_url, s.webhook_secret, s.unsubscribe_token
             FROM status_page_subscribers s
             JOIN status_pages sp ON sp.id = s.status_page_id
             JOIN status_page_monitors spm ON spm.status_page_id = sp.id
@@ -196,7 +204,8 @@ pub async fn notify_status_page_subscribers(
     } else {
         sqlx::query_as(
             r#"
-            SELECT sp.slug, sp.title AS page_title, sp.custom_domain, s.email, s.unsubscribe_token
+            SELECT sp.slug, sp.title AS page_title, sp.custom_domain,
+                   s.subscriber_type, s.email, s.webhook_url, s.webhook_secret, s.unsubscribe_token
             FROM status_page_subscribers s
             JOIN status_pages sp ON sp.id = s.status_page_id
             WHERE sp.org_id = $1 AND sp.published = TRUE AND s.verified = TRUE
@@ -212,16 +221,86 @@ pub async fn notify_status_page_subscribers(
         return;
     }
 
+    let (webhook_targets, email_targets): (Vec<_>, Vec<_>) = targets
+        .into_iter()
+        .partition(|t| t.subscriber_type == "webhook");
+
+    let public_base = public_url.trim_end_matches('/').to_string();
+
+    // 1. Dispatch subscriber webhooks (no SMTP dependency)
+    if !webhook_targets.is_empty() {
+        let http = http.clone();
+        let notice_clone = notice.clone();
+        let public_base_w = public_base.clone();
+        tokio::spawn(async move {
+            for target in webhook_targets {
+                let Some(url) = target.webhook_url.as_deref().filter(|u| !u.trim().is_empty())
+                else {
+                    continue;
+                };
+                let status_link = target
+                    .custom_domain
+                    .as_deref()
+                    .filter(|d| !d.trim().is_empty())
+                    .map(|d| format!("https://{d}"))
+                    .unwrap_or_else(|| format!("{public_base_w}/status/{}", target.slug));
+
+                let payload = serde_json::json!({
+                    "event": notice_clone.event_type,
+                    "page": {
+                        "slug": target.slug,
+                        "title": target.page_title,
+                        "url": status_link,
+                    },
+                    "incident_id": notice_clone.incident_id,
+                    "monitor_id": notice_clone.monitor_id,
+                    "subject": notice_clone.subject,
+                    "message": notice_clone.body,
+                    "timestamp": chrono::Utc::now().to_rfc3339(),
+                });
+                let Ok(body) = serde_json::to_vec(&payload) else {
+                    continue;
+                };
+                let mut req = http
+                    .post(url)
+                    .header("Content-Type", "application/json")
+                    .header("User-Agent", "PulseGrid-StatusWebhook/0.1");
+                if let Some(secret) = target.webhook_secret.as_deref().filter(|s| !s.is_empty())
+                    && let Ok(mut mac) = HmacSha256::new_from_slice(secret.as_bytes())
+                {
+                    mac.update(&body);
+                    let sig = hex::encode(mac.finalize().into_bytes());
+                    req = req.header("X-PulseGrid-Signature", format!("sha256={sig}"));
+                }
+                match req.body(body).send().await {
+                    Ok(resp) if resp.status().is_success() => {
+                        info!(url = %url, page = %target.slug, "subscriber webhook delivered");
+                    }
+                    Ok(resp) => {
+                        warn!(url = %url, status = %resp.status(), "subscriber webhook returned non-2xx");
+                    }
+                    Err(e) => {
+                        error!(url = %url, error = %e, "subscriber webhook failed");
+                    }
+                }
+            }
+        });
+    }
+
+    // 2. Dispatch subscriber emails via SMTP
+    if email_targets.is_empty() {
+        return;
+    }
+
     let Some(smtp) = resolve_smtp_config(pool, &notice.org_id, global_smtp).await else {
         warn!(
             org_id = %notice.org_id,
-            subscribers = targets.len(),
+            subscribers = email_targets.len(),
             "skipping status page subscriber email fan-out: no SMTP config or org SMTP channel configured"
         );
         return;
     };
 
-    let public_base = public_url.trim_end_matches('/').to_string();
     tokio::spawn(async move {
         let mut builder = match AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&smtp.host) {
             Ok(b) => b.port(smtp.port),
@@ -235,7 +314,10 @@ pub async fn notify_status_page_subscribers(
         }
         let mailer = builder.build();
 
-        for target in targets {
+        for target in email_targets {
+            let Some(email) = target.email.as_deref() else {
+                continue;
+            };
             let status_link = target
                 .custom_domain
                 .as_deref()
@@ -256,7 +338,7 @@ pub async fn notify_status_page_subscribers(
                 error!(from = %smtp.from, "invalid SMTP from address");
                 return;
             };
-            let Ok(to_addr) = target.email.parse() else {
+            let Ok(to_addr) = email.parse() else {
                 continue;
             };
 
@@ -269,13 +351,13 @@ pub async fn notify_status_page_subscribers(
             {
                 Ok(msg) => {
                     if let Err(e) = mailer.send(msg).await {
-                        error!(email = %target.email, error = %e, "subscriber email failed");
+                        error!(email = %email, error = %e, "subscriber email failed");
                     } else {
-                        info!(email = %target.email, page = %target.slug, "subscriber email sent");
+                        info!(email = %email, page = %target.slug, "subscriber email sent");
                     }
                 }
                 Err(e) => {
-                    error!(email = %target.email, error = %e, "failed to construct subscriber email");
+                    error!(email = %email, error = %e, "failed to construct subscriber email");
                 }
             }
         }
@@ -295,6 +377,8 @@ pub async fn send_single(
         "webhook" => send_webhook(http, config, event).await,
         "ntfy" => send_ntfy(http, config, event).await,
         "smtp" => send_smtp(config, event).await,
+        "apprise" => send_apprise(http, config, event).await,
+        "google_chat" => send_google_chat(http, config, event).await,
         other => anyhow::bail!("unsupported channel type '{other}'"),
     }
 }
@@ -502,5 +586,94 @@ async fn send_smtp(config: &serde_json::Value, event: &AlertEvent) -> anyhow::Re
     }
     let mailer = builder.build();
     mailer.send(email).await?;
+    Ok(())
+}
+
+async fn send_apprise(
+    http: &Client,
+    config: &serde_json::Value,
+    event: &AlertEvent,
+) -> anyhow::Result<()> {
+    let server_url = config
+        .get("server_url")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("missing apprise server_url"))?
+        .trim_end_matches('/');
+    let urls = config
+        .get("urls")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let tag = config
+        .get("tag")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let notify_type = match event.status.as_str() {
+        "down" => "failure",
+        "degraded" => "warning",
+        "up" => "success",
+        _ => "info",
+    };
+
+    let endpoint = if server_url.ends_with("/notify") || server_url.contains("/notify/") {
+        server_url.to_string()
+    } else {
+        format!("{server_url}/notify")
+    };
+
+    let mut payload = serde_json::json!({
+        "title": format!("[PulseGrid] {}", event.title),
+        "body": format!(
+            "{}\nMonitor: {} ({})",
+            event.message,
+            event.monitor_name,
+            event.region.as_deref().unwrap_or("global")
+        ),
+        "type": notify_type,
+    });
+    if !urls.is_empty() {
+        payload["urls"] = serde_json::Value::String(urls.to_string());
+    }
+    if let Some(t) = tag {
+        payload["tag"] = serde_json::Value::String(t.to_string());
+    }
+
+    let resp = http.post(&endpoint).json(&payload).send().await?;
+    if !resp.status().is_success() {
+        anyhow::bail!("Apprise returned HTTP {}", resp.status());
+    }
+    Ok(())
+}
+
+async fn send_google_chat(
+    http: &Client,
+    config: &serde_json::Value,
+    event: &AlertEvent,
+) -> anyhow::Result<()> {
+    let url = config
+        .get("webhook_url")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("missing google_chat webhook_url"))?;
+    let badge = match event.status.as_str() {
+        "down" => "[DOWN]",
+        "degraded" => "[DEGRADED]",
+        "up" => "[RECOVERED]",
+        _ => "[INFO]",
+    };
+    let payload = serde_json::json!({
+        "text": format!(
+            "{badge} *{}*\nMonitor: {} | Region: {}\n{}",
+            event.title,
+            event.monitor_name,
+            event.region.as_deref().unwrap_or("global"),
+            event.message
+        )
+    });
+    let resp = http.post(url).json(&payload).send().await?;
+    if !resp.status().is_success() {
+        anyhow::bail!("Google Chat returned HTTP {}", resp.status());
+    }
     Ok(())
 }

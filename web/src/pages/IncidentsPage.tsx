@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Pencil } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ArrowGlyph } from "../components/BrandMark";
 import { type IncidentDetail, type IncidentItem, api } from "../lib/api";
@@ -12,6 +12,9 @@ export function IncidentsPage({ liveTick }: { liveTick: number }) {
   const [message, setMessage] = useState("");
   const [updateStatus, setUpdateStatus] = useState("identified");
   const [updateMsg, setUpdateMsg] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [editTitle, setEditTitle] = useState("");
+  const [editSeverity, setEditSeverity] = useState("major");
 
   const load = () => {
     api<IncidentItem[]>("/api/v1/incidents").then(setIncidents).catch(() => {});
@@ -21,6 +24,21 @@ export function IncidentsPage({ liveTick }: { liveTick: number }) {
   const openDetail = async (id: string) => {
     const d = await api<IncidentDetail>(`/api/v1/incidents/${id}`);
     setSelected(d);
+    setEditing(false);
+    setEditTitle(d.title);
+    setEditSeverity(d.severity);
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selected) return;
+    await api(`/api/v1/incidents/${selected.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ title: editTitle, severity: editSeverity }),
+    });
+    setEditing(false);
+    await openDetail(selected.id);
+    load();
   };
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -62,8 +80,8 @@ export function IncidentsPage({ liveTick }: { liveTick: number }) {
             className="mt-1.5 text-[15px]"
             style={{ color: "var(--p-muted)" }}
           >
-            Opened automatically on multi-region quorum failures or declared
-            manually for status pages.
+            Opened automatically on multi-region quorum failures, AlertManager
+            webhooks, or declared manually for status pages.
           </p>
         </div>
         <button
@@ -216,16 +234,86 @@ export function IncidentsPage({ liveTick }: { liveTick: number }) {
             </div>
           ) : (
             <div className="space-y-6">
-              <div>
-                <h2 className="text-[20px] font-medium">{selected.title}</h2>
-                <p
-                  className="mt-1 font-mono text-[13px] capitalize"
-                  style={{ color: "var(--p-muted)" }}
+              {editing ? (
+                <form
+                  onSubmit={handleSaveEdit}
+                  className="space-y-3 rounded-[6px] border p-4"
+                  style={{ borderColor: "var(--p-line)" }}
                 >
-                  Severity {selected.severity} · Status {selected.status} ·
-                  Started {new Date(selected.started_at).toLocaleString()}
-                </p>
-              </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div className="sm:col-span-2">
+                      <label htmlFor="edit-inc-title" className="pg-label">
+                        Incident title
+                      </label>
+                      <input
+                        id="edit-inc-title"
+                        type="text"
+                        required
+                        value={editTitle}
+                        onChange={(e) => setEditTitle(e.target.value)}
+                        className="pg-input"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="edit-inc-sev" className="pg-label">
+                        Severity
+                      </label>
+                      <select
+                        id="edit-inc-sev"
+                        value={editSeverity}
+                        onChange={(e) => setEditSeverity(e.target.value)}
+                        className="pg-select"
+                      >
+                        <option value="minor">Minor</option>
+                        <option value="major">Major</option>
+                        <option value="critical">Critical</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditing(false)}
+                      className="pg-btn pg-btn--secondary pg-btn--compact"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="pg-btn pg-btn--primary pg-btn--compact"
+                    >
+                      Save changes
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-[20px] font-medium">
+                      {selected.title}
+                    </h2>
+                    <p
+                      className="mt-1 font-mono text-[13px] capitalize"
+                      style={{ color: "var(--p-muted)" }}
+                    >
+                      Severity {selected.severity} · Status {selected.status} ·
+                      Started {new Date(selected.started_at).toLocaleString()}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditTitle(selected.title);
+                      setEditSeverity(selected.severity);
+                      setEditing(true);
+                    }}
+                    className="pg-btn pg-btn--secondary pg-btn--compact"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    <span>Edit</span>
+                  </button>
+                </div>
+              )}
 
               <div
                 className="space-y-4 border-l-2 pl-4"
@@ -257,7 +345,7 @@ export function IncidentsPage({ liveTick }: { liveTick: number }) {
                 className="space-y-3 border-t pt-5"
                 style={{ borderColor: "var(--p-line)" }}
               >
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-[150px_1fr_auto] sm:items-end">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-[160px_1fr_auto] sm:items-end">
                   <div>
                     <label htmlFor="upd-status" className="pg-label">
                       Next status
@@ -269,6 +357,7 @@ export function IncidentsPage({ liveTick }: { liveTick: number }) {
                       className="pg-select"
                     >
                       <option value="investigating">Investigating</option>
+                      <option value="acknowledged">Acknowledged</option>
                       <option value="identified">Identified</option>
                       <option value="monitoring">Monitoring</option>
                       <option value="resolved">Resolved</option>

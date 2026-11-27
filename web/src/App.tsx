@@ -4,6 +4,7 @@ import { AppShell } from "./components/AppShell";
 import { BrandMark } from "./components/BrandMark";
 import {
   type AuthMeResponse,
+  type PublicStatusLockedPayload,
   type PublicStatusPayload,
   api,
   setApiOrganizationId,
@@ -27,6 +28,8 @@ function ProtectedApp() {
   const [me, setMe] = useState<AuthMeResponse | null>(null);
   const [customDomainStatus, setCustomDomainStatus] =
     useState<PublicStatusPayload | null>(null);
+  const [customDomainLocked, setCustomDomainLocked] =
+    useState<PublicStatusLockedPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [liveConnected, setLiveConnected] = useState(false);
   const [liveTick, setLiveTick] = useState(0);
@@ -56,11 +59,20 @@ function ProtectedApp() {
         !window.location.pathname.startsWith("/register")
       ) {
         try {
-          const hostRes = await fetch("/api/v1/public/status-by-host");
+          const hostRes = await fetch("/api/v1/public/status-by-host", {
+            credentials: "include",
+          });
           if (hostRes.ok) {
             const payload = (await hostRes.json()) as PublicStatusPayload;
             if (!cancelled) {
               setCustomDomainStatus(payload);
+              setLoading(false);
+              return;
+            }
+          } else if (hostRes.status === 401) {
+            const locked = (await hostRes.json()) as PublicStatusLockedPayload;
+            if (!cancelled && locked?.password_required) {
+              setCustomDomainLocked(locked);
               setLoading(false);
               return;
             }
@@ -112,8 +124,13 @@ function ProtectedApp() {
     );
   }
 
-  if (customDomainStatus) {
-    return <PublicStatusPage initialData={customDomainStatus} />;
+  if (customDomainStatus || customDomainLocked) {
+    return (
+      <PublicStatusPage
+        initialData={customDomainStatus ?? undefined}
+        initialLocked={customDomainLocked ?? undefined}
+      />
+    );
   }
 
   return (

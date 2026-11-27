@@ -132,11 +132,11 @@ pub async fn execute_http_raw(
     let tcp_ms = tcp_start.elapsed().as_secs_f32() * 1000.0;
     drop(_probe_tcp);
 
-    // Optional TLS inspection for HTTPS monitors
+    // Automatic TLS timing & X.509 certificate inspection for all HTTPS monitors
     let mut tls_ms = None;
     let mut tls_meta = None;
     let mut tls_days_remaining = None;
-    if parsed.scheme() == "https" && cfg.check_tls_expiry_days.is_some() {
+    if parsed.scheme() == "https" && cfg.verify_tls {
         let tls_outcome = tls::check_tls(
             &TlsConfig {
                 host: host.clone(),
@@ -145,7 +145,7 @@ pub async fn execute_http_raw(
                 warn_days: cfg.check_tls_expiry_days.unwrap_or(14),
                 critical_days: 3,
             },
-            timeout,
+            timeout.min(Duration::from_secs(6)),
         )
         .await;
         tls_ms = tls_outcome.timings.tls_ms;
@@ -153,7 +153,9 @@ pub async fn execute_http_raw(
             .metadata
             .get("days_remaining")
             .and_then(|v| v.as_i64());
-        tls_meta = Some(tls_outcome.metadata);
+        if tls_days_remaining.is_some() {
+            tls_meta = Some(tls_outcome.metadata);
+        }
     }
 
     let redirect_policy = if cfg.follow_redirects {

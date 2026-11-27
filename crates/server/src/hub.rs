@@ -44,6 +44,10 @@ impl ProbeHub {
         self.connections.write().await.remove(&worker_id);
     }
 
+    pub async fn connected_count(&self) -> usize {
+        self.connections.read().await.len()
+    }
+
     /// Immediately pushes fresh monitor assignments to every connected worker.
     pub async fn sync_all_workers(&self, pool: &PgPool) {
         let workers: Vec<ConnectedWorker> =

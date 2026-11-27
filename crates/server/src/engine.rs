@@ -17,14 +17,20 @@ struct MonitorMetaRow {
     org_id: String,
     name: String,
     status: String,
+    interval_secs: i32,
+    timeout_ms: i32,
+    retries: i16,
     quorum_min_regions: i16,
     confirm_failures: i16,
+    ssl_last_alert_threshold: Option<i32>,
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub(crate) struct RegionStateRow {
+    region: String,
     status: String,
     consecutive_failures: i32,
+    last_checked_at: DateTime<Utc>,
 }
 
 /// Checks whether a monitor is covered by any currently active maintenance window.
@@ -47,12 +53,82 @@ pub async fn is_monitor_in_maintenance(pool: &PgPool, org_id: &str, monitor_id: 
     .unwrap_or(false)
 }
 
+/// Extracts automatic SSL certificate telemetry (`issuer`, `not_after`, `days_remaining`)
+/// from either a `tls` monitor's top-level metadata or an HTTPS monitor's nested `metadata.tls`.
+fn extract_ssl_metadata(metadata: &serde_json::Value) -> Option<(Option<DateTime<Utc>>, Option<String>, i32)> {
+    let source = if metadata.get("days_remaining").is_some() {
+        metadata
+    } else {
+        metadata.get("tls")?
+    };
+    let days = source.get("days_remaining")?.as_i64()? as i32;
+    let issuer = source
+        .get("issuer")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let expires_at = source
+        .get("not_after")
+        .and_then(|v| v.as_str())
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&Utc));
+    Some((expires_at, issuer, days))
+}
+
+/// Maps remaining certificate days to the lowest crossed staged alert threshold (30, 14, 7, 1, or 0 for expired).
+pub fn ssl_alert_threshold(days_remaining: i32) -> Option<i32> {
+    if days_remaining <= 0 {
+        Some(0)
+    } else if days_remaining <= 1 {
+        Some(1)
+    } else if days_remaining <= 7 {
+        Some(7)
+    } else if days_remaining <= 14 {
+        Some(14)
+    } else if days_remaining <= 30 {
+        Some(30)
+    } else {
+        None
+    }
+}
+
+/// Computes the reporting freshness window (seconds) for a region before a dead/offline worker
+/// stops masking outages from live regions.
+/// Formula: `interval + (retries + 1) * ceil(timeout_ms / 1000) + retries * 10 + 30s` grace.
+pub fn region_freshness_window_secs(interval_secs: i32, timeout_ms: i32, retries: i16) -> i64 {
+    let interval = interval_secs.max(5) as i64;
+    let timeout_s = ((timeout_ms.max(500) + 999) / 1000) as i64;
+    let retries_i = retries.max(0) as i64;
+    interval + (retries_i + 1) * timeout_s + retries_i * 10 + 30
+}
+
+/// Filters `monitor_region_state` rows to only fresh reporting regions (always keeping
+/// `latest_region`). Falls back to all rows if none qualify so last known state is preserved.
+pub(crate) fn filter_fresh_regions<'a>(
+    regions: &'a [RegionStateRow],
+    latest_region: &str,
+    now: DateTime<Utc>,
+    max_age_secs: i64,
+) -> Vec<&'a RegionStateRow> {
+    let cutoff = now - chrono::Duration::seconds(max_age_secs.max(30));
+    let fresh: Vec<&RegionStateRow> = regions
+        .iter()
+        .filter(|r| r.region == latest_region || r.last_checked_at >= cutoff)
+        .collect();
+    if fresh.is_empty() {
+        regions.iter().collect()
+    } else {
+        fresh
+    }
+}
+
 /// Processes a batch of check results from a probe worker:
 /// 1. Stores time-series rows in TimescaleDB `check_results`
-/// 2. Updates per-region state in `monitor_region_state`
-/// 3. Evaluates multi-region quorum + maintenance window suppression
-/// 4. Opens/resolves auto-incidents & triggers notification + subscriber dispatch
-/// 5. Emits real-time SSE events
+/// 2. Acquires a per-monitor Postgres advisory lock for multi-replica HA safety
+/// 3. Updates per-region state in `monitor_region_state` + automatic HTTPS SSL tracking
+/// 4. Evaluates multi-region quorum (excluding stale offline regions) + maintenance suppression
+/// 5. Opens/updates/resolves auto-incidents without timeline spam & dispatches alerts/subscribers
+/// 6. Emits real-time SSE events
 pub async fn ingest_check_results(
     pool: &PgPool,
     http: &Client,
@@ -65,24 +141,19 @@ pub async fn ingest_check_results(
     let mut accepted = 0usize;
 
     for res in results {
-        let monitor: Option<MonitorMetaRow> = sqlx::query_as(
-            r#"
-            SELECT id, org_id, name, status, quorum_min_regions, confirm_failures
-            FROM monitors
-            WHERE id = $1
-            "#,
-        )
-        .bind(res.monitor_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
+        // 1. Insert into TimescaleDB hypertable first (append-only, no lock contention)
+        let monitor_org: Option<String> =
+            sqlx::query_scalar("SELECT org_id FROM monitors WHERE id = $1")
+                .bind(res.monitor_id)
+                .fetch_optional(pool)
+                .await
+                .ok()
+                .flatten();
 
-        let Some(monitor) = monitor else {
+        let Some(org_id) = monitor_org else {
             continue;
         };
 
-        // 1. Insert into TimescaleDB hypertable
         let insert_res = sqlx::query(
             r#"
             INSERT INTO check_results (
@@ -95,8 +166,8 @@ pub async fn ingest_check_results(
         )
         .bind(res.checked_at)
         .bind(res.id)
-        .bind(monitor.id)
-        .bind(&monitor.org_id)
+        .bind(res.monitor_id)
+        .bind(&org_id)
         .bind(worker_id)
         .bind(region)
         .bind(res.status.as_smallint())
@@ -112,14 +183,14 @@ pub async fn ingest_check_results(
         .await;
 
         if let Err(e) = insert_res {
-            error!(monitor_id = %monitor.id, error = %e, "failed to insert check_result");
+            error!(monitor_id = %res.monitor_id, error = %e, "failed to insert check_result");
             continue;
         }
         accepted += 1;
 
         let _ = events_tx.send(DashboardEvent::CheckRecorded {
-            org_id: monitor.org_id.clone(),
-            monitor_id: monitor.id,
+            org_id: org_id.clone(),
+            monitor_id: res.monitor_id,
             region: region.to_string(),
             status: res.status,
             latency_ms: res.latency_ms,
@@ -127,7 +198,36 @@ pub async fn ingest_check_results(
             metadata: res.metadata.clone(),
         });
 
-        // 2. Update per-region state
+        // 2. Serialize per-monitor state evaluation across multi-replica server instances
+        let Ok(mut tx) = pool.begin().await else {
+            continue;
+        };
+
+        let _ = sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+            .bind(res.monitor_id.to_string())
+            .execute(&mut *tx)
+            .await;
+
+        let monitor: Option<MonitorMetaRow> = sqlx::query_as(
+            r#"
+            SELECT id, org_id, name, status, interval_secs, timeout_ms, retries,
+                   quorum_min_regions, confirm_failures, ssl_last_alert_threshold
+            FROM monitors
+            WHERE id = $1
+            "#,
+        )
+        .bind(res.monitor_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .ok()
+        .flatten();
+
+        let Some(monitor) = monitor else {
+            let _ = tx.rollback().await;
+            continue;
+        };
+
+        // 3. Update per-region state inside the locked transaction
         let is_down = res.status == CheckStatus::Down;
         let _ = sqlx::query(
             r#"
@@ -167,101 +267,216 @@ pub async fn ingest_check_results(
         .bind(&res.error)
         .bind(&res.metadata)
         .bind(res.checked_at)
-        .execute(pool)
+        .execute(&mut *tx)
         .await;
 
-        // 3. Evaluate quorum across all reporting regions
-        evaluate_monitor_quorum(
-            pool,
-            http,
-            config,
-            events_tx,
+        // 4. Automatic SSL certificate tracking + staged 30/14/7/1d alert detection
+        let mut ssl_alert_to_send: Option<(i32, i32, Option<String>)> = None;
+        if let Some((expires_at, issuer, days_remaining)) = extract_ssl_metadata(&res.metadata) {
+            let crossed = ssl_alert_threshold(days_remaining);
+            let next_threshold = match (crossed, monitor.ssl_last_alert_threshold) {
+                (Some(t), None) => {
+                    ssl_alert_to_send = Some((t, days_remaining, issuer.clone()));
+                    Some(t)
+                }
+                (Some(t), Some(prev)) if t < prev => {
+                    ssl_alert_to_send = Some((t, days_remaining, issuer.clone()));
+                    Some(t)
+                }
+                (Some(_), Some(prev)) => Some(prev),
+                (None, _) => None, // Certificate renewed (> 30d) -> reset alert state
+            };
+
+            let _ = sqlx::query(
+                r#"
+                UPDATE monitors
+                SET ssl_expires_at = $2,
+                    ssl_issuer = $3,
+                    ssl_days_remaining = $4,
+                    ssl_last_alert_threshold = $5
+                WHERE id = $1
+                "#,
+            )
+            .bind(monitor.id)
+            .bind(expires_at)
+            .bind(&issuer)
+            .bind(days_remaining)
+            .bind(next_threshold)
+            .execute(&mut *tx)
+            .await;
+        }
+
+        // 5. Evaluate quorum using fresh reporting regions (so offline workers never mask outages)
+        let in_maintenance: bool = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1 FROM maintenance_windows
+                WHERE org_id = $1
+                  AND starts_at <= NOW()
+                  AND ends_at >= NOW()
+                  AND (cardinality(monitor_ids) = 0 OR $2 = ANY(monitor_ids))
+            )
+            "#,
+        )
+        .bind(&monitor.org_id)
+        .bind(monitor.id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap_or(false);
+
+        let all_regions: Vec<RegionStateRow> = sqlx::query_as(
+            "SELECT region, status, consecutive_failures, last_checked_at FROM monitor_region_state WHERE monitor_id = $1",
+        )
+        .bind(monitor.id)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap_or_default();
+
+        let max_age = region_freshness_window_secs(
+            monitor.interval_secs,
+            monitor.timeout_ms,
+            monitor.retries,
+        );
+        let fresh_regions = filter_fresh_regions(&all_regions, region, res.checked_at, max_age);
+
+        let mut failing_regions: Vec<String> = fresh_regions
+            .iter()
+            .filter(|r| r.status == "down" && r.consecutive_failures >= monitor.confirm_failures.max(1) as i32)
+            .map(|r| r.region.clone())
+            .collect();
+        failing_regions.sort();
+        failing_regions.dedup();
+
+        let new_status = if in_maintenance {
+            CheckStatus::Maintenance
+        } else {
+            compute_quorum_status_refs(
+                &fresh_regions,
+                monitor.quorum_min_regions.max(1) as usize,
+                monitor.confirm_failures.max(1) as i32,
+            )
+        };
+
+        let old_status = CheckStatus::from_str_lossy(&monitor.status);
+
+        let _ = sqlx::query(
+            r#"
+            UPDATE monitors
+            SET status = $2,
+                last_checked_at = $3,
+                status_since = CASE WHEN status <> $2 THEN $3 ELSE status_since END,
+                updated_at = NOW()
+            WHERE id = $1
+            "#,
+        )
+        .bind(monitor.id)
+        .bind(new_status.as_str())
+        .bind(res.checked_at)
+        .execute(&mut *tx)
+        .await;
+
+        let transition_actions = apply_incident_state_tx(
+            &mut tx,
             &monitor,
+            old_status,
+            new_status,
             region,
-            res.checked_at,
+            &failing_regions,
             res.error.as_deref(),
         )
         .await;
+
+        if tx.commit().await.is_err() {
+            continue;
+        }
+
+        // 6. Emit SSE events and dispatch external notifications outside the DB transaction
+        if old_status != new_status {
+            let _ = events_tx.send(DashboardEvent::MonitorStatusChanged {
+                org_id: monitor.org_id.clone(),
+                monitor_id: monitor.id,
+                old_status,
+                new_status,
+                changed_at: res.checked_at,
+            });
+        }
+
+        for ev in transition_actions.events {
+            let _ = events_tx.send(ev);
+        }
+        for alert in transition_actions.alerts {
+            dispatch_monitor_alert(pool, http, alert).await;
+        }
+        for notice in transition_actions.subscriber_notices {
+            notify_status_page_subscribers(
+                pool,
+                http,
+                &config.public_url,
+                config.smtp.as_ref(),
+                notice,
+            )
+            .await;
+        }
+
+        if let Some((threshold, days, issuer)) = ssl_alert_to_send {
+            let issuer_note = issuer
+                .map(|i| format!(" (Issuer: {i})"))
+                .unwrap_or_default();
+            let (status_str, title, msg) = if threshold == 0 {
+                (
+                    "down".to_string(),
+                    format!("SSL EXPIRED: {}", monitor.name),
+                    format!("TLS certificate has expired ({days}d){issuer_note}."),
+                )
+            } else {
+                (
+                    "degraded".to_string(),
+                    format!("SSL EXPIRING ({days}d): {}", monitor.name),
+                    format!(
+                        "TLS certificate expires in {days} day(s) (crossed {threshold}-day threshold){issuer_note}."
+                    ),
+                )
+            };
+            dispatch_monitor_alert(
+                pool,
+                http,
+                AlertEvent {
+                    monitor_id: Some(monitor.id),
+                    monitor_name: monitor.name.clone(),
+                    org_id: monitor.org_id.clone(),
+                    status: status_str,
+                    title,
+                    message: msg,
+                    region: Some(region.to_string()),
+                    incident_id: None,
+                },
+            )
+            .await;
+        }
     }
 
     accepted
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn evaluate_monitor_quorum(
-    pool: &PgPool,
-    http: &Client,
-    config: &AppConfig,
-    events_tx: &broadcast::Sender<DashboardEvent>,
-    monitor: &MonitorMetaRow,
-    latest_region: &str,
-    checked_at: DateTime<Utc>,
-    latest_error: Option<&str>,
-) {
-    let in_maintenance = is_monitor_in_maintenance(pool, &monitor.org_id, monitor.id).await;
-
-    let regions: Vec<RegionStateRow> = sqlx::query_as(
-        "SELECT status, consecutive_failures FROM monitor_region_state WHERE monitor_id = $1",
-    )
-    .bind(monitor.id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    let new_status = if in_maintenance {
-        CheckStatus::Maintenance
-    } else {
-        compute_quorum_status(
-            &regions,
-            monitor.quorum_min_regions.max(1) as usize,
-            monitor.confirm_failures.max(1) as i32,
-        )
-    };
-
-    let old_status = CheckStatus::from_str_lossy(&monitor.status);
-
-    let _ = sqlx::query(
-        r#"
-        UPDATE monitors
-        SET status = $2,
-            last_checked_at = $3,
-            status_since = CASE WHEN status <> $2 THEN $3 ELSE status_since END,
-            updated_at = NOW()
-        WHERE id = $1
-        "#,
-    )
-    .bind(monitor.id)
-    .bind(new_status.as_str())
-    .bind(checked_at)
-    .execute(pool)
-    .await;
-
-    if old_status != new_status {
-        let _ = events_tx.send(DashboardEvent::MonitorStatusChanged {
-            org_id: monitor.org_id.clone(),
-            monitor_id: monitor.id,
-            old_status,
-            new_status,
-            changed_at: checked_at,
-        });
-
-        handle_status_transition(
-            pool,
-            http,
-            config,
-            events_tx,
-            monitor,
-            old_status,
-            new_status,
-            latest_region,
-            latest_error,
-        )
-        .await;
-    }
+#[derive(Default)]
+struct TransitionActions {
+    events: Vec<DashboardEvent>,
+    alerts: Vec<AlertEvent>,
+    subscriber_notices: Vec<SubscriberNotice>,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn compute_quorum_status(
     regions: &[RegionStateRow],
+    quorum_min_regions: usize,
+    confirm_failures: i32,
+) -> CheckStatus {
+    let refs: Vec<&RegionStateRow> = regions.iter().collect();
+    compute_quorum_status_refs(&refs, quorum_min_regions, confirm_failures)
+}
+
+fn compute_quorum_status_refs(
+    regions: &[&RegionStateRow],
     quorum_min_regions: usize,
     confirm_failures: i32,
 ) -> CheckStatus {
@@ -287,38 +502,107 @@ pub fn compute_quorum_status(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn handle_status_transition(
-    pool: &PgPool,
-    http: &Client,
-    config: &AppConfig,
-    events_tx: &broadcast::Sender<DashboardEvent>,
+#[derive(sqlx::FromRow)]
+struct OpenAutoIncidentRow {
+    id: Uuid,
+    title: String,
+    last_failing_regions: Vec<String>,
+}
+
+/// Applies incident creation, anti-spam failing-region updates, and auto-resolution inside
+/// the per-monitor advisory-locked transaction, returning external notifications to dispatch after commit.
+async fn apply_incident_state_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     monitor: &MonitorMetaRow,
     old_status: CheckStatus,
     new_status: CheckStatus,
     region: &str,
+    failing_regions: &[String],
     error_detail: Option<&str>,
-) {
+) -> TransitionActions {
+    let mut actions = TransitionActions::default();
+
+    let effective_regions: Vec<String> = if failing_regions.is_empty() {
+        vec![region.to_string()]
+    } else {
+        failing_regions.to_vec()
+    };
+
     match new_status {
         CheckStatus::Down => {
-            let existing: Option<Uuid> = sqlx::query_scalar(
-                "SELECT id FROM incidents WHERE monitor_id = $1 AND resolved_at IS NULL AND auto_created = TRUE LIMIT 1",
+            let existing: Option<OpenAutoIncidentRow> = sqlx::query_as(
+                r#"
+                SELECT id, title, last_failing_regions
+                FROM incidents
+                WHERE monitor_id = $1 AND resolved_at IS NULL AND auto_created = TRUE
+                ORDER BY started_at DESC
+                LIMIT 1
+                "#,
             )
             .bind(monitor.id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut **tx)
             .await
             .ok()
             .flatten();
 
             let cause = error_detail.unwrap_or("Monitor failed quorum health check");
-            let incident_id = if let Some(id) = existing {
-                id
+
+            if let Some(inc) = existing {
+                // Anti-spam guard (UptimeKit PR #209 / #217):
+                // Never overwrite user-edited/merged titles, and only append a timeline update
+                // when the set of failing regions actually changes.
+                if inc.last_failing_regions != effective_regions {
+                    let region_list = effective_regions.join(", ");
+                    let msg = format!(
+                        "Failing regions updated to [{region_list}]. Latest error ({region}): {cause}"
+                    );
+                    let _ = sqlx::query(
+                        "UPDATE incidents SET last_failing_regions = $2, updated_at = NOW() WHERE id = $1",
+                    )
+                    .bind(inc.id)
+                    .bind(&effective_regions)
+                    .execute(&mut **tx)
+                    .await;
+
+                    let _ = sqlx::query(
+                        "INSERT INTO incident_updates (incident_id, status, message) VALUES ($1, 'investigating', $2)",
+                    )
+                    .bind(inc.id)
+                    .bind(&msg)
+                    .execute(&mut **tx)
+                    .await;
+
+                    actions.events.push(DashboardEvent::IncidentUpdated {
+                        org_id: monitor.org_id.clone(),
+                        incident_id: inc.id,
+                        monitor_id: Some(monitor.id),
+                        status: "investigating".into(),
+                        title: inc.title.clone(),
+                    });
+                }
+
+                // Only dispatch DOWN alert & subscriber notice on the actual transition into Down
+                if old_status != CheckStatus::Down {
+                    actions.alerts.push(AlertEvent {
+                        monitor_id: Some(monitor.id),
+                        monitor_name: monitor.name.clone(),
+                        org_id: monitor.org_id.clone(),
+                        status: "down".into(),
+                        title: format!("DOWN: {}", monitor.name),
+                        message: format!("Error ({region}): {cause}"),
+                        region: Some(region.to_string()),
+                        incident_id: Some(inc.id),
+                    });
+                }
             } else {
                 let title = format!("{} is down", monitor.name);
                 let created: Option<Uuid> = sqlx::query_scalar(
                     r#"
-                    INSERT INTO incidents (org_id, monitor_id, title, status, severity, auto_created, cause)
-                    VALUES ($1, $2, $3, 'investigating', 'major', TRUE, $4)
+                    INSERT INTO incidents (
+                        org_id, monitor_id, title, status, severity,
+                        auto_created, cause, last_failing_regions
+                    )
+                    VALUES ($1, $2, $3, 'investigating', 'major', TRUE, $4, $5)
                     RETURNING id
                     "#,
                 )
@@ -326,37 +610,34 @@ async fn handle_status_transition(
                 .bind(monitor.id)
                 .bind(&title)
                 .bind(cause)
-                .fetch_optional(pool)
+                .bind(&effective_regions)
+                .fetch_optional(&mut **tx)
                 .await
                 .ok()
                 .flatten();
 
-                if let Some(inc_id) = created {
-                    let _ = sqlx::query(
-                        "INSERT INTO incident_updates (incident_id, status, message) VALUES ($1, 'investigating', $2)",
-                    )
-                    .bind(inc_id)
-                    .bind(format!("Detected outage from region `{region}`: {cause}"))
-                    .execute(pool)
-                    .await;
+                let Some(inc_id) = created else {
+                    return actions;
+                };
 
-                    let _ = events_tx.send(DashboardEvent::IncidentUpdated {
-                        org_id: monitor.org_id.clone(),
-                        incident_id: inc_id,
-                        monitor_id: Some(monitor.id),
-                        status: "investigating".into(),
-                        title: title.clone(),
-                    });
-                    inc_id
-                } else {
-                    return;
-                }
-            };
+                let region_list = effective_regions.join(", ");
+                let _ = sqlx::query(
+                    "INSERT INTO incident_updates (incident_id, status, message) VALUES ($1, 'investigating', $2)",
+                )
+                .bind(inc_id)
+                .bind(format!("Detected outage from [{region_list}]: {cause}"))
+                .execute(&mut **tx)
+                .await;
 
-            dispatch_monitor_alert(
-                pool,
-                http,
-                AlertEvent {
+                actions.events.push(DashboardEvent::IncidentUpdated {
+                    org_id: monitor.org_id.clone(),
+                    incident_id: inc_id,
+                    monitor_id: Some(monitor.id),
+                    status: "investigating".into(),
+                    title: title.clone(),
+                });
+
+                actions.alerts.push(AlertEvent {
                     monitor_id: Some(monitor.id),
                     monitor_name: monitor.name.clone(),
                     org_id: monitor.org_id.clone(),
@@ -364,39 +645,34 @@ async fn handle_status_transition(
                     title: format!("DOWN: {}", monitor.name),
                     message: format!("Error ({region}): {cause}"),
                     region: Some(region.to_string()),
-                    incident_id: Some(incident_id),
-                },
-            )
-            .await;
+                    incident_id: Some(inc_id),
+                });
 
-            notify_status_page_subscribers(
-                pool,
-                &config.public_url,
-                config.smtp.as_ref(),
-                SubscriberNotice {
+                actions.subscriber_notices.push(SubscriberNotice {
                     org_id: monitor.org_id.clone(),
                     status_page_id: None,
                     monitor_id: Some(monitor.id),
-                    subject: format!("Incident opened: {} is down", monitor.name),
+                    event_type: "incident.created".into(),
+                    incident_id: Some(inc_id),
+                    subject: format!("Incident opened: {}", title),
                     body: format!(
-                        "We detected an outage affecting {}.\n\nRegion: {}\nDetails: {}\nStatus: Investigating",
-                        monitor.name, region, cause
+                        "We detected an outage affecting {}.\n\nRegions: {}\nDetails: {}\nStatus: Investigating",
+                        monitor.name, region_list, cause
                     ),
-                },
-            )
-            .await;
+                });
+            }
         }
         CheckStatus::Up if old_status == CheckStatus::Down => {
             let resolved_ids: Vec<(Uuid, String)> = sqlx::query_as(
                 r#"
                 UPDATE incidents
-                SET status = 'resolved', resolved_at = NOW(), updated_at = NOW()
+                SET status = 'resolved', resolved_at = NOW(), last_failing_regions = '{}', updated_at = NOW()
                 WHERE monitor_id = $1 AND resolved_at IS NULL AND auto_created = TRUE
                 RETURNING id, title
                 "#,
             )
             .bind(monitor.id)
-            .fetch_all(pool)
+            .fetch_all(&mut **tx)
             .await
             .unwrap_or_default();
 
@@ -406,10 +682,10 @@ async fn handle_status_transition(
                 )
                 .bind(inc_id)
                 .bind(format!("Service recovered cleanly in region `{region}`."))
-                .execute(pool)
+                .execute(&mut **tx)
                 .await;
 
-                let _ = events_tx.send(DashboardEvent::IncidentUpdated {
+                actions.events.push(DashboardEvent::IncidentUpdated {
                     org_id: monitor.org_id.clone(),
                     incident_id: *inc_id,
                     monitor_id: Some(monitor.id),
@@ -418,59 +694,47 @@ async fn handle_status_transition(
                 });
             }
 
-            dispatch_monitor_alert(
-                pool,
-                http,
-                AlertEvent {
-                    monitor_id: Some(monitor.id),
-                    monitor_name: monitor.name.clone(),
-                    org_id: monitor.org_id.clone(),
-                    status: "up".into(),
-                    title: format!("RECOVERED: {}", monitor.name),
-                    message: format!("{} is back online ({region}).", monitor.name),
-                    region: Some(region.to_string()),
-                    incident_id: resolved_ids.first().map(|(id, _)| *id),
-                },
-            )
-            .await;
+            actions.alerts.push(AlertEvent {
+                monitor_id: Some(monitor.id),
+                monitor_name: monitor.name.clone(),
+                org_id: monitor.org_id.clone(),
+                status: "up".into(),
+                title: format!("RECOVERED: {}", monitor.name),
+                message: format!("{} is back online ({region}).", monitor.name),
+                region: Some(region.to_string()),
+                incident_id: resolved_ids.first().map(|(id, _)| *id),
+            });
 
-            notify_status_page_subscribers(
-                pool,
-                &config.public_url,
-                config.smtp.as_ref(),
-                SubscriberNotice {
-                    org_id: monitor.org_id.clone(),
-                    status_page_id: None,
-                    monitor_id: Some(monitor.id),
-                    subject: format!("Resolved: {} is operational", monitor.name),
-                    body: format!(
-                        "{} has recovered and is operating normally again (confirmed from region {}).",
-                        monitor.name, region
-                    ),
-                },
-            )
-            .await;
+            actions.subscriber_notices.push(SubscriberNotice {
+                org_id: monitor.org_id.clone(),
+                status_page_id: None,
+                monitor_id: Some(monitor.id),
+                event_type: "incident.resolved".into(),
+                incident_id: resolved_ids.first().map(|(id, _)| *id),
+                subject: format!("Resolved: {} is operational", monitor.name),
+                body: format!(
+                    "{} has recovered and is operating normally again (confirmed from region {}).",
+                    monitor.name, region
+                ),
+            });
         }
         CheckStatus::Degraded if old_status == CheckStatus::Up => {
             let reason = error_detail.unwrap_or("Monitor entered degraded state");
-            dispatch_monitor_alert(
-                pool,
-                http,
-                AlertEvent {
-                    monitor_id: Some(monitor.id),
-                    monitor_name: monitor.name.clone(),
-                    org_id: monitor.org_id.clone(),
-                    status: "degraded".into(),
-                    title: format!("DEGRADED: {}", monitor.name),
-                    message: format!("Warning ({region}): {reason}"),
-                    region: Some(region.to_string()),
-                    incident_id: None,
-                },
-            )
-            .await;
+            actions.alerts.push(AlertEvent {
+                monitor_id: Some(monitor.id),
+                monitor_name: monitor.name.clone(),
+                org_id: monitor.org_id.clone(),
+                status: "degraded".into(),
+                title: format!("DEGRADED: {}", monitor.name),
+                message: format!("Warning ({region}): {reason}"),
+                region: Some(region.to_string()),
+                incident_id: None,
+            });
         }
         _ => {}
     }
+
+    actions
 }
 
 /// Background Dead-Man's Switch watcher for passive Heartbeat / Cron Push monitors.
@@ -497,6 +761,7 @@ pub fn spawn_heartbeat_watcher(
 /// - Restores monitors out of `maintenance` immediately when a window concludes
 pub fn spawn_maintenance_watcher(
     pool: PgPool,
+    http: Client,
     config: AppConfig,
     events_tx: broadcast::Sender<DashboardEvent>,
 ) {
@@ -504,7 +769,7 @@ pub fn spawn_maintenance_watcher(
         let mut tick = tokio::time::interval(Duration::from_secs(15));
         loop {
             tick.tick().await;
-            if let Err(e) = sync_maintenance_windows(&pool, &config, &events_tx).await {
+            if let Err(e) = sync_maintenance_windows(&pool, &http, &config, &events_tx).await {
                 warn!(error = %e, "maintenance watcher pass failed");
             }
         }
@@ -534,6 +799,7 @@ struct EndedMaintenanceRow {
 
 pub async fn sync_maintenance_windows(
     pool: &PgPool,
+    http: &Client,
     config: &AppConfig,
     events_tx: &broadcast::Sender<DashboardEvent>,
 ) -> anyhow::Result<()> {
@@ -600,12 +866,15 @@ pub async fn sync_maintenance_windows(
 
             notify_status_page_subscribers(
                 pool,
+                http,
                 &config.public_url,
                 config.smtp.as_ref(),
                 SubscriberNotice {
                     org_id: win.org_id.clone(),
                     status_page_id: win.status_page_id,
                     monitor_id: None,
+                    event_type: "maintenance.started".into(),
+                    incident_id: None,
                     subject: format!("Maintenance started: {}", win.title),
                     body: format!(
                         "Scheduled maintenance \"{}\" is now in progress.\n\n{}\nScheduled end: {}",
@@ -624,7 +893,8 @@ pub async fn sync_maintenance_windows(
     // 2. Exit maintenance for monitors no longer covered by any active window
     let stuck_monitors: Vec<MonitorMetaRow> = sqlx::query_as(
         r#"
-        SELECT m.id, m.org_id, m.name, m.status, m.quorum_min_regions, m.confirm_failures
+        SELECT m.id, m.org_id, m.name, m.status, m.interval_secs, m.timeout_ms, m.retries,
+               m.quorum_min_regions, m.confirm_failures, m.ssl_last_alert_threshold
         FROM monitors m
         WHERE m.status = 'maintenance'
           AND NOT EXISTS (
@@ -641,15 +911,17 @@ pub async fn sync_maintenance_windows(
 
     for m in stuck_monitors {
         let regions: Vec<RegionStateRow> = sqlx::query_as(
-            "SELECT status, consecutive_failures FROM monitor_region_state WHERE monitor_id = $1",
+            "SELECT region, status, consecutive_failures, last_checked_at FROM monitor_region_state WHERE monitor_id = $1",
         )
         .bind(m.id)
         .fetch_all(pool)
         .await
         .unwrap_or_default();
 
-        let restored = compute_quorum_status(
-            &regions,
+        let max_age = region_freshness_window_secs(m.interval_secs, m.timeout_ms, m.retries);
+        let fresh = filter_fresh_regions(&regions, "", now, max_age);
+        let restored = compute_quorum_status_refs(
+            &fresh,
             m.quorum_min_regions.max(1) as usize,
             m.confirm_failures.max(1) as i32,
         );
@@ -691,12 +963,15 @@ pub async fn sync_maintenance_windows(
 
         notify_status_page_subscribers(
             pool,
+            http,
             &config.public_url,
             config.smtp.as_ref(),
             SubscriberNotice {
                 org_id: win.org_id,
                 status_page_id: win.status_page_id,
                 monitor_id: None,
+                event_type: "maintenance.completed".into(),
+                incident_id: None,
                 subject: format!("Maintenance completed: {}", win.title),
                 body: format!(
                     "Scheduled maintenance \"{}\" has completed. Normal monitoring and alerting have resumed.",
@@ -789,13 +1064,65 @@ mod tests {
 
     #[test]
     fn quorum_requires_k_confirmed_regions() {
+        let now = Utc::now();
         let states = vec![
-            RegionStateRow { status: "down".into(), consecutive_failures: 2 },
-            RegionStateRow { status: "up".into(), consecutive_failures: 0 },
-            RegionStateRow { status: "up".into(), consecutive_failures: 0 },
+            RegionStateRow {
+                region: "us-east".into(),
+                status: "down".into(),
+                consecutive_failures: 2,
+                last_checked_at: now,
+            },
+            RegionStateRow {
+                region: "eu-central".into(),
+                status: "up".into(),
+                consecutive_failures: 0,
+                last_checked_at: now,
+            },
+            RegionStateRow {
+                region: "ap-south".into(),
+                status: "up".into(),
+                consecutive_failures: 0,
+                last_checked_at: now,
+            },
         ];
         assert_eq!(compute_quorum_status(&states, 2, 2), CheckStatus::Degraded);
         assert_eq!(compute_quorum_status(&states, 1, 2), CheckStatus::Down);
         assert_eq!(compute_quorum_status(&states, 1, 3), CheckStatus::Degraded);
+    }
+
+    #[test]
+    fn stale_offline_region_does_not_mask_outage() {
+        let now = Utc::now();
+        let stale = now - chrono::Duration::minutes(15);
+        let states = vec![
+            RegionStateRow {
+                region: "us-east".into(),
+                status: "down".into(),
+                consecutive_failures: 2,
+                last_checked_at: now,
+            },
+            RegionStateRow {
+                region: "eu-dead-vps".into(),
+                status: "up".into(),
+                consecutive_failures: 0,
+                last_checked_at: stale,
+            },
+        ];
+        let max_age = region_freshness_window_secs(60, 10_000, 1);
+        let fresh = filter_fresh_regions(&states, "us-east", now, max_age);
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0].region, "us-east");
+        // Even with quorum_min_regions = 2, effective quorum adapts to the 1 live reporting region
+        assert_eq!(compute_quorum_status_refs(&fresh, 2, 2), CheckStatus::Down);
+    }
+
+    #[test]
+    fn ssl_thresholds_step_down_cleanly() {
+        assert_eq!(ssl_alert_threshold(45), None);
+        assert_eq!(ssl_alert_threshold(30), Some(30));
+        assert_eq!(ssl_alert_threshold(14), Some(14));
+        assert_eq!(ssl_alert_threshold(7), Some(7));
+        assert_eq!(ssl_alert_threshold(1), Some(1));
+        assert_eq!(ssl_alert_threshold(0), Some(0));
     }
 }

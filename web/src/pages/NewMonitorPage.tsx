@@ -1,8 +1,8 @@
 import { ArrowLeft, Plus, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ArrowGlyph } from "../components/BrandMark";
-import { api } from "../lib/api";
+import { type MonitorGroupItem, api } from "../lib/api";
 import { MONITOR_TYPES } from "../lib/monitor-types";
 
 interface SyntheticStepDraft {
@@ -26,6 +26,19 @@ export function NewMonitorPage() {
   const [confirmFailures, setConfirmFailures] = useState(2);
   const [regionsCsv, setRegionsCsv] = useState("");
   const [tagsCsv, setTagsCsv] = useState("");
+  const [groups, setGroups] = useState<MonitorGroupItem[]>([]);
+  const [groupId, setGroupId] = useState("");
+
+  // External status feed fields
+  const [extUrl, setExtUrl] = useState(
+    "https://www.githubstatus.com/api/v2/status.json",
+  );
+  const [extProvider, setExtProvider] = useState("auto");
+  const [extComponent, setExtComponent] = useState("");
+
+  useEffect(() => {
+    api<MonitorGroupItem[]>("/api/v1/groups").then(setGroups).catch(() => {});
+  }, []);
 
   // Shared HTTP fields
   const [url, setUrl] = useState("https://");
@@ -252,6 +265,13 @@ export function NewMonitorPage() {
           use_https: useTls,
           expected_hostname: expectedMotd.trim() || null,
         };
+      case "external_status":
+        return {
+          type: "external_status",
+          url: extUrl.trim(),
+          provider: extProvider,
+          component_name: extComponent.trim() || null,
+        };
       default:
         return { type: "http", ...baseHttp };
     }
@@ -282,6 +302,7 @@ export function NewMonitorPage() {
           confirm_failures: Number(confirmFailures),
           assigned_regions,
           tags,
+          group_id: groupId || null,
         }),
       });
       navigate(`/monitors/${created.id}`);
@@ -319,7 +340,7 @@ export function NewMonitorPage() {
             className="mt-1.5 text-[15px]"
             style={{ color: "var(--p-muted)" }}
           >
-            Select one of 16 native check protocols. Assignments push to
+            Select one of 17 native check protocols. Assignments push to
             connected probes over WebSocket immediately.
           </p>
         </div>
@@ -380,7 +401,11 @@ export function NewMonitorPage() {
       </section>
 
       <form onSubmit={handleSubmit} className="pg-panel space-y-6 p-6">
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <div
+          className={`grid grid-cols-1 gap-4 ${
+            groups.length > 0 ? "md:grid-cols-3" : "md:grid-cols-2"
+          }`}
+        >
           <div>
             <label htmlFor="mon-name" className="pg-label">
               Monitor name
@@ -409,6 +434,27 @@ export function NewMonitorPage() {
               className="pg-input font-mono"
             />
           </div>
+
+          {groups.length > 0 && (
+            <div>
+              <label htmlFor="mon-group" className="pg-label">
+                Monitor group
+              </label>
+              <select
+                id="mon-group"
+                value={groupId}
+                onChange={(e) => setGroupId(e.target.value)}
+                className="pg-input"
+              >
+                <option value="">Ungrouped</option>
+                {groups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
         {/* HTTP / Keyword / JSON */}
@@ -1152,6 +1198,66 @@ export function NewMonitorPage() {
                 className="pg-input font-mono"
               />
             </div>
+          </div>
+        )}
+
+        {selectedType === "external_status" && (
+          <div
+            className="space-y-4 border-t pt-5"
+            style={{ borderColor: "var(--p-line)" }}
+          >
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+              <div className="md:col-span-2">
+                <label htmlFor="ext-url" className="pg-label">
+                  Status feed URL
+                </label>
+                <input
+                  id="ext-url"
+                  type="url"
+                  required
+                  value={extUrl}
+                  onChange={(e) => setExtUrl(e.target.value)}
+                  placeholder="https://www.githubstatus.com/api/v2/status.json"
+                  className="pg-input font-mono"
+                />
+              </div>
+              <div>
+                <label htmlFor="ext-provider" className="pg-label">
+                  Feed provider
+                </label>
+                <select
+                  id="ext-provider"
+                  value={extProvider}
+                  onChange={(e) => setExtProvider(e.target.value)}
+                  className="pg-input"
+                >
+                  <option value="auto">Auto-detect</option>
+                  <option value="statuspage">Atlassian Statuspage</option>
+                  <option value="instatus">Instatus</option>
+                  <option value="pulsegrid">PulseGrid / UptimeKit</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="ext-component" className="pg-label">
+                  Component filter (optional)
+                </label>
+                <input
+                  id="ext-component"
+                  type="text"
+                  value={extComponent}
+                  onChange={(e) => setExtComponent(e.target.value)}
+                  placeholder="API Requests"
+                  className="pg-input"
+                />
+              </div>
+            </div>
+            <p className="text-[13px]" style={{ color: "var(--p-muted)" }}>
+              Supports Statuspage JSON (<code>/api/v2/status.json</code> or{" "}
+              <code>/api/v2/summary.json</code>), Instatus{" "}
+              <code>/summary.json</code>, and PulseGrid{" "}
+              <code>/summary.json</code> feeds. Leave component filter blank to
+              track overall page status.
+            </p>
           </div>
         )}
 

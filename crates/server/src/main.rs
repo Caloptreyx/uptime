@@ -88,7 +88,12 @@ async fn main() -> anyhow::Result<()> {
         config.clone(),
         events_tx.clone(),
     );
-    engine::spawn_maintenance_watcher(pool.clone(), config.clone(), events_tx.clone());
+    engine::spawn_maintenance_watcher(
+        pool.clone(),
+        http.clone(),
+        config.clone(),
+        events_tx.clone(),
+    );
 
     let state = AppState {
         pool,

@@ -177,12 +177,15 @@ pub async fn create_incident(
 
     crate::notify::notify_status_page_subscribers(
         &state.pool,
+        &state.http,
         &state.config.public_url,
         state.config.smtp.as_ref(),
         crate::notify::SubscriberNotice {
             org_id,
             status_page_id: None,
             monitor_id: incident.monitor_id,
+            event_type: "incident.created".into(),
+            incident_id: Some(incident.id),
             subject: format!("Incident: {}", incident.title),
             body: format!(
                 "{}\n\nStatus: {}\nSeverity: {}",
@@ -196,6 +199,75 @@ pub async fn create_incident(
         incident,
         updates: vec![update],
     }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateIncidentRequest {
+    pub title: Option<String>,
+    pub severity: Option<String>,
+}
+
+pub async fn update_incident(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateIncidentRequest>,
+) -> ApiResult<Json<IncidentDto>> {
+    let existing: IncidentDto = sqlx::query_as(
+        r#"
+        SELECT id, org_id, monitor_id, title, status, severity, auto_created, cause,
+               started_at, acknowledged_at, resolved_at, created_by, updated_at
+        FROM incidents
+        WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_one(&state.pool)
+    .await?;
+
+    auth.require_org_role(&existing.org_id, OrgRole::Member)?;
+
+    let new_title = req
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let title_changed = new_title.is_some();
+    let new_severity = req
+        .severity
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| matches!(s.as_str(), "minor" | "major" | "critical"));
+
+    let updated: IncidentDto = sqlx::query_as(
+        r#"
+        UPDATE incidents
+        SET title = COALESCE($2, title),
+            severity = COALESCE($3, severity),
+            title_edited = CASE WHEN $4 THEN TRUE ELSE title_edited END,
+            updated_at = NOW()
+        WHERE id = $1
+        RETURNING id, org_id, monitor_id, title, status, severity, auto_created, cause,
+                  started_at, acknowledged_at, resolved_at, created_by, updated_at
+        "#,
+    )
+    .bind(id)
+    .bind(new_title)
+    .bind(new_severity)
+    .bind(title_changed)
+    .fetch_one(&state.pool)
+    .await?;
+
+    let _ = state.events_tx.send(DashboardEvent::IncidentUpdated {
+        org_id: updated.org_id.clone(),
+        incident_id: updated.id,
+        monitor_id: updated.monitor_id,
+        status: updated.status.clone(),
+        title: updated.title.clone(),
+    });
+
+    Ok(Json(updated))
 }
 
 pub async fn add_incident_update(
@@ -213,7 +285,8 @@ pub async fn add_incident_update(
     auth.require_org_role(&org_id, OrgRole::Member)?;
 
     let resolved = req.status.eq_ignore_ascii_case("resolved");
-    let acked = req.status.eq_ignore_ascii_case("identified")
+    let acked = req.status.eq_ignore_ascii_case("acknowledged")
+        || req.status.eq_ignore_ascii_case("identified")
         || req.status.eq_ignore_ascii_case("monitoring");
 
     sqlx::query(
@@ -255,14 +328,23 @@ pub async fn add_incident_update(
         title: title.clone(),
     });
 
+    let event_type = if resolved {
+        "incident.resolved"
+    } else {
+        "incident.updated"
+    };
+
     crate::notify::notify_status_page_subscribers(
         &state.pool,
+        &state.http,
         &state.config.public_url,
         state.config.smtp.as_ref(),
         crate::notify::SubscriberNotice {
             org_id,
             status_page_id: None,
             monitor_id,
+            event_type: event_type.into(),
+            incident_id: Some(id),
             subject: format!("Update ({}): {}", req.status, title),
             body: format!("{}\n\nCurrent status: {}", req.message, req.status),
         },

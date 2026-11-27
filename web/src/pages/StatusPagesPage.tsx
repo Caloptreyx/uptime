@@ -2,6 +2,7 @@ import {
   CalendarClock,
   ExternalLink,
   Globe,
+  Lock,
   Mail,
   SlidersHorizontal,
   Trash2,
@@ -34,6 +35,8 @@ export function StatusPagesPage() {
   const [description, setDescription] = useState("");
   const [customDomain, setCustomDomain] = useState("");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [createPassword, setCreatePassword] = useState("");
+  const [createPrecision, setCreatePrecision] = useState(2);
   const [selectedMonitors, setSelectedMonitors] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
 
@@ -48,6 +51,9 @@ export function StatusPagesPage() {
   const [editFooter, setEditFooter] = useState("");
   const [editCss, setEditCss] = useState("");
   const [editHidePowered, setEditHidePowered] = useState(false);
+  const [editPassword, setEditPassword] = useState("");
+  const [editClearPassword, setEditClearPassword] = useState(false);
+  const [editPrecision, setEditPrecision] = useState(2);
   const [editErr, setEditErr] = useState<string | null>(null);
   const [editSaved, setEditSaved] = useState(false);
 
@@ -102,6 +108,8 @@ export function StatusPagesPage() {
           description: description.trim() || null,
           custom_domain: customDomain.trim() || null,
           theme,
+          password: createPassword.trim() || null,
+          uptime_precision: createPrecision,
           monitors: selectedMonitors.map((mid, idx) => ({
             monitor_id: mid,
             group_name: "Core Services",
@@ -113,6 +121,8 @@ export function StatusPagesPage() {
       setTitle("");
       setDescription("");
       setCustomDomain("");
+      setCreatePassword("");
+      setCreatePrecision(2);
       setSelectedMonitors([]);
       load();
     } catch (err) {
@@ -133,6 +143,9 @@ export function StatusPagesPage() {
     setEditFooter(p.footer_text ?? "");
     setEditCss(p.custom_css ?? "");
     setEditHidePowered(p.hide_powered_by);
+    setEditPassword("");
+    setEditClearPassword(false);
+    setEditPrecision(p.uptime_precision ?? 2);
     setEditErr(null);
     setEditSaved(false);
   };
@@ -143,20 +156,29 @@ export function StatusPagesPage() {
     setEditErr(null);
     setEditSaved(false);
     try {
-      await api(`/api/v1/status-pages/${editingPage.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          title: editTitle,
-          description: editDesc,
-          custom_domain: editDomain,
-          theme: editTheme,
-          accent_color: editAccent,
-          logo_url: editLogo,
-          footer_text: editFooter,
-          custom_css: editCss,
-          hide_powered_by: editHidePowered,
-        }),
-      });
+      const updated = await api<StatusPageItem>(
+        `/api/v1/status-pages/${editingPage.id}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            title: editTitle,
+            description: editDesc,
+            custom_domain: editDomain,
+            theme: editTheme,
+            accent_color: editAccent,
+            logo_url: editLogo,
+            footer_text: editFooter,
+            custom_css: editCss,
+            hide_powered_by: editHidePowered,
+            password: editPassword.trim() || null,
+            clear_password: editClearPassword,
+            uptime_precision: editPrecision,
+          }),
+        },
+      );
+      setEditingPage(updated);
+      setEditPassword("");
+      setEditClearPassword(false);
       setEditSaved(true);
       load();
     } catch (err) {
@@ -301,7 +323,7 @@ export function StatusPagesPage() {
               <option value="light">Light</option>
             </select>
           </div>
-          <div className="md:col-span-4">
+          <div className="md:col-span-2">
             <label htmlFor="sp-desc" className="pg-label">
               Description (optional)
             </label>
@@ -313,6 +335,36 @@ export function StatusPagesPage() {
               placeholder="Live availability for core services"
               className="pg-input"
             />
+          </div>
+          <div>
+            <label htmlFor="sp-password" className="pg-label">
+              Access password (optional)
+            </label>
+            <input
+              id="sp-password"
+              type="password"
+              value={createPassword}
+              onChange={(e) => setCreatePassword(e.target.value)}
+              placeholder="Leave empty for public"
+              className="pg-input"
+            />
+          </div>
+          <div>
+            <label htmlFor="sp-precision" className="pg-label">
+              Uptime decimals
+            </label>
+            <select
+              id="sp-precision"
+              value={createPrecision}
+              onChange={(e) => setCreatePrecision(Number(e.target.value))}
+              className="pg-input"
+            >
+              <option value={0}>0 (99%)</option>
+              <option value={1}>1 (99.9%)</option>
+              <option value={2}>2 (99.95%)</option>
+              <option value={3}>3 (99.950%)</option>
+              <option value={4}>4 (99.9500%)</option>
+            </select>
           </div>
         </div>
 
@@ -384,7 +436,7 @@ export function StatusPagesPage() {
                     type="button"
                     onClick={() => openEditor(p)}
                     aria-label={`Customize ${p.title}`}
-                    title="Customize domain & theme"
+                    title="Customize domain, theme & password"
                     className="pg-icon-btn"
                   >
                     <SlidersHorizontal className="h-4 w-4" />
@@ -393,7 +445,7 @@ export function StatusPagesPage() {
                     type="button"
                     onClick={() => openSubscribers(p)}
                     aria-label={`View subscribers for ${p.title}`}
-                    title="Email subscribers"
+                    title="Email & webhook subscribers"
                     className="pg-icon-btn"
                   >
                     <Mail className="h-4 w-4" />
@@ -417,10 +469,22 @@ export function StatusPagesPage() {
                 </p>
               )}
               <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                {p.password_protected && (
+                  <span
+                    className="pg-chip inline-flex items-center gap-1"
+                    style={{ color: "var(--st-warn)" }}
+                  >
+                    <Lock className="h-3 w-3" />
+                    Password protected
+                  </span>
+                )}
                 {p.custom_domain && (
                   <span className="pg-chip">{p.custom_domain}</span>
                 )}
                 <span className="pg-chip capitalize">{p.theme}</span>
+                <span className="pg-chip font-mono">
+                  {p.uptime_precision ?? 2}d precision
+                </span>
                 {p.accent_color && (
                   <span className="pg-chip inline-flex items-center gap-1.5">
                     <span
@@ -439,37 +503,41 @@ export function StatusPagesPage() {
                   <span>Open /status/{p.slug}</span>
                   <ExternalLink className="h-3.5 w-3.5" />
                 </Link>
-                <a
-                  href={`/status/${p.slug}/badge.svg`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="pg-btn pg-btn--secondary pg-btn--compact"
-                >
-                  SVG badge
-                </a>
-                <a
-                  href={`/status/${p.slug}/rss.xml`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="pg-btn pg-btn--secondary pg-btn--compact"
-                >
-                  RSS
-                </a>
-                <a
-                  href={`/status/${p.slug}/summary.json`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="pg-btn pg-btn--secondary pg-btn--compact font-mono"
-                >
-                  JSON
-                </a>
+                {!p.password_protected && (
+                  <>
+                    <a
+                      href={`/status/${p.slug}/badge.svg`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="pg-btn pg-btn--secondary pg-btn--compact"
+                    >
+                      SVG badge
+                    </a>
+                    <a
+                      href={`/status/${p.slug}/rss.xml`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="pg-btn pg-btn--secondary pg-btn--compact"
+                    >
+                      RSS
+                    </a>
+                    <a
+                      href={`/status/${p.slug}/summary.json`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="pg-btn pg-btn--secondary pg-btn--compact font-mono"
+                    >
+                      JSON
+                    </a>
+                  </>
+                )}
               </div>
             </div>
           </article>
         ))}
       </div>
 
-      {/* Custom Domain & Theme Customization Panel */}
+      {/* Custom Domain, Theme & Password Customization Panel */}
       {editingPage && (
         <form onSubmit={handleSaveEdit} className="pg-panel space-y-5 p-6">
           <div className="flex items-start justify-between gap-3">
@@ -575,6 +643,63 @@ export function StatusPagesPage() {
                 className="pg-input"
               />
             </div>
+            <div>
+              <label htmlFor="ed-precision" className="pg-label">
+                Uptime decimal precision
+              </label>
+              <select
+                id="ed-precision"
+                value={editPrecision}
+                onChange={(e) => setEditPrecision(Number(e.target.value))}
+                className="pg-input"
+              >
+                <option value={0}>0 (99%)</option>
+                <option value={1}>1 (99.9%)</option>
+                <option value={2}>2 (99.95%)</option>
+                <option value={3}>3 (99.950%)</option>
+                <option value={4}>4 (99.9500%)</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="ed-password" className="pg-label">
+                {editingPage.password_protected
+                  ? "Replace access password"
+                  : "Set access password (Argon2id)"}
+              </label>
+              <input
+                id="ed-password"
+                type="password"
+                value={editPassword}
+                onChange={(e) => {
+                  setEditPassword(e.target.value);
+                  if (e.target.value) setEditClearPassword(false);
+                }}
+                placeholder={
+                  editingPage.password_protected
+                    ? "Leave blank to keep current"
+                    : "Min 4 characters"
+                }
+                className="pg-input"
+              />
+            </div>
+            <div className="flex items-end">
+              {editingPage.password_protected && (
+                <label className="flex min-h-[44px] items-center gap-2 text-[14px]">
+                  <input
+                    type="checkbox"
+                    checked={editClearPassword}
+                    onChange={(e) => {
+                      setEditClearPassword(e.target.checked);
+                      if (e.target.checked) setEditPassword("");
+                    }}
+                    className="h-4 w-4 accent-[#c6f19d]"
+                  />
+                  <span style={{ color: "var(--st-warn)" }}>
+                    Remove password protection
+                  </span>
+                </label>
+              )}
+            </div>
             <div className="md:col-span-3">
               <label htmlFor="ed-desc" className="pg-label">
                 Description
@@ -646,12 +771,11 @@ export function StatusPagesPage() {
           <div className="flex items-start justify-between gap-3">
             <div>
               <h2 className="text-[17px] font-medium">
-                Email subscribers — {subsPage.title} ({subs.length})
+                Subscribers — {subsPage.title} ({subs.length})
               </h2>
               <p className="mt-1 text-[14px]" style={{ color: "var(--p-muted)" }}>
-                Subscribers automatically receive emails on incident
-                open/update/resolution and maintenance windows when SMTP is
-                configured.
+                Email and HMAC-signed webhook subscribers receive incident
+                open, update, resolution, and maintenance notifications.
               </p>
             </div>
             <button
@@ -665,38 +789,51 @@ export function StatusPagesPage() {
           </div>
           {subs.length === 0 ? (
             <p className="text-[14px]" style={{ color: "var(--p-muted)" }}>
-              No email subscribers yet.
+              No subscribers yet.
             </p>
           ) : (
             <div
               className="divide-y rounded-[6px] border"
               style={{ borderColor: "var(--p-line)" }}
             >
-              {subs.map((s) => (
-                <div
-                  key={s.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-                  style={{ borderColor: "var(--p-line)" }}
-                >
-                  <div>
-                    <div className="font-mono text-[14px]">{s.email}</div>
-                    <div
-                      className="text-[12px]"
-                      style={{ color: "var(--p-muted)" }}
-                    >
-                      Subscribed {new Date(s.created_at).toLocaleString()}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteSubscriber(s.id)}
-                    aria-label={`Remove subscriber ${s.email}`}
-                    className="pg-icon-btn"
+              {subs.map((s) => {
+                const target =
+                  s.subscriber_type === "webhook"
+                    ? s.webhook_url || "Webhook"
+                    : s.email || "Email";
+                return (
+                  <div
+                    key={s.id}
+                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                    style={{ borderColor: "var(--p-line)" }}
                   >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </div>
-              ))}
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="pg-chip uppercase">
+                          {s.subscriber_type}
+                        </span>
+                        <span className="truncate font-mono text-[14px]">
+                          {target}
+                        </span>
+                      </div>
+                      <div
+                        className="mt-0.5 text-[12px]"
+                        style={{ color: "var(--p-muted)" }}
+                      >
+                        Subscribed {new Date(s.created_at).toLocaleString()}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteSubscriber(s.id)}
+                      aria-label={`Remove subscriber ${target}`}
+                      className="pg-icon-btn"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
         </section>

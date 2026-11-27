@@ -54,6 +54,7 @@ export interface MonitorItem {
   confirm_failures: number;
   assigned_regions: string[];
   tags: string[];
+  group_id: string | null;
   status: string;
   paused: boolean;
   revision: number;
@@ -62,10 +63,31 @@ export interface MonitorItem {
   last_heartbeat_at: string | null;
   last_checked_at: string | null;
   status_since: string;
+  ssl_expires_at: string | null;
+  ssl_issuer: string | null;
+  ssl_days_remaining: number | null;
   created_at: string;
   updated_at: string;
   uptime_24h: number | null;
   avg_latency_24h: number | null;
+  status_page_count?: number;
+}
+
+export interface MonitorGroupItem {
+  id: string;
+  org_id: string;
+  parent_id: string | null;
+  name: string;
+  sort_order: number;
+  created_at: string;
+}
+
+export interface MonitorTagItem {
+  id: string;
+  org_id: string;
+  name: string;
+  color: string;
+  created_at: string;
 }
 
 export interface DailyUptimeBar {
@@ -75,6 +97,29 @@ export interface DailyUptimeBar {
   down_checks: number;
   uptime_pct: number;
   avg_latency_ms: number;
+}
+
+export interface RegionPercentileRow {
+  region: string;
+  total_checks: number;
+  uptime_24h: number | null;
+  avg_ms: number | null;
+  p50_ms: number | null;
+  p90_ms: number | null;
+  p95_ms: number | null;
+  p99_ms: number | null;
+}
+
+export interface LatencyBucketRow {
+  bucket: string;
+  avg_ms: number | null;
+  p50_ms: number | null;
+  p90_ms: number | null;
+  p99_ms: number | null;
+  avg_dns_ms: number | null;
+  avg_tcp_ms: number | null;
+  avg_tls_ms: number | null;
+  avg_ttfb_ms: number | null;
 }
 
 export interface MonitorDetail {
@@ -105,11 +150,16 @@ export interface MonitorDetail {
     metadata: Record<string, unknown>;
   }>;
   daily_bars: DailyUptimeBar[];
+  region_percentiles: RegionPercentileRow[];
+  latency_buckets: LatencyBucketRow[];
   channel_ids: string[];
   uptime_24h: number | null;
   uptime_30d: number | null;
   avg_latency_24h: number | null;
+  p50_latency_24h: number | null;
+  p90_latency_24h: number | null;
   p95_latency_24h: number | null;
+  p99_latency_24h: number | null;
 }
 
 export interface WorkerItem {
@@ -165,6 +215,27 @@ export interface ChannelItem {
   created_at: string;
 }
 
+export interface AlertManagerIntegrationItem {
+  id: string;
+  org_id: string;
+  name: string;
+  integration_type: string;
+  token_prefix: string;
+  auto_resolve: boolean;
+  severity_map: Record<string, string>;
+  title_template: string | null;
+  default_monitor_id: string | null;
+  enabled: boolean;
+  created_at: string;
+  webhook_url: string;
+}
+
+export interface CreateAlertManagerResponse {
+  integration: AlertManagerIntegrationItem;
+  raw_token: string;
+  webhook_url: string;
+}
+
 export interface StatusPageItem {
   id: string;
   org_id: string;
@@ -179,6 +250,8 @@ export interface StatusPageItem {
   footer_text: string | null;
   hide_powered_by: boolean;
   published: boolean;
+  password_protected: boolean;
+  uptime_precision: number;
   created_at: string;
   updated_at: string;
 }
@@ -196,7 +269,9 @@ export interface MaintenanceItem {
 
 export interface SubscriberItem {
   id: string;
-  email: string;
+  subscriber_type: "email" | "webhook";
+  email: string | null;
+  webhook_url: string | null;
   verified: boolean;
   created_at: string;
 }
@@ -233,6 +308,18 @@ export interface ImportMonitorsResponse {
   }>;
 }
 
+export interface PublicStatusLockedPayload {
+  password_required: true;
+  slug: string;
+  title: string;
+  description: string | null;
+  theme: string;
+  accent_color: string | null;
+  logo_url: string | null;
+  footer_text: string | null;
+  hide_powered_by: boolean;
+}
+
 export interface PublicStatusPayload {
   slug: string;
   title: string;
@@ -244,6 +331,8 @@ export interface PublicStatusPayload {
   custom_css: string | null;
   footer_text: string | null;
   hide_powered_by: boolean;
+  password_protected: boolean;
+  uptime_precision: number;
   overall_status: string;
   updated_at: string;
   components: Array<{

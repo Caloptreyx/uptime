@@ -2,61 +2,151 @@ import {
   AlertTriangle,
   CalendarClock,
   CheckCircle2,
+  Lock,
   Moon,
   Rss,
   Sun,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { ArrowGlyph, BrandMark } from "../components/BrandMark";
 import { StatusBadge } from "../components/StatusBadge";
-import { type PublicStatusPayload, api } from "../lib/api";
+import {
+  type PublicStatusLockedPayload,
+  type PublicStatusPayload,
+  api,
+} from "../lib/api";
 
 export function PublicStatusPage({
   initialData,
+  initialLocked,
 }: {
   initialData?: PublicStatusPayload;
+  initialLocked?: PublicStatusLockedPayload;
 }) {
   const { slug: routeSlug } = useParams();
   const [data, setData] = useState<PublicStatusPayload | null>(
     initialData ?? null,
   );
+  const [locked, setLocked] = useState<PublicStatusLockedPayload | null>(
+    initialLocked ?? null,
+  );
   const [err, setErr] = useState<string | null>(null);
+
+  // Unlock gate state
+  const [unlockPassword, setUnlockPassword] = useState("");
+  const [unlocking, setUnlocking] = useState(false);
+  const [unlockErr, setUnlockErr] = useState<string | null>(null);
+
+  // Subscribe state (email or webhook)
+  const [subMode, setSubMode] = useState<"email" | "webhook">("email");
   const [email, setEmail] = useState("");
+  const [webhookUrl, setWebhookUrl] = useState("");
+  const [webhookSecret, setWebhookSecret] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [subscribed, setSubscribed] = useState(false);
   const [subErr, setSubErr] = useState<string | null>(null);
+
   const [themeOverride, setThemeOverride] = useState<"dark" | "light" | null>(
     null,
   );
 
+  const fetchBySlug = useCallback(async (slug: string) => {
+    setErr(null);
+    try {
+      const res = await fetch(`/api/v1/public/status/${slug}`, {
+        credentials: "include",
+      });
+      if (res.ok) {
+        const payload = (await res.json()) as PublicStatusPayload;
+        setLocked(null);
+        setData(payload);
+      } else if (res.status === 401) {
+        const body = (await res.json()) as PublicStatusLockedPayload;
+        if (body?.password_required) {
+          setData(null);
+          setLocked(body);
+        } else {
+          setErr("Unauthorized");
+        }
+      } else {
+        setErr("Status page not found.");
+      }
+    } catch {
+      setErr("Unable to load status page.");
+    }
+  }, []);
+
   useEffect(() => {
     if (initialData) {
       setData(initialData);
+      setLocked(null);
+      return;
+    }
+    if (initialLocked) {
+      setLocked(initialLocked);
       return;
     }
     if (!routeSlug) return;
-    api<PublicStatusPayload>(`/api/v1/public/status/${routeSlug}`)
-      .then(setData)
-      .catch((e) => setErr(e.message));
-  }, [routeSlug, initialData]);
+    fetchBySlug(routeSlug);
+  }, [routeSlug, initialData, initialLocked, fetchBySlug]);
 
-  const activeSlug = data?.slug ?? routeSlug;
+  const activeSlug = data?.slug ?? locked?.slug ?? routeSlug;
   const activeTheme =
-    themeOverride ?? (data?.theme === "light" ? "light" : "dark");
+    themeOverride ??
+    ((data?.theme ?? locked?.theme) === "light" ? "light" : "dark");
+
+  const handleUnlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeSlug || !unlockPassword.trim()) return;
+    setUnlockErr(null);
+    setUnlocking(true);
+    try {
+      const res = await fetch(`/api/v1/public/status/${activeSlug}/unlock`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ password: unlockPassword }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        setUnlockErr(body?.error || "Incorrect password");
+        return;
+      }
+      setUnlockPassword("");
+      await fetchBySlug(activeSlug);
+    } catch {
+      setUnlockErr("Network error while unlocking status page.");
+    } finally {
+      setUnlocking(false);
+    }
+  };
 
   const handleSubscribe = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeSlug || !email.trim()) return;
+    if (!activeSlug) return;
     setSubErr(null);
     setSubmitting(true);
     try {
+      const payload =
+        subMode === "webhook"
+          ? {
+              subscriber_type: "webhook",
+              webhook_url: webhookUrl.trim(),
+              webhook_secret: webhookSecret.trim() || undefined,
+            }
+          : {
+              subscriber_type: "email",
+              email: email.trim(),
+            };
       await api(`/api/v1/public/status/${activeSlug}/subscribe`, {
         method: "POST",
-        body: JSON.stringify({ email }),
+        body: JSON.stringify(payload),
       });
       setSubscribed(true);
       setEmail("");
+      setWebhookUrl("");
+      setWebhookSecret("");
     } catch (e) {
       setSubErr(e instanceof Error ? e.message : "Could not subscribe");
     } finally {
@@ -70,7 +160,91 @@ export function PublicStatusPage({
         className="flex min-h-screen items-center justify-center px-6 text-[15px]"
         style={{ backgroundColor: "var(--p-bg)", color: "var(--p-muted)" }}
       >
-        Status page not found.
+        {err}
+      </div>
+    );
+  }
+
+  // Password-protected unlock gate
+  if (locked && !data) {
+    const gateStyle: React.CSSProperties = locked.accent_color
+      ? ({
+          backgroundColor: "var(--p-bg)",
+          color: "var(--p-ink)",
+          "--p-accent": locked.accent_color,
+          "--p-action": locked.accent_color,
+        } as React.CSSProperties)
+      : { backgroundColor: "var(--p-bg)", color: "var(--p-ink)" };
+
+    return (
+      <div
+        data-theme={activeTheme === "light" ? "light" : undefined}
+        className="flex min-h-screen items-center justify-center px-5 py-12"
+        style={gateStyle}
+      >
+        <main className="pg-panel w-full max-w-[440px] space-y-5 p-7">
+          <div className="flex items-center gap-3">
+            {locked.logo_url ? (
+              <img
+                src={locked.logo_url}
+                alt={`${locked.title} logo`}
+                className="h-7 w-7 rounded-[4px] object-contain"
+              />
+            ) : (
+              <BrandMark size={26} />
+            )}
+            <div>
+              <h1 className="text-[20px] font-medium leading-tight">
+                {locked.title}
+              </h1>
+              <p className="text-[13px]" style={{ color: "var(--p-muted)" }}>
+                Protected status page
+              </p>
+            </div>
+          </div>
+
+          <p className="text-[14px]" style={{ color: "var(--p-muted)" }}>
+            Enter the access password to view live component status and incident
+            history for {locked.title}.
+          </p>
+
+          <form onSubmit={handleUnlock} className="space-y-4">
+            <div>
+              <label htmlFor="sp-unlock-pw" className="pg-label">
+                Access password
+              </label>
+              <input
+                id="sp-unlock-pw"
+                type="password"
+                required
+                autoFocus
+                value={unlockPassword}
+                onChange={(e) => setUnlockPassword(e.target.value)}
+                placeholder="Enter password"
+                className="pg-input"
+              />
+            </div>
+
+            {unlockErr && (
+              <p
+                role="alert"
+                className="text-[13px]"
+                style={{ color: "var(--st-down)" }}
+              >
+                {unlockErr}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={unlocking}
+              className="pg-btn pg-btn--primary w-full justify-center"
+            >
+              <Lock className="h-4 w-4" />
+              <span>{unlocking ? "Verifying..." : "Unlock status page"}</span>
+            </button>
+          </form>
+        </main>
       </div>
     );
   }
@@ -86,6 +260,8 @@ export function PublicStatusPage({
       </div>
     );
   }
+
+  const precision = Math.max(0, Math.min(4, data.uptime_precision ?? 2));
 
   const bannerMap: Record<
     string,
@@ -167,9 +343,17 @@ export function PublicStatusPage({
               <BrandMark size={28} />
             )}
             <div>
-              <h1 className="text-[22px] leading-[1.15] tracking-[-0.03em]">
-                {data.title}
-              </h1>
+              <div className="flex items-center gap-2">
+                <h1 className="text-[22px] leading-[1.15] tracking-[-0.03em]">
+                  {data.title}
+                </h1>
+                {data.password_protected && (
+                  <span className="pg-chip inline-flex items-center gap-1">
+                    <Lock className="h-3 w-3" />
+                    Private
+                  </span>
+                )}
+              </div>
               {data.description && (
                 <p
                   className="mt-0.5 text-[14px]"
@@ -182,19 +366,23 @@ export function PublicStatusPage({
           </div>
 
           <div className="flex items-center gap-2">
-            <a
-              href={`/status/${data.slug}/rss.xml`}
-              className="pg-btn pg-btn--secondary pg-btn--compact"
-            >
-              <Rss className="h-3.5 w-3.5" />
-              <span>RSS</span>
-            </a>
-            <a
-              href={`/status/${data.slug}/summary.json`}
-              className="pg-btn pg-btn--secondary pg-btn--compact font-mono"
-            >
-              JSON
-            </a>
+            {!data.password_protected && (
+              <>
+                <a
+                  href={`/status/${data.slug}/rss.xml`}
+                  className="pg-btn pg-btn--secondary pg-btn--compact"
+                >
+                  <Rss className="h-3.5 w-3.5" />
+                  <span>RSS</span>
+                </a>
+                <a
+                  href={`/status/${data.slug}/summary.json`}
+                  className="pg-btn pg-btn--secondary pg-btn--compact font-mono"
+                >
+                  JSON
+                </a>
+              </>
+            )}
             <button
               type="button"
               onClick={() =>
@@ -384,7 +572,7 @@ export function PublicStatusPage({
                         style={{ color: "var(--p-muted)" }}
                       >
                         {c.uptime_90d != null
-                          ? `${c.uptime_90d.toFixed(2)}% uptime`
+                          ? `${c.uptime_90d.toFixed(precision)}% uptime`
                           : "No history yet"}
                       </span>
                       <StatusBadge status={c.status} />
@@ -413,7 +601,7 @@ export function PublicStatusPage({
                           return (
                             <div
                               key={b.day}
-                              title={`${new Date(b.day).toLocaleDateString()} — ${b.uptime_pct.toFixed(2)}% (${b.total_checks} checks, avg ${Math.round(b.avg_latency_ms)} ms)`}
+                              title={`${new Date(b.day).toLocaleDateString()} — ${b.uptime_pct.toFixed(precision)}% (${b.total_checks} checks, avg ${Math.round(b.avg_latency_ms)} ms)`}
                               className="h-full flex-1 rounded-[2px] opacity-85 transition-opacity hover:opacity-100"
                               style={{ backgroundColor: bg }}
                             />
@@ -488,18 +676,47 @@ export function PublicStatusPage({
           </section>
         )}
 
-        {/* Subscribe form */}
+        {/* Subscribe form (Email & Webhook) */}
         <section className="pg-panel p-6">
-          <h2 className="text-[17px] font-medium">
-            Subscribe to incident updates
-          </h2>
-          <p
-            className="mt-1 text-[14px]"
-            style={{ color: "var(--p-muted)" }}
-          >
-            Receive email notifications when incidents open or resolve on{" "}
-            {data.title}.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-[17px] font-medium">
+                Subscribe to incident updates
+              </h2>
+              <p
+                className="mt-1 text-[14px]"
+                style={{ color: "var(--p-muted)" }}
+              >
+                Receive email or signed JSON webhook alerts when incidents open,
+                update, or resolve on {data.title}.
+              </p>
+            </div>
+            <div
+              className="flex rounded-[6px] border p-1"
+              style={{ borderColor: "var(--p-line)" }}
+            >
+              {(["email", "webhook"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => {
+                    setSubMode(m);
+                    setSubscribed(false);
+                    setSubErr(null);
+                  }}
+                  className="rounded-[4px] px-3 py-1.5 text-[12px] font-medium capitalize transition"
+                  style={{
+                    backgroundColor:
+                      subMode === m ? "var(--p-active)" : "transparent",
+                    color:
+                      subMode === m ? "var(--p-accent)" : "var(--p-muted)",
+                  }}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          </div>
 
           {subscribed ? (
             <p
@@ -511,9 +728,10 @@ export function PublicStatusPage({
                 backgroundColor: "var(--st-up-bg)",
               }}
             >
-              Subscribed. You will receive incident updates for {data.title}.
+              Subscribed via {subMode}. You will receive incident updates for{" "}
+              {data.title}.
             </p>
-          ) : (
+          ) : subMode === "email" ? (
             <form
               onSubmit={handleSubscribe}
               className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end"
@@ -539,6 +757,48 @@ export function PublicStatusPage({
                 className="pg-btn pg-btn--primary"
               >
                 <span>{submitting ? "Subscribing..." : "Subscribe"}</span>
+                {!submitting && <ArrowGlyph />}
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleSubscribe} className="mt-4 space-y-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="status-sub-webhook" className="pg-label">
+                    Webhook URL
+                  </label>
+                  <input
+                    id="status-sub-webhook"
+                    type="url"
+                    required
+                    value={webhookUrl}
+                    onChange={(e) => setWebhookUrl(e.target.value)}
+                    placeholder="https://ops.example.com/hooks/status"
+                    className="pg-input font-mono"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="status-sub-secret" className="pg-label">
+                    HMAC-SHA256 signing secret (optional)
+                  </label>
+                  <input
+                    id="status-sub-secret"
+                    type="text"
+                    value={webhookSecret}
+                    onChange={(e) => setWebhookSecret(e.target.value)}
+                    placeholder="whsec_..."
+                    className="pg-input font-mono"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="pg-btn pg-btn--primary"
+              >
+                <span>
+                  {submitting ? "Subscribing..." : "Subscribe webhook"}
+                </span>
                 {!submitting && <ArrowGlyph />}
               </button>
             </form>

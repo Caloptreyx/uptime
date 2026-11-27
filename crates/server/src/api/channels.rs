@@ -62,7 +62,16 @@ pub async fn create_channel(
     let org_id = auth.active_org_id()?;
     auth.require_org_role(&org_id, OrgRole::Admin)?;
 
-    let allowed = ["discord", "slack", "telegram", "webhook", "ntfy", "smtp"];
+    let allowed = [
+        "discord",
+        "slack",
+        "telegram",
+        "webhook",
+        "ntfy",
+        "smtp",
+        "apprise",
+        "google_chat",
+    ];
     if !allowed.contains(&req.channel_type.as_str()) {
         return Err(ApiError::BadRequest(format!(
             "unsupported channel_type '{}'; supported: {}",
