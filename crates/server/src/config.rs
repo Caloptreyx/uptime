@@ -1,6 +1,15 @@
 use std::env;
 
 #[derive(Debug, Clone)]
+pub struct SmtpConfig {
+    pub host: String,
+    pub port: u16,
+    pub from: String,
+    pub username: Option<String>,
+    pub password: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 pub struct AppConfig {
     pub database_url: String,
     pub auth_service_url: String,
@@ -11,6 +20,8 @@ pub struct AppConfig {
     pub bootstrap_worker_name: Option<String>,
     pub bootstrap_worker_region: Option<String>,
     pub bootstrap_worker_token: Option<String>,
+    pub metrics_token: Option<String>,
+    pub smtp: Option<SmtpConfig>,
 }
 
 impl AppConfig {
@@ -43,6 +54,36 @@ impl AppConfig {
             .filter(|s| !s.trim().is_empty())
             .or_else(|| bootstrap_worker_token.as_ref().map(|_| "local".into()));
 
+        let metrics_token = env::var("METRICS_TOKEN")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+
+        let smtp = match (
+            env::var("SMTP_HOST").ok().filter(|s| !s.trim().is_empty()),
+            env::var("SMTP_FROM").ok().filter(|s| !s.trim().is_empty()),
+        ) {
+            (Some(host), Some(from)) => {
+                let port = env::var("SMTP_PORT")
+                    .ok()
+                    .and_then(|v| v.parse::<u16>().ok())
+                    .unwrap_or(587);
+                let username = env::var("SMTP_USERNAME")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty());
+                let password = env::var("SMTP_PASSWORD")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty());
+                Some(SmtpConfig {
+                    host,
+                    port,
+                    from,
+                    username,
+                    password,
+                })
+            }
+            _ => None,
+        };
+
         Self {
             database_url,
             auth_service_url: auth_service_url.trim_end_matches('/').to_string(),
@@ -53,6 +94,8 @@ impl AppConfig {
             bootstrap_worker_name,
             bootstrap_worker_region,
             bootstrap_worker_token,
+            metrics_token,
+            smtp,
         }
     }
 }

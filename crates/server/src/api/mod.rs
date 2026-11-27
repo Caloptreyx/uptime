@@ -1,6 +1,8 @@
 pub mod admin;
 pub mod channels;
+pub mod import_export;
 pub mod incidents;
+pub mod metrics;
 pub mod monitors;
 pub mod status_pages;
 pub mod workers;
@@ -85,19 +87,24 @@ async fn sse_events(
 
 pub fn build_router(state: AppState) -> Router {
     Router::new()
-        // Health & WebSocket probe control plane
+        // Health, Prometheus metrics & WebSocket probe control plane
         .route("/health", get(health))
+        .route("/metrics", get(metrics::get_prometheus_metrics))
         .route("/ws/probe", get(ws_probe_handler))
-        // Better Auth reverse proxy (same-origin cookies + admin + organization plugins)
+        // Better Auth reverse proxy (same-origin cookies + admin + organization + 2FA + OIDC)
         .route("/api/auth/{*path}", any(proxy_better_auth))
         // Session & real-time dashboard stream
         .route("/api/v1/me", get(get_me))
         .route("/api/v1/events", get(sse_events))
-        // Overview & Monitors
+        // Overview, Monitors & JSON Importer
         .route("/api/v1/overview", get(monitors::get_overview))
         .route(
             "/api/v1/monitors",
             get(monitors::list_monitors).post(monitors::create_monitor),
+        )
+        .route(
+            "/api/v1/monitors/import",
+            post(import_export::import_monitors),
         )
         .route(
             "/api/v1/monitors/{id}",
@@ -108,6 +115,17 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/monitors/{id}/trigger",
             post(monitors::trigger_monitor_now),
+        )
+        // Declarative Config Export/Apply (CLI & Terraform/GitOps) + API Tokens
+        .route("/api/v1/config/export", get(import_export::export_config))
+        .route("/api/v1/config/apply", post(import_export::apply_config))
+        .route(
+            "/api/v1/tokens",
+            get(import_export::list_api_tokens).post(import_export::create_api_token),
+        )
+        .route(
+            "/api/v1/tokens/{id}",
+            delete(import_export::delete_api_token),
         )
         // Public Heartbeat / Cron Push ingest
         .route(
@@ -137,6 +155,15 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/channels/{id}", delete(channels::delete_channel))
         .route("/api/v1/channels/{id}/test", post(channels::test_channel))
+        // Scheduled Maintenance Windows
+        .route(
+            "/api/v1/maintenance",
+            get(status_pages::list_maintenance).post(status_pages::create_org_maintenance),
+        )
+        .route(
+            "/api/v1/maintenance/{id}",
+            delete(status_pages::delete_maintenance),
+        )
         // Status Pages (Authenticated management)
         .route(
             "/api/v1/status-pages",
@@ -144,7 +171,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/v1/status-pages/{id}",
-            delete(status_pages::delete_status_page),
+            patch(status_pages::update_status_page).delete(status_pages::delete_status_page),
         )
         .route(
             "/api/v1/status-pages/{id}/monitors",
@@ -154,7 +181,19 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/status-pages/{id}/maintenance",
             post(status_pages::create_maintenance),
         )
-        // Public Status Page APIs, Badges, RSS & Summary JSON
+        .route(
+            "/api/v1/status-pages/{id}/subscribers",
+            get(status_pages::list_subscribers),
+        )
+        .route(
+            "/api/v1/status-pages/{id}/subscribers/{sub_id}",
+            delete(status_pages::delete_subscriber),
+        )
+        // Public Status Page APIs, Custom Domain Host Resolver, Badges, RSS & Unsubscribe
+        .route(
+            "/api/v1/public/status-by-host",
+            get(status_pages::get_public_status_by_host),
+        )
         .route(
             "/api/v1/public/status/{slug}",
             get(status_pages::get_public_status),
@@ -162,6 +201,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/public/status/{slug}/subscribe",
             post(status_pages::subscribe_status_page),
+        )
+        .route(
+            "/status/{slug}/unsubscribe/{token}",
+            get(status_pages::unsubscribe_status_page),
         )
         .route(
             "/status/{slug}/summary.json",

@@ -1,3 +1,4 @@
+use crate::config::SmtpConfig;
 use hmac::{Hmac, Mac};
 use lettre::message::header::ContentType;
 use lettre::transport::smtp::authentication::Credentials;
@@ -6,7 +7,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use sqlx::PgPool;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use uuid::Uuid;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -23,12 +24,30 @@ pub struct AlertEvent {
     pub incident_id: Option<Uuid>,
 }
 
+#[derive(Debug, Clone)]
+pub struct SubscriberNotice {
+    pub org_id: String,
+    pub status_page_id: Option<Uuid>,
+    pub monitor_id: Option<Uuid>,
+    pub subject: String,
+    pub body: String,
+}
+
 #[derive(sqlx::FromRow)]
 struct ChannelRow {
     id: Uuid,
     name: String,
     channel_type: String,
     config: serde_json::Value,
+}
+
+#[derive(sqlx::FromRow)]
+struct SubscriberTargetRow {
+    slug: String,
+    page_title: String,
+    custom_domain: Option<String>,
+    email: String,
+    unsubscribe_token: String,
 }
 
 /// Dispatches an alert to all enabled channels attached to a monitor (or all org channels if none explicitly attached).
@@ -48,7 +67,6 @@ pub async fn dispatch_monitor_alert(pool: &PgPool, http: &Client, event: AlertEv
         .unwrap_or_default();
 
         if attached.is_empty() {
-            // Fall back to all enabled org channels if monitor has no explicit subset bound
             sqlx::query_as::<_, ChannelRow>(
                 r#"
                 SELECT id, name, channel_type, config
@@ -86,6 +104,184 @@ pub async fn dispatch_monitor_alert(pool: &PgPool, http: &Client, event: AlertEv
     }
 }
 
+/// Resolves an SMTP mailer from instance config or falls back to the organization's first enabled SMTP channel.
+async fn resolve_smtp_config(
+    pool: &PgPool,
+    org_id: &str,
+    global_smtp: Option<&SmtpConfig>,
+) -> Option<SmtpConfig> {
+    if let Some(cfg) = global_smtp {
+        return Some(cfg.clone());
+    }
+    let row: Option<(serde_json::Value,)> = sqlx::query_as(
+        r#"
+        SELECT config
+        FROM notification_channels
+        WHERE org_id = $1 AND channel_type = 'smtp' AND enabled = TRUE
+        ORDER BY created_at ASC
+        LIMIT 1
+        "#,
+    )
+    .bind(org_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+
+    let (cfg,) = row?;
+    let host = cfg.get("host")?.as_str()?.trim().to_string();
+    let from = cfg.get("from")?.as_str()?.trim().to_string();
+    if host.is_empty() || from.is_empty() {
+        return None;
+    }
+    let port = cfg.get("port").and_then(|v| v.as_u64()).unwrap_or(587) as u16;
+    let username = cfg
+        .get("username")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let password = cfg
+        .get("password")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    Some(SmtpConfig {
+        host,
+        port,
+        from,
+        username,
+        password,
+    })
+}
+
+/// Sends email updates to all verified subscribers of affected published status pages.
+pub async fn notify_status_page_subscribers(
+    pool: &PgPool,
+    public_url: &str,
+    global_smtp: Option<&SmtpConfig>,
+    notice: SubscriberNotice,
+) {
+    let targets: Vec<SubscriberTargetRow> = if let Some(page_id) = notice.status_page_id {
+        sqlx::query_as(
+            r#"
+            SELECT sp.slug, sp.title AS page_title, sp.custom_domain, s.email, s.unsubscribe_token
+            FROM status_page_subscribers s
+            JOIN status_pages sp ON sp.id = s.status_page_id
+            WHERE sp.id = $1 AND sp.published = TRUE AND s.verified = TRUE
+            "#,
+        )
+        .bind(page_id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+    } else if let Some(monitor_id) = notice.monitor_id {
+        sqlx::query_as(
+            r#"
+            SELECT DISTINCT sp.slug, sp.title AS page_title, sp.custom_domain, s.email, s.unsubscribe_token
+            FROM status_page_subscribers s
+            JOIN status_pages sp ON sp.id = s.status_page_id
+            JOIN status_page_monitors spm ON spm.status_page_id = sp.id
+            WHERE sp.org_id = $1
+              AND sp.published = TRUE
+              AND spm.monitor_id = $2
+              AND s.verified = TRUE
+            "#,
+        )
+        .bind(&notice.org_id)
+        .bind(monitor_id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+    } else {
+        sqlx::query_as(
+            r#"
+            SELECT sp.slug, sp.title AS page_title, sp.custom_domain, s.email, s.unsubscribe_token
+            FROM status_page_subscribers s
+            JOIN status_pages sp ON sp.id = s.status_page_id
+            WHERE sp.org_id = $1 AND sp.published = TRUE AND s.verified = TRUE
+            "#,
+        )
+        .bind(&notice.org_id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+    };
+
+    if targets.is_empty() {
+        return;
+    }
+
+    let Some(smtp) = resolve_smtp_config(pool, &notice.org_id, global_smtp).await else {
+        warn!(
+            org_id = %notice.org_id,
+            subscribers = targets.len(),
+            "skipping status page subscriber email fan-out: no SMTP config or org SMTP channel configured"
+        );
+        return;
+    };
+
+    let public_base = public_url.trim_end_matches('/').to_string();
+    tokio::spawn(async move {
+        let mut builder = match AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&smtp.host) {
+            Ok(b) => b.port(smtp.port),
+            Err(e) => {
+                error!(error = %e, "invalid SMTP relay for subscriber notification");
+                return;
+            }
+        };
+        if let (Some(u), Some(p)) = (&smtp.username, &smtp.password) {
+            builder = builder.credentials(Credentials::new(u.clone(), p.clone()));
+        }
+        let mailer = builder.build();
+
+        for target in targets {
+            let status_link = target
+                .custom_domain
+                .as_deref()
+                .filter(|d| !d.trim().is_empty())
+                .map(|d| format!("https://{d}"))
+                .unwrap_or_else(|| format!("{public_base}/status/{}", target.slug));
+            let unsub_link = format!(
+                "{public_base}/status/{}/unsubscribe/{}",
+                target.slug, target.unsubscribe_token
+            );
+
+            let body = format!(
+                "{}\n\nStatus page: {}\nUnsubscribe: {}\n",
+                notice.body, status_link, unsub_link
+            );
+
+            let Ok(from_addr) = smtp.from.parse() else {
+                error!(from = %smtp.from, "invalid SMTP from address");
+                return;
+            };
+            let Ok(to_addr) = target.email.parse() else {
+                continue;
+            };
+
+            match Message::builder()
+                .from(from_addr)
+                .to(to_addr)
+                .subject(format!("[{}] {}", target.page_title, notice.subject))
+                .header(ContentType::TEXT_PLAIN)
+                .body(body)
+            {
+                Ok(msg) => {
+                    if let Err(e) = mailer.send(msg).await {
+                        error!(email = %target.email, error = %e, "subscriber email failed");
+                    } else {
+                        info!(email = %target.email, page = %target.slug, "subscriber email sent");
+                    }
+                }
+                Err(e) => {
+                    error!(email = %target.email, error = %e, "failed to construct subscriber email");
+                }
+            }
+        }
+    });
+}
+
 pub async fn send_single(
     http: &Client,
     channel_type: &str,
@@ -113,10 +309,10 @@ async fn send_discord(
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("missing discord webhook_url"))?;
     let color = match event.status.as_str() {
-        "down" => 0xEF4444u32,
-        "degraded" => 0xF59E0Bu32,
-        "up" => 0x10B981u32,
-        _ => 0x6366F1u32,
+        "down" => 0xF2726Fu32,
+        "degraded" => 0xF3C969u32,
+        "up" => 0xC6F19Du32,
+        _ => 0x7EC8E3u32,
     };
     let payload = serde_json::json!({
         "username": "PulseGrid",

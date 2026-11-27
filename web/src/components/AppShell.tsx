@@ -5,6 +5,7 @@ import {
   Building2,
   ChevronDown,
   Globe,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -101,6 +102,7 @@ export function AppShell({
     { to: "/workers", label: "Probes", icon: Server },
     { to: "/integrations", label: "Integrations", icon: Bell },
     { to: "/organization", label: "Organization", icon: Building2 },
+    { to: "/security", label: "Security & API", icon: KeyRound },
   ];
 
   const sidebarContent = (

@@ -13,14 +13,20 @@ High-performance, self-hostable distributed uptime monitoring and status page pl
   - Persistent WebSocket control plane (`/ws/probe`) with instant monitor assignment push & `TriggerNow`
   - Durable JSONL disk spooling so check results survive server/network outages
   - Multi-region quorum & consecutive failure confirmation to eliminate false positives
-- **Better Auth RBAC Hierarchy**
+- **Better Auth RBAC, OIDC/SSO & TOTP 2FA**
   - **Server Admin** (`admin` plugin — first registered user automatically promoted): instance-wide user directory, promote/demote, ban/unban, organization overview, and Global Shared Probes
   - **Organizations** (`organization` plugin): multi-tenant workspaces with `owner`, `admin`, and `member` roles + invitations
+  - **OIDC/SSO & TOTP 2FA**: Generic OIDC/OAuth2 (`OIDC_*` / `OIDC_PROVIDERS_JSON`), GitHub & Google social login, optional password-auth disable, authenticator-app QR setup + backup codes, and scoped organization API tokens (`pgk_...`)
 - **Unified PostgreSQL + TimescaleDB Storage**
   - Relational tables + `check_results` hypertable with automatic 90-day retention policy
-- **Public Status Pages & Integrations**
-  - `/status/:slug`, `/status/:slug/summary.json`, `/status/:slug/badge.svg`, `/status/:slug/rss.xml`, and email subscribers
+- **Public Status Pages, Maintenance & Integrations**
+  - `/status/:slug`, `/status/:slug/summary.json`, `/status/:slug/badge.svg`, `/status/:slug/rss.xml`, custom status page domains (`Host` / `X-Forwarded-Host`), per-page accent/logo/footer/custom CSS theming
+  - Scheduled maintenance windows with automatic alert suppression (`maintenance` status) and automated email subscriber notifications with one-click unsubscribe links
   - Notifications: Discord, Slack, Telegram, HMAC-SHA256 Webhooks, ntfy, SMTP
+- **Observability, Migration & GitOps CLI (`pulsegrid`)**
+  - Prometheus `/metrics` exposition endpoint (optional `METRICS_TOKEN` protection)
+  - Uptime Kuma, UptimeKit & PulseGrid JSON import/export with dry-run preview (UI + API + CLI)
+  - Declarative GitOps/Terraform-style config sync (`pulsegrid export`, `pulsegrid diff`, `pulsegrid apply --prune`, `pulsegrid import`)
 
 ## Quick Start (Docker Compose)
 

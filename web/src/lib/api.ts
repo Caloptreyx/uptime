@@ -5,6 +5,7 @@ export interface AuthMeResponse {
     name: string;
     role: string;
     banned: boolean;
+    twoFactorEnabled?: boolean;
   };
   is_server_admin: boolean;
   active_organization_id: string | null;
@@ -14,6 +15,16 @@ export interface AuthMeResponse {
     role: string;
     name: string;
     slug: string;
+  }>;
+}
+
+export interface AuthProvidersResponse {
+  passwordEnabled: boolean;
+  twoFactorEnabled: boolean;
+  providers: Array<{
+    id: string;
+    name: string;
+    kind: "oidc" | "social";
   }>;
 }
 
@@ -162,15 +173,77 @@ export interface StatusPageItem {
   description: string | null;
   custom_domain: string | null;
   theme: string;
+  accent_color: string | null;
+  logo_url: string | null;
+  custom_css: string | null;
+  footer_text: string | null;
+  hide_powered_by: boolean;
   published: boolean;
   created_at: string;
+  updated_at: string;
+}
+
+export interface MaintenanceItem {
+  id: string;
+  status_page_id: string | null;
+  title: string;
+  description: string | null;
+  starts_at: string;
+  ends_at: string;
+  monitor_ids: string[];
+  created_at: string;
+}
+
+export interface SubscriberItem {
+  id: string;
+  email: string;
+  verified: boolean;
+  created_at: string;
+}
+
+export interface ApiTokenItem {
+  id: string;
+  name: string;
+  token_prefix: string;
+  role: string;
+  last_used_at: string | null;
+  expires_at: string | null;
+  created_at: string;
+}
+
+export interface CreateApiTokenResponse {
+  token: ApiTokenItem;
+  raw_token: string;
+}
+
+export interface ImportMonitorsResponse {
+  format_detected: string;
+  dry_run: boolean;
+  imported_count: number;
+  monitors: Array<{
+    name: string;
+    interval_secs: number;
+    config: { type: string; [key: string]: unknown };
+    tags: string[];
+    paused: boolean;
+  }>;
+  skipped: Array<{
+    name: string;
+    reason: string;
+  }>;
 }
 
 export interface PublicStatusPayload {
   slug: string;
   title: string;
   description: string | null;
+  custom_domain: string | null;
   theme: string;
+  accent_color: string | null;
+  logo_url: string | null;
+  custom_css: string | null;
+  footer_text: string | null;
+  hide_powered_by: boolean;
   overall_status: string;
   updated_at: string;
   components: Array<{

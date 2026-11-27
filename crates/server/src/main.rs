@@ -81,8 +81,14 @@ async fn main() -> anyhow::Result<()> {
         .build()?;
     let (events_tx, _) = broadcast::channel::<DashboardEvent>(2048);
 
-    // Spawn background Heartbeat / Cron dead-man's switch evaluator
-    engine::spawn_heartbeat_watcher(pool.clone(), http.clone(), events_tx.clone());
+    // Spawn background Heartbeat / Cron dead-man's switch & Maintenance window evaluators
+    engine::spawn_heartbeat_watcher(
+        pool.clone(),
+        http.clone(),
+        config.clone(),
+        events_tx.clone(),
+    );
+    engine::spawn_maintenance_watcher(pool.clone(), config.clone(), events_tx.clone());
 
     let state = AppState {
         pool,

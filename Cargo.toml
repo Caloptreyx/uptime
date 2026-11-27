@@ -4,6 +4,7 @@ members = [
     "crates/shared",
     "crates/server",
     "crates/probe",
+    "crates/cli",
 ]
 
 [workspace.package]

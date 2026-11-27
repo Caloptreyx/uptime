@@ -706,6 +706,7 @@ pub async fn ingest_heartbeat(
     ingest_check_results(
         &state.pool,
         &state.http,
+        &state.config,
         &state.events_tx,
         None,
         "heartbeat",

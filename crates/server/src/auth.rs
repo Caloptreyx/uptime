@@ -7,6 +7,14 @@ use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+pub fn hash_api_token(raw: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(raw.as_bytes());
+    hex::encode(hasher.finalize())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -37,6 +45,8 @@ pub struct AuthUser {
     pub name: String,
     pub role: String,
     pub banned: bool,
+    #[serde(default, rename = "twoFactorEnabled")]
+    pub two_factor_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,6 +78,20 @@ struct InternalSessionResponse {
     user: Option<AuthUser>,
     session: Option<AuthSessionInfo>,
     memberships: Option<Vec<OrgMembership>>,
+}
+
+#[derive(sqlx::FromRow)]
+struct ApiTokenLookupRow {
+    id: Uuid,
+    org_id: String,
+    user_id: String,
+    role: String,
+    user_email: String,
+    user_name: String,
+    user_role: Option<String>,
+    user_banned: Option<bool>,
+    org_name: String,
+    org_slug: String,
 }
 
 impl AuthContext {
@@ -125,6 +149,75 @@ impl AuthContext {
     }
 }
 
+async fn authenticate_api_token(state: &AppState, raw_token: &str) -> Result<AuthContext, ApiError> {
+    let token_hash = hash_api_token(raw_token);
+    let row: Option<ApiTokenLookupRow> = sqlx::query_as(
+        r#"
+        SELECT
+            t.id,
+            t.org_id,
+            t.user_id,
+            t.role,
+            u.email AS user_email,
+            u.name AS user_name,
+            u.role AS user_role,
+            u.banned AS user_banned,
+            o.name AS org_name,
+            o.slug AS org_slug
+        FROM api_tokens t
+        JOIN "user" u ON u.id = t.user_id
+        JOIN "organization" o ON o.id = t.org_id
+        WHERE t.token_hash = $1
+          AND (t.expires_at IS NULL OR t.expires_at > NOW())
+        "#,
+    )
+    .bind(&token_hash)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| {
+        tracing::error!(error = %e, "API token lookup failed");
+        ApiError::Internal("failed to validate API token".into())
+    })?;
+
+    let Some(row) = row else {
+        return Err(ApiError::Unauthorized("invalid or expired API token".into()));
+    };
+    if row.user_banned.unwrap_or(false) {
+        return Err(ApiError::Forbidden("account suspended".into()));
+    }
+
+    // Update last_used_at in background so auth path stays non-blocking
+    let pool = state.pool.clone();
+    let token_id = row.id;
+    tokio::spawn(async move {
+        let _ = sqlx::query("UPDATE api_tokens SET last_used_at = NOW() WHERE id = $1")
+            .bind(token_id)
+            .execute(&pool)
+            .await;
+    });
+
+    Ok(AuthContext {
+        user: AuthUser {
+            id: row.user_id,
+            email: row.user_email,
+            name: row.user_name,
+            role: row.user_role.unwrap_or_else(|| "user".into()),
+            banned: false,
+            two_factor_enabled: false,
+        },
+        session: AuthSessionInfo {
+            id: format!("token:{}", row.id),
+            active_organization_id: Some(row.org_id.clone()),
+        },
+        memberships: vec![OrgMembership {
+            organization_id: row.org_id,
+            role: row.role,
+            name: row.org_name,
+            slug: row.org_slug,
+        }],
+    })
+}
+
 impl FromRequestParts<AppState> for AuthContext {
     type Rejection = ApiError;
 
@@ -132,6 +225,15 @@ impl FromRequestParts<AppState> for AuthContext {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
+        // Fast path: PulseGrid API token (`Authorization: Bearer pgk_...`) for CLI/Terraform/CI
+        if let Some(auth_hdr) = parts.headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+            if let Some(token) = auth_hdr.strip_prefix("Bearer ").map(str::trim) {
+                if token.starts_with("pgk_") {
+                    return authenticate_api_token(state, token).await;
+                }
+            }
+        }
+
         let mut req = state
             .http
             .get(format!("{}/internal/session", state.config.auth_service_url));

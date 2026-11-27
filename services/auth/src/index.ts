@@ -2,7 +2,7 @@ import { serve } from "@hono/node-server";
 import { getMigrations } from "better-auth/db/migration";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
-import { auth, pool } from "./auth.js";
+import { auth, enabledAuthProviders, pool } from "./auth.js";
 
 const app = new Hono();
 
@@ -34,6 +34,15 @@ app.get("/health", async (c) => {
   }
 });
 
+// Public discovery endpoint for enabled SSO/OIDC/social providers & password auth toggle
+app.get("/api/auth/providers", (c) => {
+  return c.json({
+    passwordEnabled: process.env.DISABLE_PASSWORD_AUTH !== "true",
+    twoFactorEnabled: true,
+    providers: enabledAuthProviders,
+  });
+});
+
 // Internal endpoint used by Rust Axum server to verify session & hydrate org memberships
 app.get("/internal/session", async (c) => {
   const session = await auth.api.getSession({
@@ -57,14 +66,21 @@ app.get("/internal/session", async (c) => {
     [session.user.id],
   );
 
+  const userRecord = session.user as {
+    role?: string;
+    banned?: boolean;
+    twoFactorEnabled?: boolean;
+  };
+
   return c.json({
     authenticated: true,
     user: {
       id: session.user.id,
       email: session.user.email,
       name: session.user.name,
-      role: (session.user as { role?: string }).role ?? "user",
-      banned: Boolean((session.user as { banned?: boolean }).banned),
+      role: userRecord.role ?? "user",
+      banned: Boolean(userRecord.banned),
+      twoFactorEnabled: Boolean(userRecord.twoFactorEnabled),
     },
     session: {
       id: session.session.id,
@@ -105,7 +121,7 @@ async function bootstrap() {
     },
     (info) => {
       console.log(
-        `[pulsegrid-auth] Listening on http://${info.address}:${info.port}`,
+        `[pulsegrid-auth] Listening on http://${info.address}:${info.port} (SSO providers: ${enabledAuthProviders.length})`,
       );
     },
   );

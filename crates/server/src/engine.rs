@@ -1,4 +1,7 @@
-use crate::notify::{AlertEvent, dispatch_monitor_alert};
+use crate::config::AppConfig;
+use crate::notify::{
+    AlertEvent, SubscriberNotice, dispatch_monitor_alert, notify_status_page_subscribers,
+};
 use chrono::{DateTime, Utc};
 use pulsegrid_shared::{CheckResultPayload, CheckStatus, DashboardEvent, MonitorConfig};
 use reqwest::Client;
@@ -24,15 +27,36 @@ pub(crate) struct RegionStateRow {
     consecutive_failures: i32,
 }
 
+/// Checks whether a monitor is covered by any currently active maintenance window.
+pub async fn is_monitor_in_maintenance(pool: &PgPool, org_id: &str, monitor_id: Uuid) -> bool {
+    sqlx::query_scalar(
+        r#"
+        SELECT EXISTS(
+            SELECT 1 FROM maintenance_windows
+            WHERE org_id = $1
+              AND starts_at <= NOW()
+              AND ends_at >= NOW()
+              AND (cardinality(monitor_ids) = 0 OR $2 = ANY(monitor_ids))
+        )
+        "#,
+    )
+    .bind(org_id)
+    .bind(monitor_id)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(false)
+}
+
 /// Processes a batch of check results from a probe worker:
 /// 1. Stores time-series rows in TimescaleDB `check_results`
 /// 2. Updates per-region state in `monitor_region_state`
 /// 3. Evaluates multi-region quorum + maintenance window suppression
-/// 4. Opens/resolves auto-incidents & triggers notification dispatch
+/// 4. Opens/resolves auto-incidents & triggers notification + subscriber dispatch
 /// 5. Emits real-time SSE events
 pub async fn ingest_check_results(
     pool: &PgPool,
     http: &Client,
+    config: &AppConfig,
     events_tx: &broadcast::Sender<DashboardEvent>,
     worker_id: Option<Uuid>,
     region: &str,
@@ -150,6 +174,7 @@ pub async fn ingest_check_results(
         evaluate_monitor_quorum(
             pool,
             http,
+            config,
             events_tx,
             &monitor,
             region,
@@ -162,32 +187,18 @@ pub async fn ingest_check_results(
     accepted
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn evaluate_monitor_quorum(
     pool: &PgPool,
     http: &Client,
+    config: &AppConfig,
     events_tx: &broadcast::Sender<DashboardEvent>,
     monitor: &MonitorMetaRow,
     latest_region: &str,
     checked_at: DateTime<Utc>,
     latest_error: Option<&str>,
 ) {
-    // Check if monitor is currently under an active maintenance window
-    let in_maintenance: bool = sqlx::query_scalar(
-        r#"
-        SELECT EXISTS(
-            SELECT 1 FROM maintenance_windows
-            WHERE org_id = $1
-              AND starts_at <= NOW()
-              AND ends_at >= NOW()
-              AND (cardinality(monitor_ids) = 0 OR $2 = ANY(monitor_ids))
-        )
-        "#,
-    )
-    .bind(&monitor.org_id)
-    .bind(monitor.id)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(false);
+    let in_maintenance = is_monitor_in_maintenance(pool, &monitor.org_id, monitor.id).await;
 
     let regions: Vec<RegionStateRow> = sqlx::query_as(
         "SELECT status, consecutive_failures FROM monitor_region_state WHERE monitor_id = $1",
@@ -237,6 +248,7 @@ async fn evaluate_monitor_quorum(
         handle_status_transition(
             pool,
             http,
+            config,
             events_tx,
             monitor,
             old_status,
@@ -279,6 +291,7 @@ pub fn compute_quorum_status(
 async fn handle_status_transition(
     pool: &PgPool,
     http: &Client,
+    config: &AppConfig,
     events_tx: &broadcast::Sender<DashboardEvent>,
     monitor: &MonitorMetaRow,
     old_status: CheckStatus,
@@ -288,7 +301,6 @@ async fn handle_status_transition(
 ) {
     match new_status {
         CheckStatus::Down => {
-            // Check if an open auto-incident already exists
             let existing: Option<Uuid> = sqlx::query_scalar(
                 "SELECT id FROM incidents WHERE monitor_id = $1 AND resolved_at IS NULL AND auto_created = TRUE LIMIT 1",
             )
@@ -356,9 +368,25 @@ async fn handle_status_transition(
                 },
             )
             .await;
+
+            notify_status_page_subscribers(
+                pool,
+                &config.public_url,
+                config.smtp.as_ref(),
+                SubscriberNotice {
+                    org_id: monitor.org_id.clone(),
+                    status_page_id: None,
+                    monitor_id: Some(monitor.id),
+                    subject: format!("Incident opened: {} is down", monitor.name),
+                    body: format!(
+                        "We detected an outage affecting {}.\n\nRegion: {}\nDetails: {}\nStatus: Investigating",
+                        monitor.name, region, cause
+                    ),
+                },
+            )
+            .await;
         }
         CheckStatus::Up if old_status == CheckStatus::Down => {
-            // Auto-resolve any open auto-incident
             let resolved_ids: Vec<(Uuid, String)> = sqlx::query_as(
                 r#"
                 UPDATE incidents
@@ -405,6 +433,23 @@ async fn handle_status_transition(
                 },
             )
             .await;
+
+            notify_status_page_subscribers(
+                pool,
+                &config.public_url,
+                config.smtp.as_ref(),
+                SubscriberNotice {
+                    org_id: monitor.org_id.clone(),
+                    status_page_id: None,
+                    monitor_id: Some(monitor.id),
+                    subject: format!("Resolved: {} is operational", monitor.name),
+                    body: format!(
+                        "{} has recovered and is operating normally again (confirmed from region {}).",
+                        monitor.name, region
+                    ),
+                },
+            )
+            .await;
         }
         CheckStatus::Degraded if old_status == CheckStatus::Up => {
             let reason = error_detail.unwrap_or("Monitor entered degraded state");
@@ -432,22 +477,243 @@ async fn handle_status_transition(
 pub fn spawn_heartbeat_watcher(
     pool: PgPool,
     http: Client,
+    config: AppConfig,
     events_tx: broadcast::Sender<DashboardEvent>,
 ) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(10));
         loop {
             tick.tick().await;
-            if let Err(e) = evaluate_overdue_heartbeats(&pool, &http, &events_tx).await {
+            if let Err(e) = evaluate_overdue_heartbeats(&pool, &http, &config, &events_tx).await {
                 warn!(error = %e, "heartbeat watcher pass failed");
             }
         }
     });
 }
 
+/// Background Scheduled Maintenance watcher:
+/// - Automatically sets affected monitors to `maintenance` when a window begins
+/// - Suppresses false alerts & notifies status page subscribers at window start/end
+/// - Restores monitors out of `maintenance` immediately when a window concludes
+pub fn spawn_maintenance_watcher(
+    pool: PgPool,
+    config: AppConfig,
+    events_tx: broadcast::Sender<DashboardEvent>,
+) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(15));
+        loop {
+            tick.tick().await;
+            if let Err(e) = sync_maintenance_windows(&pool, &config, &events_tx).await {
+                warn!(error = %e, "maintenance watcher pass failed");
+            }
+        }
+    });
+}
+
+#[derive(sqlx::FromRow)]
+struct ActiveMaintenanceRow {
+    id: Uuid,
+    org_id: String,
+    status_page_id: Option<Uuid>,
+    title: String,
+    description: Option<String>,
+    ends_at: DateTime<Utc>,
+    monitor_ids: Vec<Uuid>,
+    notified_start: bool,
+}
+
+#[derive(sqlx::FromRow)]
+struct EndedMaintenanceRow {
+    id: Uuid,
+    org_id: String,
+    status_page_id: Option<Uuid>,
+    title: String,
+    monitor_ids: Vec<Uuid>,
+}
+
+pub async fn sync_maintenance_windows(
+    pool: &PgPool,
+    config: &AppConfig,
+    events_tx: &broadcast::Sender<DashboardEvent>,
+) -> anyhow::Result<()> {
+    let now = Utc::now();
+
+    // 1. Enter maintenance for active windows & notify subscribers once
+    let active: Vec<ActiveMaintenanceRow> = sqlx::query_as(
+        r#"
+        SELECT id, org_id, status_page_id, title, description, ends_at, monitor_ids, notified_start
+        FROM maintenance_windows
+        WHERE starts_at <= NOW() AND ends_at >= NOW()
+        "#,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    for win in active {
+        let affected: Vec<(Uuid, String)> = if win.monitor_ids.is_empty() {
+            sqlx::query_as(
+                r#"
+                UPDATE monitors
+                SET status = 'maintenance', status_since = NOW(), updated_at = NOW()
+                WHERE org_id = $1 AND paused = FALSE AND status <> 'maintenance'
+                RETURNING id, status
+                "#,
+            )
+            .bind(&win.org_id)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default()
+        } else {
+            sqlx::query_as(
+                r#"
+                UPDATE monitors
+                SET status = 'maintenance', status_since = NOW(), updated_at = NOW()
+                WHERE org_id = $1 AND id = ANY($2) AND paused = FALSE AND status <> 'maintenance'
+                RETURNING id, status
+                "#,
+            )
+            .bind(&win.org_id)
+            .bind(&win.monitor_ids)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default()
+        };
+
+        for (mid, _) in affected {
+            let _ = events_tx.send(DashboardEvent::MonitorStatusChanged {
+                org_id: win.org_id.clone(),
+                monitor_id: mid,
+                old_status: CheckStatus::Up,
+                new_status: CheckStatus::Maintenance,
+                changed_at: now,
+            });
+        }
+
+        if !win.notified_start {
+            let _ = sqlx::query(
+                "UPDATE maintenance_windows SET notified_start = TRUE WHERE id = $1",
+            )
+            .bind(win.id)
+            .execute(pool)
+            .await;
+
+            notify_status_page_subscribers(
+                pool,
+                &config.public_url,
+                config.smtp.as_ref(),
+                SubscriberNotice {
+                    org_id: win.org_id.clone(),
+                    status_page_id: win.status_page_id,
+                    monitor_id: None,
+                    subject: format!("Maintenance started: {}", win.title),
+                    body: format!(
+                        "Scheduled maintenance \"{}\" is now in progress.\n\n{}\nScheduled end: {}",
+                        win.title,
+                        win.description
+                            .as_deref()
+                            .unwrap_or("Alerting is suppressed during this maintenance window."),
+                        win.ends_at.to_rfc3339()
+                    ),
+                },
+            )
+            .await;
+        }
+    }
+
+    // 2. Exit maintenance for monitors no longer covered by any active window
+    let stuck_monitors: Vec<MonitorMetaRow> = sqlx::query_as(
+        r#"
+        SELECT m.id, m.org_id, m.name, m.status, m.quorum_min_regions, m.confirm_failures
+        FROM monitors m
+        WHERE m.status = 'maintenance'
+          AND NOT EXISTS (
+              SELECT 1 FROM maintenance_windows w
+              WHERE w.org_id = m.org_id
+                AND w.starts_at <= NOW()
+                AND w.ends_at >= NOW()
+                AND (cardinality(w.monitor_ids) = 0 OR m.id = ANY(w.monitor_ids))
+          )
+        "#,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    for m in stuck_monitors {
+        let regions: Vec<RegionStateRow> = sqlx::query_as(
+            "SELECT status, consecutive_failures FROM monitor_region_state WHERE monitor_id = $1",
+        )
+        .bind(m.id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+
+        let restored = compute_quorum_status(
+            &regions,
+            m.quorum_min_regions.max(1) as usize,
+            m.confirm_failures.max(1) as i32,
+        );
+
+        let _ = sqlx::query(
+            "UPDATE monitors SET status = $2, status_since = NOW(), updated_at = NOW() WHERE id = $1",
+        )
+        .bind(m.id)
+        .bind(restored.as_str())
+        .execute(pool)
+        .await;
+
+        let _ = events_tx.send(DashboardEvent::MonitorStatusChanged {
+            org_id: m.org_id.clone(),
+            monitor_id: m.id,
+            old_status: CheckStatus::Maintenance,
+            new_status: restored,
+            changed_at: now,
+        });
+    }
+
+    // 3. Notify subscribers once for windows that just finished
+    let ended: Vec<EndedMaintenanceRow> = sqlx::query_as(
+        r#"
+        SELECT id, org_id, status_page_id, title, monitor_ids
+        FROM maintenance_windows
+        WHERE ends_at < NOW() AND notified_start = TRUE AND notified_end = FALSE
+        "#,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    for win in ended {
+        let _ = win.monitor_ids;
+        let _ = sqlx::query("UPDATE maintenance_windows SET notified_end = TRUE WHERE id = $1")
+            .bind(win.id)
+            .execute(pool)
+            .await;
+
+        notify_status_page_subscribers(
+            pool,
+            &config.public_url,
+            config.smtp.as_ref(),
+            SubscriberNotice {
+                org_id: win.org_id,
+                status_page_id: win.status_page_id,
+                monitor_id: None,
+                subject: format!("Maintenance completed: {}", win.title),
+                body: format!(
+                    "Scheduled maintenance \"{}\" has completed. Normal monitoring and alerting have resumed.",
+                    win.title
+                ),
+            },
+        )
+        .await;
+    }
+
+    Ok(())
+}
+
 #[derive(sqlx::FromRow)]
 struct HeartbeatMonitorRow {
     id: Uuid,
+    org_id: String,
     name: String,
     config: serde_json::Value,
     status: String,
@@ -458,11 +724,12 @@ struct HeartbeatMonitorRow {
 async fn evaluate_overdue_heartbeats(
     pool: &PgPool,
     http: &Client,
+    config: &AppConfig,
     events_tx: &broadcast::Sender<DashboardEvent>,
 ) -> anyhow::Result<()> {
     let rows: Vec<HeartbeatMonitorRow> = sqlx::query_as(
         r#"
-        SELECT id, name, config, status, last_heartbeat_at, created_at
+        SELECT id, org_id, name, config, status, last_heartbeat_at, created_at
         FROM monitors
         WHERE monitor_type = 'heartbeat' AND paused = FALSE
         "#,
@@ -472,6 +739,9 @@ async fn evaluate_overdue_heartbeats(
 
     let now = Utc::now();
     for row in rows {
+        if is_monitor_in_maintenance(pool, &row.org_id, row.id).await {
+            continue;
+        }
         let Ok(MonitorConfig::Heartbeat(cfg)) = serde_json::from_value::<MonitorConfig>(row.config)
         else {
             continue;
@@ -498,7 +768,16 @@ async fn evaluate_overdue_heartbeats(
                     "deadline_secs": deadline_secs,
                 }),
             };
-            ingest_check_results(pool, http, events_tx, None, "heartbeat", vec![payload]).await;
+            ingest_check_results(
+                pool,
+                http,
+                config,
+                events_tx,
+                None,
+                "heartbeat",
+                vec![payload],
+            )
+            .await;
         }
     }
     Ok(())
@@ -515,11 +794,8 @@ mod tests {
             RegionStateRow { status: "up".into(), consecutive_failures: 0 },
             RegionStateRow { status: "up".into(), consecutive_failures: 0 },
         ];
-        // Quorum of 2 should NOT fire down when only 1 region fails -> Degraded instead
         assert_eq!(compute_quorum_status(&states, 2, 2), CheckStatus::Degraded);
-        // Quorum of 1 fires Down
         assert_eq!(compute_quorum_status(&states, 1, 2), CheckStatus::Down);
-        // Requiring 3 consecutive failures suppresses single/double blip
         assert_eq!(compute_quorum_status(&states, 1, 3), CheckStatus::Degraded);
     }
 }

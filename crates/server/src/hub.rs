@@ -213,6 +213,7 @@ async fn handle_probe_socket(socket: WebSocket, state: AppState, worker: WorkerA
                     let accepted = ingest_check_results(
                         &state.pool,
                         &state.http,
+                        &state.config,
                         &state.events_tx,
                         Some(worker.id),
                         &worker.region,

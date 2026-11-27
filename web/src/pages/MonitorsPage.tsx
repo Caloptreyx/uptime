@@ -1,9 +1,21 @@
-import { Pause, Play, RefreshCw, Search } from "lucide-react";
+import {
+  Download,
+  Pause,
+  Play,
+  RefreshCw,
+  Search,
+  Upload,
+  X,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowGlyph } from "../components/BrandMark";
 import { StatusBadge } from "../components/StatusBadge";
-import { type MonitorItem, api } from "../lib/api";
+import {
+  type ImportMonitorsResponse,
+  type MonitorItem,
+  api,
+} from "../lib/api";
 import { getMonitorTypeMeta } from "../lib/monitor-types";
 
 const CATEGORIES = [
@@ -18,6 +30,15 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
   const [monitors, setMonitors] = useState<MonitorItem[]>([]);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState<string>("All");
+
+  // Import panel state
+  const [showImport, setShowImport] = useState(false);
+  const [importFormat, setImportFormat] = useState("auto");
+  const [importJson, setImportJson] = useState("");
+  const [importPreview, setImportPreview] =
+    useState<ImportMonitorsResponse | null>(null);
+  const [importErr, setImportErr] = useState<string | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
 
   const load = () => {
     api<MonitorItem[]>("/api/v1/monitors").then(setMonitors).catch(() => {});
@@ -37,6 +58,65 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
   const triggerNow = async (e: React.MouseEvent, m: MonitorItem) => {
     e.preventDefault();
     await api(`/api/v1/monitors/${m.id}/trigger`, { method: "POST" });
+  };
+
+  const handleExportJson = async () => {
+    try {
+      const doc = await api<Record<string, unknown>>("/api/v1/config/export");
+      const blob = new Blob([`${JSON.stringify(doc, null, 2)}\n`], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "pulsegrid-monitors.json";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      setImportJson(String(reader.result ?? ""));
+      setImportPreview(null);
+      setImportErr(null);
+    };
+    reader.readAsText(file);
+  };
+
+  const runImport = async (dryRun: boolean) => {
+    setImportErr(null);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(importJson);
+    } catch {
+      setImportErr("Paste or upload valid JSON first.");
+      return;
+    }
+    setImportBusy(true);
+    try {
+      const res = await api<ImportMonitorsResponse>("/api/v1/monitors/import", {
+        method: "POST",
+        body: JSON.stringify({
+          format: importFormat,
+          payload: parsed,
+          dry_run: dryRun,
+        }),
+      });
+      setImportPreview(res);
+      if (!dryRun) {
+        load();
+      }
+    } catch (err) {
+      setImportErr(err instanceof Error ? err.message : "Import failed");
+    } finally {
+      setImportBusy(false);
+    }
   };
 
   const filtered = monitors.filter((m) => {
@@ -65,11 +145,193 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
             servers, and heartbeats.
           </p>
         </div>
-        <Link to="/monitors/new" className="pg-btn pg-btn--primary">
-          <span>Add monitor</span>
-          <ArrowGlyph />
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setShowImport((v) => !v);
+              setImportErr(null);
+            }}
+            className="pg-btn pg-btn--secondary"
+          >
+            <Upload className="h-4 w-4" />
+            <span>Import JSON</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportJson}
+            className="pg-btn pg-btn--secondary"
+          >
+            <Download className="h-4 w-4" />
+            <span>Export</span>
+          </button>
+          <Link to="/monitors/new" className="pg-btn pg-btn--primary">
+            <span>Add monitor</span>
+            <ArrowGlyph />
+          </Link>
+        </div>
       </div>
+
+      {/* Uptime Kuma / UptimeKit / PulseGrid Importer */}
+      {showImport && (
+        <section className="pg-panel space-y-4 p-6">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-[17px] font-medium">
+                Import monitors from JSON
+              </h2>
+              <p className="mt-1 text-[14px]" style={{ color: "var(--p-muted)" }}>
+                Supports Uptime Kuma backup exports, UptimeKit JSON, and
+                PulseGrid declarative config files.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowImport(false)}
+              aria-label="Close import panel"
+              className="pg-icon-btn"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="imp-format" className="pg-label">
+                Source format
+              </label>
+              <select
+                id="imp-format"
+                value={importFormat}
+                onChange={(e) => setImportFormat(e.target.value)}
+                className="pg-input"
+              >
+                <option value="auto">Auto-detect format</option>
+                <option value="uptime_kuma">Uptime Kuma backup JSON</option>
+                <option value="uptimekit">UptimeKit JSON</option>
+                <option value="pulsegrid">PulseGrid declarative JSON</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="imp-file" className="pg-label">
+                Upload .json file (optional)
+              </label>
+              <input
+                id="imp-file"
+                type="file"
+                accept=".json,application/json"
+                onChange={handleFileUpload}
+                className="pg-input py-2 text-[13px]"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="imp-json" className="pg-label">
+              JSON payload
+            </label>
+            <textarea
+              id="imp-json"
+              rows={6}
+              value={importJson}
+              onChange={(e) => {
+                setImportJson(e.target.value);
+                setImportPreview(null);
+              }}
+              placeholder='{"monitorList": [{"name": "API", "type": "http", "url": "https://api.example.com", "interval": 60}]}'
+              className="pg-input min-h-[140px] py-3 font-mono text-[13px]"
+            />
+          </div>
+
+          {importErr && (
+            <div
+              role="alert"
+              className="rounded-[4px] border px-3.5 py-2.5 text-[14px]"
+              style={{
+                borderColor: "var(--st-down-line)",
+                backgroundColor: "var(--st-down-bg)",
+                color: "var(--st-down)",
+              }}
+            >
+              {importErr}
+            </div>
+          )}
+
+          {importPreview && (
+            <div
+              className="space-y-3 rounded-[6px] border p-4"
+              style={{
+                borderColor: "var(--st-up-line)",
+                backgroundColor: "var(--p-bg)",
+              }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[14px]">
+                <span style={{ color: "var(--p-accent)" }}>
+                  {importPreview.dry_run
+                    ? `Preview (${importPreview.format_detected}): ${importPreview.monitors.length} ready to import`
+                    : `Imported ${importPreview.imported_count} monitors (${importPreview.format_detected})`}
+                </span>
+                {importPreview.skipped.length > 0 && (
+                  <span
+                    className="font-mono text-[13px]"
+                    style={{ color: "var(--st-warn)" }}
+                  >
+                    {importPreview.skipped.length} skipped
+                  </span>
+                )}
+              </div>
+
+              {importPreview.monitors.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {importPreview.monitors.slice(0, 12).map((m) => (
+                    <span key={m.name} className="pg-chip">
+                      {m.name} ({m.config.type})
+                    </span>
+                  ))}
+                  {importPreview.monitors.length > 12 && (
+                    <span className="pg-chip">
+                      +{importPreview.monitors.length - 12} more
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {importPreview.skipped.length > 0 && (
+                <ul
+                  className="space-y-1 text-[13px]"
+                  style={{ color: "var(--st-warn)" }}
+                >
+                  {importPreview.skipped.map((s, idx) => (
+                    <li key={`${s.name}-${idx}`}>
+                      {s.name}: {s.reason}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={importBusy || !importJson.trim()}
+              onClick={() => runImport(true)}
+              className="pg-btn pg-btn--secondary"
+            >
+              {importBusy ? "Checking..." : "Preview (dry run)"}
+            </button>
+            <button
+              type="button"
+              disabled={importBusy || !importJson.trim()}
+              onClick={() => runImport(false)}
+              className="pg-btn pg-btn--primary"
+            >
+              <span>{importBusy ? "Importing..." : "Import monitors"}</span>
+              {!importBusy && <ArrowGlyph />}
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* Category filter bar + search */}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -89,7 +351,9 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
                 onClick={() => setCategory(cat)}
                 className="min-h-[38px] rounded-[4px] border px-3.5 text-[13px] font-medium transition"
                 style={{
-                  backgroundColor: active ? "var(--p-active)" : "var(--p-surface)",
+                  backgroundColor: active
+                    ? "var(--p-active)"
+                    : "var(--p-surface)",
                   borderColor: active ? "var(--st-up-line)" : "var(--p-line)",
                   color: active ? "var(--p-accent)" : "var(--p-muted)",
                 }}

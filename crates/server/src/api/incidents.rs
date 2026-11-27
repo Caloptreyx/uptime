@@ -168,12 +168,29 @@ pub async fn create_incident(
     .await?;
 
     let _ = state.events_tx.send(DashboardEvent::IncidentUpdated {
-        org_id,
+        org_id: org_id.clone(),
         incident_id: incident.id,
         monitor_id: incident.monitor_id,
         status: incident.status.clone(),
         title: incident.title.clone(),
     });
+
+    crate::notify::notify_status_page_subscribers(
+        &state.pool,
+        &state.config.public_url,
+        state.config.smtp.as_ref(),
+        crate::notify::SubscriberNotice {
+            org_id,
+            status_page_id: None,
+            monitor_id: incident.monitor_id,
+            subject: format!("Incident: {}", incident.title),
+            body: format!(
+                "{}\n\nStatus: {}\nSeverity: {}",
+                req.message, incident.status, incident.severity
+            ),
+        },
+    )
+    .await;
 
     Ok(Json(IncidentDetailDto {
         incident,
@@ -231,12 +248,26 @@ pub async fn add_incident_update(
     .await?;
 
     let _ = state.events_tx.send(DashboardEvent::IncidentUpdated {
-        org_id,
+        org_id: org_id.clone(),
         incident_id: id,
         monitor_id,
-        status: req.status,
-        title,
+        status: req.status.clone(),
+        title: title.clone(),
     });
+
+    crate::notify::notify_status_page_subscribers(
+        &state.pool,
+        &state.config.public_url,
+        state.config.smtp.as_ref(),
+        crate::notify::SubscriberNotice {
+            org_id,
+            status_page_id: None,
+            monitor_id,
+            subject: format!("Update ({}): {}", req.status, title),
+            body: format!("{}\n\nCurrent status: {}", req.message, req.status),
+        },
+    )
+    .await;
 
     Ok(Json(update))
 }

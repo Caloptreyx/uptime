@@ -12,9 +12,15 @@ import { ArrowGlyph, BrandMark } from "../components/BrandMark";
 import { StatusBadge } from "../components/StatusBadge";
 import { type PublicStatusPayload, api } from "../lib/api";
 
-export function PublicStatusPage() {
-  const { slug } = useParams();
-  const [data, setData] = useState<PublicStatusPayload | null>(null);
+export function PublicStatusPage({
+  initialData,
+}: {
+  initialData?: PublicStatusPayload;
+}) {
+  const { slug: routeSlug } = useParams();
+  const [data, setData] = useState<PublicStatusPayload | null>(
+    initialData ?? null,
+  );
   const [err, setErr] = useState<string | null>(null);
   const [email, setEmail] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -25,22 +31,27 @@ export function PublicStatusPage() {
   );
 
   useEffect(() => {
-    if (!slug) return;
-    api<PublicStatusPayload>(`/api/v1/public/status/${slug}`)
+    if (initialData) {
+      setData(initialData);
+      return;
+    }
+    if (!routeSlug) return;
+    api<PublicStatusPayload>(`/api/v1/public/status/${routeSlug}`)
       .then(setData)
       .catch((e) => setErr(e.message));
-  }, [slug]);
+  }, [routeSlug, initialData]);
 
+  const activeSlug = data?.slug ?? routeSlug;
   const activeTheme =
     themeOverride ?? (data?.theme === "light" ? "light" : "dark");
 
   const handleSubscribe = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!slug || !email.trim()) return;
+    if (!activeSlug || !email.trim()) return;
     setSubErr(null);
     setSubmitting(true);
     try {
-      await api(`/api/v1/public/status/${slug}/subscribe`, {
+      await api(`/api/v1/public/status/${activeSlug}/subscribe`, {
         method: "POST",
         body: JSON.stringify({ email }),
       });
@@ -115,12 +126,23 @@ export function PublicStatusPage() {
     return acc;
   }, {});
 
+  const accentStyle: React.CSSProperties = data.accent_color
+    ? ({
+        backgroundColor: "var(--p-bg)",
+        color: "var(--p-ink)",
+        "--p-accent": data.accent_color,
+        "--p-action": data.accent_color,
+      } as React.CSSProperties)
+    : { backgroundColor: "var(--p-bg)", color: "var(--p-ink)" };
+
   return (
     <div
       data-theme={activeTheme === "light" ? "light" : undefined}
       className="min-h-screen"
-      style={{ backgroundColor: "var(--p-bg)", color: "var(--p-ink)" }}
+      style={accentStyle}
     >
+      {data.custom_css && <style>{data.custom_css}</style>}
+
       <a className="pg-skip-link" href="#status-main">
         Skip to content
       </a>
@@ -135,7 +157,15 @@ export function PublicStatusPage() {
       >
         <div className="mx-auto flex max-w-[920px] flex-wrap items-center justify-between gap-4 px-5 py-5 sm:px-8">
           <div className="flex items-center gap-3">
-            <BrandMark size={28} />
+            {data.logo_url ? (
+              <img
+                src={data.logo_url}
+                alt={`${data.title} logo`}
+                className="h-7 w-7 rounded-[4px] object-contain"
+              />
+            ) : (
+              <BrandMark size={28} />
+            )}
             <div>
               <h1 className="text-[22px] leading-[1.15] tracking-[-0.03em]">
                 {data.title}
@@ -222,7 +252,10 @@ export function PublicStatusPage() {
 
         {/* Active Incidents */}
         {data.active_incidents.length > 0 && (
-          <section aria-labelledby="public-active-incidents" className="space-y-3">
+          <section
+            aria-labelledby="public-active-incidents"
+            className="space-y-3"
+          >
             <h2
               id="public-active-incidents"
               className="text-[18px] font-medium"
@@ -231,7 +264,7 @@ export function PublicStatusPage() {
               Active incidents
             </h2>
             <div
-              className="overflow-hidden rounded-[8px] border divide-y"
+              className="divide-y overflow-hidden rounded-[8px] border"
               style={{
                 borderColor: "var(--st-down-line)",
                 backgroundColor: "var(--st-down-bg)",
@@ -287,7 +320,7 @@ export function PublicStatusPage() {
               Scheduled maintenance
             </h2>
             <div
-              className="overflow-hidden rounded-[8px] border divide-y"
+              className="divide-y overflow-hidden rounded-[8px] border"
               style={{
                 borderColor: "var(--st-info-line)",
                 backgroundColor: "var(--st-info-bg)",
@@ -319,10 +352,7 @@ export function PublicStatusPage() {
 
         {/* Component Groups with 90-day uptime bars */}
         {Object.entries(groups).map(([groupName, comps]) => (
-          <section
-            key={groupName}
-            className="pg-panel overflow-hidden"
-          >
+          <section key={groupName} className="pg-panel overflow-hidden">
             <div
               className="flex items-center justify-between border-b px-5 py-3.5"
               style={{ borderColor: "var(--p-line)" }}
@@ -409,12 +439,18 @@ export function PublicStatusPage() {
 
         {/* Recent Incidents History */}
         {data.recent_incidents && data.recent_incidents.length > 0 && (
-          <section aria-labelledby="public-recent-incidents" className="pg-panel overflow-hidden">
+          <section
+            aria-labelledby="public-recent-incidents"
+            className="pg-panel overflow-hidden"
+          >
             <div
               className="border-b px-5 py-3.5"
               style={{ borderColor: "var(--p-line)" }}
             >
-              <h2 id="public-recent-incidents" className="text-[16px] font-medium">
+              <h2
+                id="public-recent-incidents"
+                className="text-[16px] font-medium"
+              >
                 Recent incidents
               </h2>
             </div>
@@ -525,8 +561,8 @@ export function PublicStatusPage() {
             color: "var(--p-muted)",
           }}
         >
-          <span>{data.title}</span>
-          <span>Monitored with PulseGrid</span>
+          <span>{data.footer_text || data.title}</span>
+          {!data.hide_powered_by && <span>Monitored with PulseGrid</span>}
         </footer>
       </main>
     </div>

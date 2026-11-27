@@ -2,7 +2,12 @@ import { useCallback, useEffect, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AppShell } from "./components/AppShell";
 import { BrandMark } from "./components/BrandMark";
-import { type AuthMeResponse, api, setApiOrganizationId } from "./lib/api";
+import {
+  type AuthMeResponse,
+  type PublicStatusPayload,
+  api,
+  setApiOrganizationId,
+} from "./lib/api";
 import { authClient } from "./lib/auth-client";
 import { AdminPage } from "./pages/AdminPage";
 import { AuthPage } from "./pages/AuthPage";
@@ -14,11 +19,14 @@ import { NewMonitorPage } from "./pages/NewMonitorPage";
 import { OrganizationPage } from "./pages/OrganizationPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { PublicStatusPage } from "./pages/PublicStatusPage";
+import { SecurityPage } from "./pages/SecurityPage";
 import { StatusPagesPage } from "./pages/StatusPagesPage";
 import { WorkersPage } from "./pages/WorkersPage";
 
 function ProtectedApp() {
   const [me, setMe] = useState<AuthMeResponse | null>(null);
+  const [customDomainStatus, setCustomDomainStatus] =
+    useState<PublicStatusPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [liveConnected, setLiveConnected] = useState(false);
   const [liveTick, setLiveTick] = useState(0);
@@ -38,7 +46,37 @@ function ProtectedApp() {
   }, []);
 
   useEffect(() => {
-    loadMe();
+    let cancelled = false;
+    async function boot() {
+      // Check if the current Host matches a published custom-domain status page
+      if (
+        typeof window !== "undefined" &&
+        !window.location.pathname.startsWith("/status/") &&
+        !window.location.pathname.startsWith("/login") &&
+        !window.location.pathname.startsWith("/register")
+      ) {
+        try {
+          const hostRes = await fetch("/api/v1/public/status-by-host");
+          if (hostRes.ok) {
+            const payload = (await hostRes.json()) as PublicStatusPayload;
+            if (!cancelled) {
+              setCustomDomainStatus(payload);
+              setLoading(false);
+              return;
+            }
+          }
+        } catch {
+          // Not a custom-domain status page; continue to normal app auth
+        }
+      }
+      if (!cancelled) {
+        await loadMe();
+      }
+    }
+    boot();
+    return () => {
+      cancelled = true;
+    };
   }, [loadMe]);
 
   useEffect(() => {
@@ -74,10 +112,17 @@ function ProtectedApp() {
     );
   }
 
+  if (customDomainStatus) {
+    return <PublicStatusPage initialData={customDomainStatus} />;
+  }
+
   return (
     <Routes>
       <Route path="/status/:slug" element={<PublicStatusPage />} />
-      <Route path="/login" element={<AuthPage mode="login" onSuccess={loadMe} />} />
+      <Route
+        path="/login"
+        element={<AuthPage mode="login" onSuccess={loadMe} />}
+      />
       <Route
         path="/register"
         element={<AuthPage mode="register" onSuccess={loadMe} />}
@@ -93,8 +138,14 @@ function ProtectedApp() {
               onSwitchOrg={handleSwitchOrg}
             >
               <Routes>
-                <Route path="/" element={<OverviewPage liveTick={liveTick} />} />
-                <Route path="/monitors" element={<MonitorsPage liveTick={liveTick} />} />
+                <Route
+                  path="/"
+                  element={<OverviewPage liveTick={liveTick} />}
+                />
+                <Route
+                  path="/monitors"
+                  element={<MonitorsPage liveTick={liveTick} />}
+                />
                 <Route path="/monitors/new" element={<NewMonitorPage />} />
                 <Route
                   path="/monitors/:id"
@@ -115,7 +166,14 @@ function ProtectedApp() {
                   }
                 />
                 <Route path="/integrations" element={<IntegrationsPage />} />
-                <Route path="/organization" element={<OrganizationPage me={me} />} />
+                <Route
+                  path="/organization"
+                  element={<OrganizationPage me={me} />}
+                />
+                <Route
+                  path="/security"
+                  element={<SecurityPage me={me} onRefreshMe={loadMe} />}
+                />
                 <Route
                   path="/admin"
                   element={
