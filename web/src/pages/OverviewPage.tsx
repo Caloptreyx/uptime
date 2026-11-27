@@ -1,14 +1,7 @@
-import {
-  Activity,
-  AlertTriangle,
-  ArrowRight,
-  Clock,
-  Plus,
-  Server,
-  TrendingUp,
-} from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { ArrowGlyph } from "../components/BrandMark";
 import { StatusBadge } from "../components/StatusBadge";
 import {
   type IncidentItem,
@@ -37,192 +30,346 @@ export function OverviewPage({ liveTick }: { liveTick: number }) {
       .catch(() => {});
   }, [liveTick]);
 
+  const downCount = stats?.down_monitors ?? 0;
+  const degradedCount = stats?.degraded_monitors ?? 0;
+  const healthSummary =
+    downCount > 0
+      ? `${downCount} monitor${downCount === 1 ? "" : "s"} reporting down`
+      : degradedCount > 0
+        ? `${degradedCount} monitor${degradedCount === 1 ? "" : "s"} degraded`
+        : stats && stats.total_monitors > 0
+          ? `All ${stats.up_monitors} active monitor${stats.up_monitors === 1 ? "" : "s"} operational`
+          : "Ready for your first monitor";
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="pg-enter space-y-7">
+      {/* Page header */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white">Overview</h1>
-          <p className="text-sm text-slate-400">
-            Real-time health across your distributed probes, game servers, APIs, and heartbeats.
-          </p>
+          <div
+            className="mb-1.5 flex items-center gap-2 font-mono text-[13px]"
+            style={{
+              color:
+                downCount > 0
+                  ? "var(--st-down)"
+                  : degradedCount > 0
+                    ? "var(--st-warn)"
+                    : "var(--p-accent)",
+            }}
+          >
+            <span
+              className="h-2 w-2 rounded-full"
+              style={{
+                backgroundColor:
+                  downCount > 0
+                    ? "var(--st-down)"
+                    : degradedCount > 0
+                      ? "var(--st-warn)"
+                      : "var(--p-accent)",
+              }}
+              aria-hidden="true"
+            />
+            {healthSummary}
+          </div>
+          <h1 className="text-[28px] leading-[1.1] sm:text-[34px]">Overview</h1>
         </div>
-        <Link
-          to="/monitors/new"
-          className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-500"
-        >
-          <Plus className="h-4 w-4" />
-          New Monitor
+        <Link to="/monitors/new" className="pg-btn pg-btn--primary">
+          <span>Add monitor</span>
+          <ArrowGlyph />
         </Link>
       </div>
 
-      {/* KPI Grid */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-5">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Monitors Online</span>
-            <Activity className="h-4 w-4 text-emerald-400" />
+      {/* Unified hairline-divided KPI ledger */}
+      <section
+        aria-label="Workspace telemetry summary"
+        className="pg-panel grid grid-cols-1 overflow-hidden sm:grid-cols-2 lg:grid-cols-4"
+      >
+        <div
+          className="border-b p-5 sm:border-r lg:border-b-0"
+          style={{ borderColor: "var(--p-line)" }}
+        >
+          <div
+            className="text-[13px] font-medium"
+            style={{ color: "var(--p-muted)" }}
+          >
+            Monitors online
           </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-3xl font-bold text-white">
+          <div className="mt-2.5 flex items-baseline gap-2 font-mono tabular-nums">
+            <span className="text-[32px] font-medium leading-none tracking-[-0.03em]">
               {stats?.up_monitors ?? 0}
             </span>
-            <span className="text-sm text-slate-500">/ {stats?.total_monitors ?? 0}</span>
+            <span
+              className="text-[14px]"
+              style={{ color: "var(--p-muted)" }}
+            >
+              / {stats?.total_monitors ?? 0}
+            </span>
           </div>
-          <div className="mt-2 flex gap-3 text-xs">
-            <span className="text-amber-400">{stats?.degraded_monitors ?? 0} degraded</span>
-            <span className="text-rose-400">{stats?.down_monitors ?? 0} down</span>
+          <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1 font-mono text-[13px]">
+            <span style={{ color: "var(--st-warn)" }}>
+              {degradedCount} degraded
+            </span>
+            <span style={{ color: "var(--st-down)" }}>{downCount} down</span>
           </div>
         </div>
 
-        <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-5">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>24h Global Uptime</span>
-            <TrendingUp className="h-4 w-4 text-sky-400" />
+        <div
+          className="border-b p-5 lg:border-b-0 lg:border-r"
+          style={{ borderColor: "var(--p-line)" }}
+        >
+          <div
+            className="text-[13px] font-medium"
+            style={{ color: "var(--p-muted)" }}
+          >
+            24h global uptime
           </div>
-          <div className="mt-2 text-3xl font-bold text-white">
+          <div className="mt-2.5 font-mono text-[32px] font-medium leading-none tracking-[-0.03em] tabular-nums">
             {stats?.overall_uptime_24h != null
               ? `${stats.overall_uptime_24h.toFixed(2)}%`
               : "—"}
           </div>
-          <div className="mt-2 text-xs text-slate-400">
-            TimescaleDB live aggregation
+          <div
+            className="mt-3 text-[13px]"
+            style={{ color: "var(--p-muted)" }}
+          >
+            TimescaleDB rolling aggregate
           </div>
         </div>
 
-        <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-5">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Avg Latency (24h)</span>
-            <Clock className="h-4 w-4 text-indigo-400" />
+        <div
+          className="border-b p-5 sm:border-b-0 sm:border-r"
+          style={{ borderColor: "var(--p-line)" }}
+        >
+          <div
+            className="text-[13px] font-medium"
+            style={{ color: "var(--p-muted)" }}
+          >
+            Average latency (24h)
           </div>
-          <div className="mt-2 text-3xl font-bold text-white">
+          <div className="mt-2.5 font-mono text-[32px] font-medium leading-none tracking-[-0.03em] tabular-nums">
             {stats?.avg_latency_24h != null
               ? `${Math.round(stats.avg_latency_24h)} ms`
               : "—"}
           </div>
-          <div className="mt-2 text-xs text-slate-400">Across all active probes</div>
+          <div
+            className="mt-3 text-[13px]"
+            style={{ color: "var(--p-muted)" }}
+          >
+            Across all active regions
+          </div>
         </div>
 
-        <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-5">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Probe Fleet & Incidents</span>
-            <Server className="h-4 w-4 text-emerald-400" />
+        <div className="p-5">
+          <div
+            className="text-[13px] font-medium"
+            style={{ color: "var(--p-muted)" }}
+          >
+            Probe fleet
           </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-3xl font-bold text-white">
+          <div className="mt-2.5 flex items-baseline gap-2 font-mono tabular-nums">
+            <span className="text-[32px] font-medium leading-none tracking-[-0.03em]">
               {stats?.online_workers ?? 0}
             </span>
-            <span className="text-sm text-slate-500">
-              / {stats?.total_workers ?? 0} probes online
+            <span
+              className="text-[14px]"
+              style={{ color: "var(--p-muted)" }}
+            >
+              / {stats?.total_workers ?? 0} connected
             </span>
           </div>
-          <div className="mt-2 text-xs text-rose-400">
-            {stats?.open_incidents ?? 0} active incident(s)
+          <div
+            className="mt-3 font-mono text-[13px]"
+            style={{
+              color:
+                (stats?.open_incidents ?? 0) > 0
+                  ? "var(--st-down)"
+                  : "var(--p-muted)",
+            }}
+          >
+            {stats?.open_incidents ?? 0} open incident
+            {(stats?.open_incidents ?? 0) === 1 ? "" : "s"}
           </div>
         </div>
-      </div>
+      </section>
 
-      {/* Active Incidents Banner */}
+      {/* Active Incidents Alert Strip */}
       {incidents.length > 0 && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/5 p-5">
-          <div className="mb-3 flex items-center justify-between">
-            <div className="flex items-center gap-2 text-sm font-semibold text-rose-300">
+        <section
+          aria-labelledby="active-incidents-heading"
+          className="overflow-hidden rounded-[8px] border"
+          style={{
+            borderColor: "var(--st-down-line)",
+            backgroundColor: "var(--st-down-bg)",
+          }}
+        >
+          <div
+            className="flex items-center justify-between border-b px-5 py-3.5"
+            style={{ borderColor: "var(--st-down-line)" }}
+          >
+            <h2
+              id="active-incidents-heading"
+              className="flex items-center gap-2 text-[15px] font-medium"
+              style={{ color: "var(--st-down)" }}
+            >
               <AlertTriangle className="h-4 w-4" />
-              Active Incidents ({incidents.length})
-            </div>
-            <Link to="/incidents" className="text-xs text-rose-300 hover:underline">
-              View all →
+              Active incidents ({incidents.length})
+            </h2>
+            <Link to="/incidents" className="pg-link text-[13px]">
+              <span>View all incidents</span>
+              <ArrowGlyph size={14} />
             </Link>
           </div>
-          <div className="space-y-2">
+          <div
+            className="divide-y"
+            style={{ borderColor: "var(--st-down-line)" }}
+          >
             {incidents.map((inc) => (
-              <div
+              <Link
                 key={inc.id}
-                className="flex items-center justify-between rounded-lg border border-rose-500/20 bg-slate-950/60 px-4 py-2.5 text-sm"
+                to="/incidents"
+                className="pg-row-link items-center justify-between gap-4 px-5 py-3.5 no-underline"
               >
-                <div>
-                  <div className="font-medium text-white">{inc.title}</div>
+                <div className="min-w-0">
+                  <div
+                    className="truncate text-[15px] font-medium"
+                    style={{ color: "var(--p-ink)" }}
+                  >
+                    {inc.title}
+                  </div>
                   {inc.cause && (
-                    <div className="text-xs text-slate-400">{inc.cause}</div>
+                    <div
+                      className="mt-0.5 truncate text-[13px]"
+                      style={{ color: "var(--p-muted)" }}
+                    >
+                      {inc.cause}
+                    </div>
                   )}
                 </div>
-                <span className="rounded-full bg-rose-500/20 px-2.5 py-0.5 text-xs uppercase text-rose-300">
+                <span
+                  className="shrink-0 rounded-[4px] border px-2.5 py-1 font-mono text-[12px] capitalize"
+                  style={{
+                    color: "var(--st-down)",
+                    borderColor: "var(--st-down-line)",
+                  }}
+                >
                   {inc.status}
                 </span>
-              </div>
+              </Link>
             ))}
           </div>
-        </div>
+        </section>
       )}
 
-      {/* Monitors Grid */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/40">
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
-          <h2 className="text-sm font-semibold text-white">Monitors</h2>
-          <Link
-            to="/monitors"
-            className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400 hover:underline"
+      {/* Monitor Ledger */}
+      <section aria-labelledby="monitors-ledger-heading" className="pg-panel overflow-hidden">
+        <div
+          className="flex items-center justify-between border-b px-5 py-4"
+          style={{ borderColor: "var(--p-line)" }}
+        >
+          <h2
+            id="monitors-ledger-heading"
+            className="text-[17px] font-medium"
           >
-            Manage all <ArrowRight className="h-3.5 w-3.5" />
+            Monitors
+          </h2>
+          <Link to="/monitors" className="pg-link text-[13px]">
+            <span>Manage all</span>
+            <ArrowGlyph size={14} />
           </Link>
         </div>
+
         {monitors.length === 0 ? (
-          <div className="p-10 text-center">
-            <p className="text-sm text-slate-400">
-              No monitors yet. Create an HTTP, Synthetic, Game Server, gRPC, TLS, RDAP, or Heartbeat monitor to get started.
-            </p>
-            <Link
-              to="/monitors/new"
-              className="mt-4 inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
+          <div className="px-6 py-12 text-center">
+            <p
+              className="mx-auto max-w-[46ch] text-[15px]"
+              style={{ color: "var(--p-muted)" }}
             >
-              <Plus className="h-3.5 w-3.5" /> Create your first monitor
+              No monitors configured yet. Add an HTTP, multi-step synthetic,
+              game server, gRPC, DNS, TLS, RDAP, or heartbeat check to begin.
+            </p>
+            <Link to="/monitors/new" className="pg-btn pg-btn--primary mt-5">
+              <span>Add first monitor</span>
+              <ArrowGlyph />
             </Link>
           </div>
         ) : (
-          <div className="divide-y divide-slate-800/80">
-            {monitors.slice(0, 10).map((m) => {
-              const meta = getMonitorTypeMeta(m.monitor_type);
-              return (
-                <Link
-                  key={m.id}
-                  to={`/monitors/${m.id}`}
-                  className="flex items-center justify-between gap-4 px-5 py-3.5 transition hover:bg-slate-900/70"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2.5">
-                      <span className="truncate font-medium text-white">{m.name}</span>
-                      <span
-                        className={`rounded border px-2 py-0.5 text-[10px] font-medium ${meta.badgeColor}`}
+          <>
+            <div
+              className="hidden grid-cols-[minmax(0,1fr)_110px_100px_130px] items-center gap-4 border-b px-5 py-2.5 text-[13px] font-medium md:grid"
+              style={{
+                borderColor: "var(--p-line)",
+                color: "var(--p-muted)",
+              }}
+            >
+              <span>Target</span>
+              <span className="text-right">24h uptime</span>
+              <span className="text-right">Latency</span>
+              <span className="text-right">Status</span>
+            </div>
+            <div
+              className="divide-y"
+              style={{ borderColor: "var(--p-line)" }}
+            >
+              {monitors.slice(0, 10).map((m) => {
+                const meta = getMonitorTypeMeta(m.monitor_type);
+                return (
+                  <Link
+                    key={m.id}
+                    to={`/monitors/${m.id}`}
+                    className="pg-row-link flex-col gap-3 px-5 py-3.5 no-underline md:grid md:grid-cols-[minmax(0,1fr)_110px_100px_130px] md:items-center md:gap-4"
+                    style={{ borderColor: "var(--p-line)" }}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <span
+                          className="truncate text-[15px] font-medium"
+                          style={{ color: "var(--p-ink)" }}
+                        >
+                          {m.name}
+                        </span>
+                        <span className="pg-chip">{meta.shortCode}</span>
+                      </div>
+                      <div
+                        className="mt-0.5 font-mono text-[12px]"
+                        style={{ color: "var(--p-muted)" }}
                       >
-                        {meta.label}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 text-xs text-slate-500">
-                      Every {m.interval_secs}s · Quorum {m.quorum_min_regions} region(s)
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-6">
-                    <div className="text-right">
-                      <div className="text-xs font-semibold text-slate-200">
-                        {m.uptime_24h != null ? `${m.uptime_24h.toFixed(2)}%` : "—"}
+                        Every {m.interval_secs}s · Quorum {m.quorum_min_regions}{" "}
+                        region{m.quorum_min_regions === 1 ? "" : "s"}
                       </div>
-                      <div className="text-[11px] text-slate-500">24h uptime</div>
                     </div>
-                    <div className="w-16 text-right">
-                      <div className="text-xs font-semibold text-slate-200">
-                        {m.avg_latency_24h != null
-                          ? `${Math.round(m.avg_latency_24h)} ms`
-                          : "—"}
+
+                    <div className="flex items-center justify-between gap-4 md:contents">
+                      <div className="font-mono text-[14px] tabular-nums md:text-right">
+                        <span style={{ color: "var(--p-ink)" }}>
+                          {m.uptime_24h != null
+                            ? `${m.uptime_24h.toFixed(2)}%`
+                            : "—"}
+                        </span>
+                        <span
+                          className="ml-1.5 text-[12px] md:hidden"
+                          style={{ color: "var(--p-muted)" }}
+                        >
+                          24h
+                        </span>
                       </div>
-                      <div className="text-[11px] text-slate-500">latency</div>
+                      <div className="font-mono text-[14px] tabular-nums md:text-right">
+                        <span style={{ color: "var(--p-ink)" }}>
+                          {m.avg_latency_24h != null
+                            ? `${Math.round(m.avg_latency_24h)} ms`
+                            : "—"}
+                        </span>
+                      </div>
+                      <div className="md:flex md:justify-end">
+                        <StatusBadge status={m.status} paused={m.paused} />
+                      </div>
                     </div>
-                    <StatusBadge status={m.status} paused={m.paused} />
-                  </div>
-                </Link>
-              );
-            })}
-          </div>
+                  </Link>
+                );
+              })}
+            </div>
+          </>
         )}
-      </div>
+      </section>
     </div>
   );
 }

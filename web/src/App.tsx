@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AppShell } from "./components/AppShell";
+import { BrandMark } from "./components/BrandMark";
 import { type AuthMeResponse, api, setApiOrganizationId } from "./lib/api";
 import { authClient } from "./lib/auth-client";
 import { AdminPage } from "./pages/AdminPage";
@@ -40,7 +41,6 @@ function ProtectedApp() {
     loadMe();
   }, [loadMe]);
 
-  // Subscribe to real-time SSE stream for instant dashboard updates
   useEffect(() => {
     if (!me) return;
     const es = new EventSource("/api/v1/events", { withCredentials: true });
@@ -64,8 +64,12 @@ function ProtectedApp() {
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-950 text-sm text-slate-400">
-        Loading PulseGrid...
+      <div
+        className="flex min-h-screen items-center justify-center gap-3 text-[14px]"
+        style={{ backgroundColor: "var(--p-bg)", color: "var(--p-muted)" }}
+      >
+        <BrandMark size={22} />
+        <span>Loading PulseGrid</span>
       </div>
     );
   }

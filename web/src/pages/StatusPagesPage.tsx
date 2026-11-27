@@ -1,6 +1,7 @@
-import { ExternalLink, Globe, Plus, Trash2 } from "lucide-react";
+import { ExternalLink, Globe, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { ArrowGlyph } from "../components/BrandMark";
 import { type MonitorItem, type StatusPageItem, api } from "../lib/api";
 
 export function StatusPagesPage() {
@@ -47,7 +48,9 @@ export function StatusPagesPage() {
       setSelectedMonitors([]);
       load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create status page");
+      setError(
+        err instanceof Error ? err.message : "Failed to create status page",
+      );
     }
   };
 
@@ -58,50 +61,69 @@ export function StatusPagesPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="pg-enter space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-white">Status Pages</h1>
-        <p className="text-sm text-slate-400">
-          Public status pages with 90-day uptime bars, embeddable SVG badges, RSS feeds, and email subscribers.
+        <h1 className="text-[28px] leading-[1.1] sm:text-[34px]">
+          Status pages
+        </h1>
+        <p
+          className="mt-1.5 text-[15px]"
+          style={{ color: "var(--p-muted)" }}
+        >
+          Publish public status pages with 90-day uptime bars, SVG badges, RSS
+          feeds, and email subscribers.
         </p>
       </div>
 
-      <form
-        onSubmit={handleCreate}
-        className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/50 p-5"
-      >
-        <div className="text-sm font-semibold text-white">Create Public Status Page</div>
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-          <input
-            type="text"
-            required
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="Title (e.g. Acme Cloud Status)"
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-          />
-          <input
-            type="text"
-            required
-            value={slug}
-            onChange={(e) => setSlug(e.target.value.toLowerCase())}
-            placeholder="Slug (e.g. acme)"
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-          />
-          <input
-            type="text"
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Short description (optional)"
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-          />
+      <form onSubmit={handleCreate} className="pg-panel space-y-5 p-6">
+        <h2 className="text-[17px] font-medium">Create public status page</h2>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          <div>
+            <label htmlFor="sp-title" className="pg-label">
+              Page title
+            </label>
+            <input
+              id="sp-title"
+              type="text"
+              required
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Production Cloud Status"
+              className="pg-input"
+            />
+          </div>
+          <div>
+            <label htmlFor="sp-slug" className="pg-label">
+              URL slug
+            </label>
+            <input
+              id="sp-slug"
+              type="text"
+              required
+              value={slug}
+              onChange={(e) => setSlug(e.target.value.toLowerCase())}
+              placeholder="production"
+              className="pg-input font-mono"
+            />
+          </div>
+          <div>
+            <label htmlFor="sp-desc" className="pg-label">
+              Description (optional)
+            </label>
+            <input
+              id="sp-desc"
+              type="text"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Live availability for core services"
+              className="pg-input"
+            />
+          </div>
         </div>
 
         {monitors.length > 0 && (
           <div>
-            <div className="mb-2 text-xs text-slate-400">
-              Select monitors to display:
-            </div>
+            <div className="pg-label">Monitors to include</div>
             <div className="flex flex-wrap gap-2">
               {monitors.map((m) => {
                 const active = selectedMonitors.includes(m.id);
@@ -109,12 +131,18 @@ export function StatusPagesPage() {
                   <button
                     key={m.id}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => toggleMonitor(m.id)}
-                    className={`rounded-lg border px-3 py-1 text-xs transition ${
-                      active
-                        ? "border-emerald-500 bg-emerald-500/15 text-emerald-300"
-                        : "border-slate-700 bg-slate-950 text-slate-400 hover:text-white"
-                    }`}
+                    className="min-h-[38px] rounded-[4px] border px-3 text-[13px] font-medium transition"
+                    style={{
+                      borderColor: active
+                        ? "var(--st-up-line)"
+                        : "var(--p-line-strong)",
+                      backgroundColor: active
+                        ? "var(--p-active)"
+                        : "var(--p-bg)",
+                      color: active ? "var(--p-accent)" : "var(--p-muted)",
+                    }}
                   >
                     {m.name}
                   </button>
@@ -124,59 +152,75 @@ export function StatusPagesPage() {
           </div>
         )}
 
-        {error && <p className="text-xs text-rose-400">{error}</p>}
+        {error && (
+          <p
+            role="alert"
+            className="text-[14px]"
+            style={{ color: "var(--st-down)" }}
+          >
+            {error}
+          </p>
+        )}
 
-        <button
-          type="submit"
-          className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-500"
-        >
-          <Plus className="h-4 w-4" /> Create Status Page
+        <button type="submit" className="pg-btn pg-btn--primary">
+          <span>Create status page</span>
+          <ArrowGlyph />
         </button>
       </form>
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {pages.map((p) => (
-          <div
+          <article
             key={p.id}
-            className="flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-900/40 p-5"
+            className="pg-card-interactive flex flex-col justify-between p-5"
           >
             <div>
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Globe className="h-4 w-4 text-emerald-400" />
-                  <span className="font-semibold text-white">{p.title}</span>
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <Globe
+                    className="h-4 w-4 shrink-0"
+                    style={{ color: "var(--p-accent)" }}
+                  />
+                  <h3 className="text-[17px] font-medium">{p.title}</h3>
                 </div>
                 <button
                   type="button"
                   onClick={() => handleDelete(p.id)}
-                  className="rounded p-1 text-slate-500 hover:text-rose-400"
+                  aria-label={`Delete status page ${p.title}`}
+                  className="pg-icon-btn"
                 >
                   <Trash2 className="h-4 w-4" />
                 </button>
               </div>
               {p.description && (
-                <p className="mt-1 text-xs text-slate-400">{p.description}</p>
+                <p
+                  className="mt-1.5 text-[14px]"
+                  style={{ color: "var(--p-muted)" }}
+                >
+                  {p.description}
+                </p>
               )}
-              <div className="mt-3 flex flex-wrap gap-2 text-xs">
+              <div className="mt-4 flex flex-wrap items-center gap-2">
                 <Link
                   to={`/status/${p.slug}`}
-                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 px-2.5 py-1 font-medium text-emerald-300 hover:bg-emerald-500/25"
+                  className="pg-btn pg-btn--primary pg-btn--compact"
                 >
-                  Open /status/{p.slug} <ExternalLink className="h-3 w-3" />
+                  <span>Open /status/{p.slug}</span>
+                  <ExternalLink className="h-3.5 w-3.5" />
                 </Link>
                 <a
                   href={`/status/${p.slug}/badge.svg`}
                   target="_blank"
                   rel="noreferrer"
-                  className="rounded-lg border border-slate-700 px-2.5 py-1 text-slate-300 hover:text-white"
+                  className="pg-btn pg-btn--secondary pg-btn--compact"
                 >
-                  SVG Badge
+                  SVG badge
                 </a>
                 <a
                   href={`/status/${p.slug}/rss.xml`}
                   target="_blank"
                   rel="noreferrer"
-                  className="rounded-lg border border-slate-700 px-2.5 py-1 text-slate-300 hover:text-white"
+                  className="pg-btn pg-btn--secondary pg-btn--compact"
                 >
                   RSS
                 </a>
@@ -184,13 +228,13 @@ export function StatusPagesPage() {
                   href={`/status/${p.slug}/summary.json`}
                   target="_blank"
                   rel="noreferrer"
-                  className="rounded-lg border border-slate-700 px-2.5 py-1 text-slate-300 hover:text-white"
+                  className="pg-btn pg-btn--secondary pg-btn--compact font-mono"
                 >
                   JSON
                 </a>
               </div>
             </div>
-          </div>
+          </article>
         ))}
       </div>
     </div>

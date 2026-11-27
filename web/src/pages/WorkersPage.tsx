@@ -1,5 +1,6 @@
-import { Check, Copy, Globe2, Plus, Server, Trash2 } from "lucide-react";
+import { Check, Copy, Globe2, Server, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { ArrowGlyph } from "../components/BrandMark";
 import { type WorkerItem, api } from "../lib/api";
 
 interface CreatedWorkerResp {
@@ -41,7 +42,7 @@ export function WorkersPage({
       setName("");
       load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create worker");
+      setError(err instanceof Error ? err.message : "Failed to create probe");
     }
   };
 
@@ -58,108 +59,181 @@ export function WorkersPage({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="pg-enter space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-white">Distributed Probes</h1>
-        <p className="text-sm text-slate-400">
-          Lightweight Rust probes connected over persistent WebSockets with sub-second assignment sync and disk spooling.
+        <h1 className="text-[28px] leading-[1.1] sm:text-[34px]">
+          Distributed probes
+        </h1>
+        <p
+          className="mt-1.5 text-[15px]"
+          style={{ color: "var(--p-muted)" }}
+        >
+          Rust probe agents connected over persistent WebSockets with sub-second
+          assignment sync and disk spooling.
         </p>
       </div>
 
       {/* Enroll New Worker */}
-      <form
-        onSubmit={handleCreate}
-        className="rounded-xl border border-slate-800 bg-slate-900/50 p-5 space-y-4"
-      >
-        <div className="text-sm font-semibold text-white">Enroll New Probe</div>
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
-          <input
-            type="text"
-            required
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Probe name (e.g. fra-edge-1)"
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-          />
-          <input
-            type="text"
-            required
-            value={region}
-            onChange={(e) => setRegion(e.target.value)}
-            placeholder="Region (e.g. eu-central)"
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-          />
-          {isServerAdmin && (
-            <label className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-200">
-              <input
-                type="checkbox"
-                checked={globalProbe}
-                onChange={(e) => setGlobalProbe(e.target.checked)}
-              />
-              Global shared probe (all orgs)
+      <form onSubmit={handleCreate} className="pg-panel space-y-4 p-6">
+        <h2 className="text-[17px] font-medium">Enroll new probe</h2>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          <div>
+            <label htmlFor="probe-name" className="pg-label">
+              Probe name
             </label>
-          )}
-          <button
-            type="submit"
-            className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-500"
-          >
-            <Plus className="h-4 w-4" /> Generate Token
-          </button>
+            <input
+              id="probe-name"
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="fra-edge-1"
+              className="pg-input font-mono"
+            />
+          </div>
+          <div>
+            <label htmlFor="probe-region" className="pg-label">
+              Region identifier
+            </label>
+            <input
+              id="probe-region"
+              type="text"
+              required
+              value={region}
+              onChange={(e) => setRegion(e.target.value)}
+              placeholder="eu-central"
+              className="pg-input font-mono"
+            />
+          </div>
+          <div className="flex items-end">
+            <button type="submit" className="pg-btn pg-btn--primary w-full">
+              <span>Generate token</span>
+              <ArrowGlyph />
+            </button>
+          </div>
         </div>
-        {error && <p className="text-xs text-rose-400">{error}</p>}
+
+        {isServerAdmin && (
+          <label
+            className="inline-flex min-h-[40px] cursor-pointer items-center gap-2.5 rounded-[4px] border px-3.5 text-[14px]"
+            style={{
+              borderColor: "var(--st-warn-line)",
+              backgroundColor: "var(--st-warn-bg)",
+              color: "var(--st-warn)",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={globalProbe}
+              onChange={(e) => setGlobalProbe(e.target.checked)}
+            />
+            <span>Global shared probe (available to all organizations)</span>
+          </label>
+        )}
+
+        {error && (
+          <p
+            role="alert"
+            className="text-[14px]"
+            style={{ color: "var(--st-down)" }}
+          >
+            {error}
+          </p>
+        )}
       </form>
 
       {/* One-time Enrollment Instructions */}
       {created && (
-        <div className="space-y-3 rounded-xl border border-emerald-500/40 bg-emerald-500/5 p-5">
-          <div className="text-sm font-semibold text-emerald-300">
-            Probe "{created.worker.name}" created — save this token now (shown once)
-          </div>
+        <section
+          className="space-y-4 rounded-[8px] border p-6"
+          style={{
+            borderColor: "var(--st-up-line)",
+            backgroundColor: "var(--st-up-bg)",
+          }}
+        >
+          <h2
+            className="text-[16px] font-medium"
+            style={{ color: "var(--st-up)" }}
+          >
+            Probe “{created.worker.name}” enrolled — store this token now (shown
+            once)
+          </h2>
+
           <div>
-            <div className="mb-1 text-xs text-slate-400">Docker Run Command</div>
+            <div className="pg-label">Docker run command</div>
             <div className="flex items-start gap-2">
-              <pre className="flex-1 overflow-x-auto rounded-lg bg-slate-950 p-3 font-mono text-xs text-slate-200">
+              <pre
+                className="flex-1 overflow-x-auto rounded-[4px] border p-3.5 font-mono text-[13px]"
+                style={{
+                  backgroundColor: "var(--p-bg)",
+                  borderColor: "var(--p-line)",
+                  color: "var(--p-ink)",
+                }}
+              >
                 {created.docker_command}
               </pre>
               <button
                 type="button"
+                aria-label="Copy Docker command"
                 onClick={() => copyText("docker", created.docker_command)}
-                className="rounded-lg border border-slate-700 bg-slate-900 p-2 text-slate-300"
+                className="pg-btn pg-btn--secondary h-11 w-11 p-0"
               >
                 {copied === "docker" ? (
-                  <Check className="h-4 w-4 text-emerald-400" />
+                  <Check
+                    className="h-4 w-4"
+                    style={{ color: "var(--p-accent)" }}
+                  />
                 ) : (
                   <Copy className="h-4 w-4" />
                 )}
               </button>
             </div>
           </div>
+
           <div>
-            <div className="mb-1 text-xs text-slate-400">Standalone Binary Command</div>
+            <div className="pg-label">Standalone binary command</div>
             <div className="flex items-start gap-2">
-              <pre className="flex-1 overflow-x-auto rounded-lg bg-slate-950 p-3 font-mono text-xs text-slate-200">
+              <pre
+                className="flex-1 overflow-x-auto rounded-[4px] border p-3.5 font-mono text-[13px]"
+                style={{
+                  backgroundColor: "var(--p-bg)",
+                  borderColor: "var(--p-line)",
+                  color: "var(--p-ink)",
+                }}
+              >
                 {created.cli_command}
               </pre>
               <button
                 type="button"
+                aria-label="Copy standalone binary command"
                 onClick={() => copyText("cli", created.cli_command)}
-                className="rounded-lg border border-slate-700 bg-slate-900 p-2 text-slate-300"
+                className="pg-btn pg-btn--secondary h-11 w-11 p-0"
               >
                 {copied === "cli" ? (
-                  <Check className="h-4 w-4 text-emerald-400" />
+                  <Check
+                    className="h-4 w-4"
+                    style={{ color: "var(--p-accent)" }}
+                  />
                 ) : (
                   <Copy className="h-4 w-4" />
                 )}
               </button>
             </div>
           </div>
-        </div>
+        </section>
       )}
 
-      {/* Fleet Table */}
-      <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/40 divide-y divide-slate-800/80">
+      {/* Fleet Ledger */}
+      <section
+        aria-label="Registered probes"
+        className="pg-panel divide-y overflow-hidden"
+        style={{ borderColor: "var(--p-line)" }}
+      >
         {workers.length === 0 ? (
-          <div className="p-10 text-center text-sm text-slate-500">
+          <div
+            className="px-6 py-12 text-center text-[15px]"
+            style={{ color: "var(--p-muted)" }}
+          >
             No probe workers registered yet.
           </div>
         ) : (
@@ -167,49 +241,72 @@ export function WorkersPage({
             <div
               key={w.id}
               className="flex flex-wrap items-center justify-between gap-4 px-5 py-4"
+              style={{ borderColor: "var(--p-line)" }}
             >
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3.5">
                 <div
-                  className={`flex h-9 w-9 items-center justify-center rounded-lg border ${
-                    w.online
-                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
-                      : "border-slate-800 bg-slate-900 text-slate-500"
-                  }`}
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[4px] border"
+                  style={{
+                    borderColor: w.online
+                      ? "var(--st-up-line)"
+                      : "var(--p-line)",
+                    backgroundColor: w.online
+                      ? "var(--st-up-bg)"
+                      : "var(--p-bg)",
+                    color: w.online ? "var(--st-up)" : "var(--p-muted)",
+                  }}
                 >
                   <Server className="h-4 w-4" />
                 </div>
                 <div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-white">{w.name}</span>
-                    <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-xs text-sky-300">
-                      {w.region}
-                    </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[15px] font-medium">{w.name}</span>
+                    <span className="pg-chip">{w.region}</span>
                     {w.org_id === null && (
-                      <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-300">
+                      <span
+                        className="inline-flex items-center gap-1 rounded-[4px] border px-2 py-0.5 font-mono text-[12px]"
+                        style={{
+                          color: "var(--st-warn)",
+                          borderColor: "var(--st-warn-line)",
+                          backgroundColor: "var(--st-warn-bg)",
+                        }}
+                      >
                         <Globe2 className="h-3 w-3" /> Global
                       </span>
                     )}
                   </div>
-                  <div className="mt-0.5 text-xs text-slate-500">
-                    Token {w.token_prefix}… · Active monitors: {w.active_monitors} · Spooled:{" "}
-                    {w.spooled_results}
+                  <div
+                    className="mt-1 font-mono text-[12px]"
+                    style={{ color: "var(--p-muted)" }}
+                  >
+                    Token {w.token_prefix}… · Active monitors:{" "}
+                    {w.active_monitors} · Spooled: {w.spooled_results}
                     {w.version ? ` · v${w.version}` : ""}
                   </div>
                 </div>
               </div>
 
-              <div className="flex items-center gap-4">
+              <div className="flex items-center gap-3">
                 <span
-                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                    w.online
-                      ? "bg-emerald-500/10 text-emerald-300"
-                      : "bg-slate-800 text-slate-400"
-                  }`}
+                  className="inline-flex items-center gap-2 rounded-[4px] border px-2.5 py-1 text-[13px] font-medium"
+                  style={{
+                    color: w.online ? "var(--st-up)" : "var(--p-muted)",
+                    borderColor: w.online
+                      ? "var(--st-up-line)"
+                      : "var(--p-line)",
+                    backgroundColor: w.online
+                      ? "var(--st-up-bg)"
+                      : "var(--p-hover)",
+                  }}
                 >
                   <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      w.online ? "bg-emerald-400 animate-pulse" : "bg-slate-500"
-                    }`}
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{
+                      backgroundColor: w.online
+                        ? "var(--st-up)"
+                        : "var(--p-muted)",
+                    }}
+                    aria-hidden="true"
                   />
                   {w.online ? "Connected" : "Offline"}
                 </span>
@@ -217,7 +314,8 @@ export function WorkersPage({
                   <button
                     type="button"
                     onClick={() => handleDelete(w.id)}
-                    className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
+                    aria-label={`Revoke probe ${w.name}`}
+                    className="pg-icon-btn"
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
@@ -226,7 +324,7 @@ export function WorkersPage({
             </div>
           ))
         )}
-      </div>
+      </section>
     </div>
   );
 }

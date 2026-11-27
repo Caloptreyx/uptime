@@ -1,23 +1,485 @@
 @import "tailwindcss";
 
+/*
+ * Taste Skill 2.5.1 dealt system for PulseGrid (software / devtool)
+ * Palette: forest-pale-lime (dark instrument ground #0f1f10, surface #162a17, ink #ffffff, accent #c6f19d)
+ * Type: mona (Mona Sans + Geist Mono)
+ * Radius: sharp (4 / 6 / 8)
+ * Buttons: arrow | Mark: dots
+ */
+:root {
+  /* Dealt palette tokens */
+  --p-bg: #0f1f10;
+  --p-surface: #162a17;
+  --p-surface-2: #1c341d;
+  --p-ink: #ffffff;
+  --p-muted: #9aa39a;
+  --p-accent: #c6f19d;
+  --p-accent-ink: #0f1f10;
+  --p-action: #c6f19d;
+  --p-action-ink: #0f1f10;
+
+  /* Inverted / light status-page tokens */
+  --p-inv-bg: #ffffff;
+  --p-inv-surface: #ecedec;
+  --p-inv-ink: #0f1f10;
+  --p-inv-muted: #606c60;
+  --p-inv-accent: #0f1f10;
+  --p-inv-accent-ink: #ffffff;
+  --p-inv-action: #0f1f10;
+  --p-inv-action-ink: #ffffff;
+
+  /* Hairlines & borders (12–16% of ink) */
+  --p-line: rgba(255, 255, 255, 0.12);
+  --p-line-strong: rgba(255, 255, 255, 0.22);
+  --p-hover: rgba(255, 255, 255, 0.04);
+  --p-active: rgba(198, 241, 157, 0.1);
+
+  /* Semantic telemetry colors (strictly violet-free) */
+  --st-up: #c6f19d;
+  --st-up-bg: rgba(198, 241, 157, 0.12);
+  --st-up-line: rgba(198, 241, 157, 0.32);
+
+  --st-warn: #f3c969;
+  --st-warn-bg: rgba(243, 201, 105, 0.12);
+  --st-warn-line: rgba(243, 201, 105, 0.34);
+
+  --st-down: #f2726f;
+  --st-down-bg: rgba(242, 114, 111, 0.13);
+  --st-down-line: rgba(242, 114, 111, 0.36);
+
+  --st-info: #7ec8e3;
+  --st-info-bg: rgba(126, 200, 227, 0.12);
+  --st-info-line: rgba(126, 200, 227, 0.32);
+
+  /* Typography */
+  --font-display: "Mona Sans", system-ui, -apple-system, sans-serif;
+  --font-text: "Mona Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --display-weight: 500;
+  --display-tracking: -0.03em;
+  --display-tracking-xl: -0.04em;
+  --display-stretch: 104%;
+
+  /* Sharp radius scale */
+  --r-sm: 4px;
+  --r-md: 6px;
+  --r-lg: 8px;
+  --r-btn: 4px;
+
+  /* Motion tokens */
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --m-ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
+  --m-in: 150ms;
+  --m-out: 120ms;
+  --m-press: 90ms;
+}
+
+/* Optional light theme for public status pages */
+[data-theme="light"] {
+  --p-bg: #f6f8f5;
+  --p-surface: #ffffff;
+  --p-surface-2: #ecedec;
+  --p-ink: #0f1f10;
+  --p-muted: #546254;
+  --p-accent: #1f5c2e;
+  --p-accent-ink: #ffffff;
+  --p-action: #0f1f10;
+  --p-action-ink: #ffffff;
+  --p-line: rgba(15, 31, 16, 0.12);
+  --p-line-strong: rgba(15, 31, 16, 0.24);
+  --p-hover: rgba(15, 31, 16, 0.035);
+  --p-active: rgba(31, 92, 46, 0.08);
+  --st-up: #1f6b32;
+  --st-up-bg: rgba(31, 107, 50, 0.1);
+  --st-up-line: rgba(31, 107, 50, 0.28);
+  --st-warn: #9a6500;
+  --st-warn-bg: rgba(154, 101, 0, 0.1);
+  --st-warn-line: rgba(154, 101, 0, 0.28);
+  --st-down: #b42323;
+  --st-down-bg: rgba(180, 35, 35, 0.1);
+  --st-down-line: rgba(180, 35, 35, 0.28);
+  --st-info: #17607d;
+  --st-info-bg: rgba(23, 96, 125, 0.1);
+  --st-info-line: rgba(23, 96, 125, 0.28);
+}
+
 @layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
   body {
-    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    margin: 0;
+    background-color: var(--p-bg);
+    color: var(--p-ink);
+    font-family: var(--font-text);
+    font-size: 15px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: clip;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    font-weight: var(--display-weight);
+    font-stretch: var(--display-stretch);
+    letter-spacing: var(--display-tracking);
+    color: var(--p-ink);
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+
+  ::selection {
+    background: var(--p-accent);
+    color: var(--p-accent-ink);
+  }
+
+  /* Instant, un-animated focus ring per Taste Skill access rules */
+  :focus-visible {
+    outline: 2px solid var(--p-action);
+    outline-offset: 2px;
   }
 }
 
-/* Custom sleek scrollbar */
+@layer components {
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Skip link for keyboard navigation */
+  .pg-skip-link {
+    position: fixed;
+    top: 12px;
+    left: 12px;
+    z-index: 60;
+    padding: 10px 16px;
+    border-radius: var(--r-btn);
+    background: var(--p-action);
+    color: var(--p-action-ink);
+    font-size: 14px;
+    font-weight: 500;
+    text-decoration: none;
+    transform: translateY(-150%);
+  }
+
+  .pg-skip-link:focus {
+    transform: translateY(0);
+  }
+
+  /* Surface primitives — strictly one card/panel recipe */
+  .pg-panel {
+    background-color: var(--p-surface);
+    border: 1px solid var(--p-line);
+    border-radius: var(--r-lg);
+  }
+
+  .pg-panel-subtle {
+    background-color: color-mix(in srgb, var(--p-surface) 58%, var(--p-bg));
+    border: 1px solid var(--p-line);
+    border-radius: var(--r-lg);
+  }
+
+  /* Interactive linked rows & cards */
+  .pg-row-link {
+    display: flex;
+    transition: background-color var(--m-out) var(--ease);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .pg-row-link:hover {
+      background-color: var(--p-hover);
+      transition-duration: var(--m-in);
+    }
+  }
+
+  .pg-card-interactive {
+    background-color: var(--p-surface);
+    border: 1px solid var(--p-line);
+    border-radius: var(--r-lg);
+    transition:
+      transform var(--m-out) var(--ease),
+      border-color var(--m-out) var(--ease),
+      background-color var(--m-out) var(--ease);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .pg-card-interactive:hover {
+      transform: translateY(-2px);
+      border-color: var(--p-line-strong);
+      transition-duration: 180ms;
+    }
+  }
+
+  /* Buttons — dealt "arrow" look, 44px touch target, 1px hover lift, 0.985 press */
+  .pg-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 44px;
+    padding: 0 18px;
+    border-radius: var(--r-btn);
+    font-family: var(--font-text);
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 1;
+    text-decoration: none;
+    cursor: pointer;
+    white-space: nowrap;
+    transition:
+      transform var(--m-out) var(--ease),
+      background-color var(--m-out) var(--ease),
+      border-color var(--m-out) var(--ease),
+      color var(--m-out) var(--ease);
+  }
+
+  .pg-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+    transform: none;
+  }
+
+  .pg-btn--compact {
+    min-height: 36px;
+    padding: 0 13px;
+    font-size: 13px;
+  }
+
+  .pg-btn--primary {
+    background-color: var(--p-action);
+    color: var(--p-action-ink);
+    border: 1px solid var(--p-action);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .pg-btn--primary:not(:disabled):hover {
+      background-color: color-mix(in srgb, var(--p-action) 86%, var(--p-ink));
+      transform: translateY(-1px);
+      transition-duration: var(--m-in);
+    }
+  }
+
+  .pg-btn--primary:not(:disabled):active {
+    transform: translateY(1px) scale(0.985);
+    transition-duration: var(--m-press);
+  }
+
+  .pg-btn--secondary {
+    background-color: transparent;
+    color: var(--p-ink);
+    border: 1px solid var(--p-line-strong);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .pg-btn--secondary:not(:disabled):hover {
+      background-color: var(--p-hover);
+      border-color: color-mix(in srgb, var(--p-ink) 38%, transparent);
+      transform: translateY(-1px);
+      transition-duration: var(--m-in);
+    }
+  }
+
+  .pg-btn--secondary:not(:disabled):active {
+    transform: translateY(1px) scale(0.985);
+    transition-duration: var(--m-press);
+  }
+
+  .pg-btn--danger {
+    background-color: var(--st-down-bg);
+    color: var(--st-down);
+    border: 1px solid var(--st-down-line);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .pg-btn--danger:not(:disabled):hover {
+      background-color: rgba(242, 114, 111, 0.22);
+      transform: translateY(-1px);
+      transition-duration: var(--m-in);
+    }
+  }
+
+  .pg-btn--danger:not(:disabled):active {
+    transform: translateY(1px) scale(0.985);
+    transition-duration: var(--m-press);
+  }
+
+  /* Arrow nudge inside primary/linked actions */
+  .pg-btn .m-arrow,
+  .pg-link .m-arrow {
+    transition: transform var(--m-out) var(--ease);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .pg-btn:hover .m-arrow,
+    .pg-link:hover .m-arrow {
+      transform: translateX(3px);
+      transition-duration: var(--m-in);
+    }
+  }
+
+  /* Icon-only action button (clean square hit target) */
+  .pg-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 38px;
+    height: 38px;
+    border-radius: var(--r-sm);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--p-muted);
+    cursor: pointer;
+    transition:
+      background-color var(--m-out) var(--ease),
+      border-color var(--m-out) var(--ease),
+      color var(--m-out) var(--ease);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .pg-icon-btn:hover {
+      background-color: var(--p-hover);
+      border-color: var(--p-line);
+      color: var(--p-ink);
+      transition-duration: var(--m-in);
+    }
+  }
+
+  /* Text link with subtle underline */
+  .pg-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--p-accent);
+    font-size: 14px;
+    font-weight: 500;
+    text-decoration: none;
+    border-bottom: 1px solid color-mix(in srgb, var(--p-accent) 32%, transparent);
+    padding-bottom: 1px;
+    transition: border-color var(--m-out) var(--ease);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .pg-link:hover {
+      border-bottom-color: var(--p-accent);
+      transition-duration: var(--m-in);
+    }
+  }
+
+  /* Form fields — 44px+ height, 15px–16px text, visible labels */
+  .pg-label {
+    display: block;
+    margin-bottom: 6px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--p-muted);
+  }
+
+  .pg-input,
+  .pg-select,
+  .pg-textarea {
+    width: 100%;
+    min-height: 44px;
+    padding: 9px 12px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--p-line-strong);
+    background-color: var(--p-bg);
+    color: var(--p-ink);
+    font-family: var(--font-text);
+    font-size: 15px;
+    line-height: 1.4;
+    transition: border-color 140ms var(--ease), box-shadow 140ms var(--ease);
+  }
+
+  .pg-textarea {
+    min-height: 88px;
+    resize: vertical;
+  }
+
+  .pg-input::placeholder,
+  .pg-textarea::placeholder {
+    color: color-mix(in srgb, var(--p-muted) 68%, transparent);
+  }
+
+  .pg-input:focus,
+  .pg-select:focus,
+  .pg-textarea:focus {
+    outline: none;
+    border-color: var(--p-action);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--p-action) 20%, transparent);
+  }
+
+  .pg-select option {
+    background-color: var(--p-bg);
+    color: var(--p-ink);
+  }
+
+  /* Protocol / metadata tag — single quiet technical chip */
+  .pg-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--p-line);
+    background-color: var(--p-bg);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--p-muted);
+    white-space: nowrap;
+  }
+}
+
+/* Subtle entrance for top-level views (once on mount) */
+@keyframes pg-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.pg-enter {
+  animation: pg-enter 380ms var(--m-ease-enter) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Quiet scrollbar */
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
 }
+
 ::-webkit-scrollbar-track {
-  background: #020617;
+  background: var(--p-bg);
 }
+
 ::-webkit-scrollbar-thumb {
-  background: #1e293b;
-  border-radius: 9999px;
+  background: var(--p-surface-2);
+  border-radius: 4px;
 }
+
 ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+  background: color-mix(in srgb, var(--p-muted) 45%, var(--p-surface-2));
 }

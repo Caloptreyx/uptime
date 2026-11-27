@@ -1,6 +1,11 @@
-import { Ban, Building2, Shield, ShieldCheck, Users } from "lucide-react";
+import { Ban, ShieldCheck } from "lucide-react";
 import { useEffect, useState } from "react";
-import { type AdminOrg, type AdminStats, type AdminUser, api } from "../lib/api";
+import {
+  type AdminOrg,
+  type AdminStats,
+  type AdminUser,
+  api,
+} from "../lib/api";
 
 export function AdminPage({ currentUserId }: { currentUserId: string }) {
   const [stats, setStats] = useState<AdminStats | null>(null);
@@ -36,147 +41,230 @@ export function AdminPage({ currentUserId }: { currentUserId: string }) {
   const toggleBan = async (u: AdminUser) => {
     await api(`/api/v1/admin/users/${u.id}/ban`, {
       method: "PATCH",
-      body: JSON.stringify({ banned: !u.banned, reason: "Updated by Server Admin" }),
+      body: JSON.stringify({
+        banned: !u.banned,
+        reason: "Updated by Server Admin",
+      }),
     });
     load();
   };
 
   if (error) {
     return (
-      <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-6 text-sm text-rose-300">
+      <div
+        role="alert"
+        className="rounded-[8px] border p-5 text-[15px]"
+        style={{
+          borderColor: "var(--st-down-line)",
+          backgroundColor: "var(--st-down-bg)",
+          color: "var(--st-down)",
+        }}
+      >
         {error}
       </div>
     );
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center gap-3">
-        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
-          <Shield className="h-5 w-5" />
+    <div className="pg-enter space-y-6">
+      <div>
+        <div
+          className="mb-1.5 font-mono text-[13px]"
+          style={{ color: "var(--st-warn)" }}
+        >
+          Instance-wide governance
         </div>
-        <div>
-          <h1 className="text-2xl font-bold text-white">Server Admin Console</h1>
-          <p className="text-sm text-slate-400">
-            Instance-wide governance across all users, organizations, monitors, and global probe fleets.
-          </p>
-        </div>
+        <h1 className="text-[28px] leading-[1.1] sm:text-[34px]">
+          Server admin console
+        </h1>
+        <p
+          className="mt-1.5 text-[15px]"
+          style={{ color: "var(--p-muted)" }}
+        >
+          Manage users, organizations, global probes, and check volume across
+          this PulseGrid instance.
+        </p>
       </div>
 
-      {/* Platform KPIs */}
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
-        <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-          <div className="text-xs text-slate-400">Total Users</div>
-          <div className="mt-1 text-2xl font-bold text-white">
+      {/* Unified KPI strip */}
+      <section className="pg-panel grid grid-cols-2 lg:grid-cols-5">
+        <div
+          className="border-b border-r p-5 lg:border-b-0"
+          style={{ borderColor: "var(--p-line)" }}
+        >
+          <div className="text-[13px]" style={{ color: "var(--p-muted)" }}>
+            Users
+          </div>
+          <div className="mt-2 font-mono text-[26px] font-medium leading-none tabular-nums">
             {stats?.total_users ?? 0}
           </div>
         </div>
-        <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-          <div className="text-xs text-slate-400">Organizations</div>
-          <div className="mt-1 text-2xl font-bold text-white">
+        <div
+          className="border-b p-5 lg:border-b-0 lg:border-r"
+          style={{ borderColor: "var(--p-line)" }}
+        >
+          <div className="text-[13px]" style={{ color: "var(--p-muted)" }}>
+            Organizations
+          </div>
+          <div className="mt-2 font-mono text-[26px] font-medium leading-none tabular-nums">
             {stats?.total_organizations ?? 0}
           </div>
         </div>
-        <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-          <div className="text-xs text-slate-400">Total Monitors</div>
-          <div className="mt-1 text-2xl font-bold text-white">
+        <div
+          className="border-b border-r p-5 lg:border-b-0"
+          style={{ borderColor: "var(--p-line)" }}
+        >
+          <div className="text-[13px]" style={{ color: "var(--p-muted)" }}>
+            Monitors
+          </div>
+          <div className="mt-2 font-mono text-[26px] font-medium leading-none tabular-nums">
             {stats?.total_monitors ?? 0}
           </div>
         </div>
-        <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-          <div className="text-xs text-slate-400">Probes Online</div>
-          <div className="mt-1 text-2xl font-bold text-white">
+        <div
+          className="border-b p-5 lg:border-b-0 lg:border-r"
+          style={{ borderColor: "var(--p-line)" }}
+        >
+          <div className="text-[13px]" style={{ color: "var(--p-muted)" }}>
+            Probes online
+          </div>
+          <div className="mt-2 font-mono text-[26px] font-medium leading-none tabular-nums">
             {stats?.online_workers ?? 0} / {stats?.total_workers ?? 0}
           </div>
         </div>
-        <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-          <div className="text-xs text-slate-400">Checks (24h)</div>
-          <div className="mt-1 text-2xl font-bold text-white">
+        <div className="col-span-2 p-5 lg:col-span-1">
+          <div className="text-[13px]" style={{ color: "var(--p-muted)" }}>
+            Checks (24h)
+          </div>
+          <div className="mt-2 font-mono text-[26px] font-medium leading-none tabular-nums">
             {stats?.checks_last_24h ?? 0}
           </div>
         </div>
-      </div>
+      </section>
 
       {/* Users Directory */}
-      <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/40">
-        <div className="flex items-center gap-2 border-b border-slate-800 px-5 py-3.5 text-sm font-semibold text-white">
-          <Users className="h-4 w-4 text-amber-400" />
-          All Server Users ({users.length})
+      <section className="pg-panel overflow-hidden">
+        <div
+          className="border-b px-5 py-3.5"
+          style={{ borderColor: "var(--p-line)" }}
+        >
+          <h2 className="text-[16px] font-medium">
+            Server users ({users.length})
+          </h2>
         </div>
-        <div className="divide-y divide-slate-800/80">
+        <div className="divide-y" style={{ borderColor: "var(--p-line)" }}>
           {users.map((u) => (
             <div
               key={u.id}
-              className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5"
+              className="flex flex-wrap items-center justify-between gap-4 px-5 py-4"
+              style={{ borderColor: "var(--p-line)" }}
             >
               <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-semibold text-white">{u.name}</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[15px] font-medium">{u.name}</span>
                   {u.role === "admin" && (
-                    <span className="rounded bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-300">
-                      Server Admin
+                    <span
+                      className="rounded-[4px] border px-2 py-0.5 font-mono text-[12px]"
+                      style={{
+                        color: "var(--st-warn)",
+                        borderColor: "var(--st-warn-line)",
+                        backgroundColor: "var(--st-warn-bg)",
+                      }}
+                    >
+                      Server admin
                     </span>
                   )}
                   {u.banned && (
-                    <span className="rounded bg-rose-500/20 px-2 py-0.5 text-[10px] font-semibold uppercase text-rose-300">
+                    <span
+                      className="rounded-[4px] border px-2 py-0.5 font-mono text-[12px]"
+                      style={{
+                        color: "var(--st-down)",
+                        borderColor: "var(--st-down-line)",
+                        backgroundColor: "var(--st-down-bg)",
+                      }}
+                    >
                       Banned
                     </span>
                   )}
                 </div>
-                <div className="text-xs text-slate-400">
-                  {u.email} · {u.org_count} org(s)
+                <div
+                  className="mt-0.5 text-[13px]"
+                  style={{ color: "var(--p-muted)" }}
+                >
+                  {u.email} · {u.org_count} org{u.org_count === 1 ? "" : "s"}
                 </div>
               </div>
 
               {u.id !== currentUserId && (
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => toggleRole(u)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-200 hover:border-amber-500/50 hover:text-amber-300"
+                    className="pg-btn pg-btn--secondary pg-btn--compact"
                   >
                     <ShieldCheck className="h-3.5 w-3.5" />
-                    {u.role === "admin" ? "Demote to User" : "Make Server Admin"}
+                    <span>
+                      {u.role === "admin"
+                        ? "Demote to user"
+                        : "Make server admin"}
+                    </span>
                   </button>
                   <button
                     type="button"
                     onClick={() => toggleBan(u)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-xs text-rose-300 hover:bg-rose-500/20"
+                    className="pg-btn pg-btn--danger pg-btn--compact"
                   >
                     <Ban className="h-3.5 w-3.5" />
-                    {u.banned ? "Unban" : "Ban"}
+                    <span>{u.banned ? "Unban" : "Ban"}</span>
                   </button>
                 </div>
               )}
             </div>
           ))}
         </div>
-      </div>
+      </section>
 
       {/* Organizations Directory */}
-      <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/40">
-        <div className="flex items-center gap-2 border-b border-slate-800 px-5 py-3.5 text-sm font-semibold text-white">
-          <Building2 className="h-4 w-4 text-sky-400" />
-          All Organizations ({orgs.length})
+      <section className="pg-panel overflow-hidden">
+        <div
+          className="border-b px-5 py-3.5"
+          style={{ borderColor: "var(--p-line)" }}
+        >
+          <h2 className="text-[16px] font-medium">
+            Organizations ({orgs.length})
+          </h2>
         </div>
-        <div className="divide-y divide-slate-800/80">
+        <div className="divide-y" style={{ borderColor: "var(--p-line)" }}>
           {orgs.map((o) => (
             <div
               key={o.id}
-              className="flex items-center justify-between px-5 py-3.5 text-sm"
+              className="flex flex-wrap items-center justify-between gap-4 px-5 py-4"
+              style={{ borderColor: "var(--p-line)" }}
             >
               <div>
-                <div className="font-semibold text-white">{o.name}</div>
-                <div className="text-xs text-slate-500">slug: {o.slug ?? "—"}</div>
+                <div className="text-[15px] font-medium">{o.name}</div>
+                <div
+                  className="mt-0.5 font-mono text-[12px]"
+                  style={{ color: "var(--p-muted)" }}
+                >
+                  {o.slug ?? "—"}
+                </div>
               </div>
-              <div className="flex items-center gap-6 text-xs text-slate-300">
-                <span>{o.member_count} member(s)</span>
-                <span>{o.monitor_count} monitor(s)</span>
+              <div
+                className="flex items-center gap-6 font-mono text-[13px] tabular-nums"
+                style={{ color: "var(--p-muted)" }}
+              >
+                <span>
+                  {o.member_count} member{o.member_count === 1 ? "" : "s"}
+                </span>
+                <span>
+                  {o.monitor_count} monitor{o.monitor_count === 1 ? "" : "s"}
+                </span>
               </div>
             </div>
           ))}
         </div>
-      </div>
+      </section>
     </div>
   );
 }

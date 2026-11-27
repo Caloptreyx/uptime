@@ -1,6 +1,7 @@
 import { ArrowLeft, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { ArrowGlyph } from "../components/BrandMark";
 import { api } from "../lib/api";
 import { MONITOR_TYPES } from "../lib/monitor-types";
 
@@ -30,7 +31,9 @@ export function NewMonitorPage() {
   const [url, setUrl] = useState("https://");
   const [method, setMethod] = useState("GET");
   const [httpBody, setHttpBody] = useState("");
-  const [expectedStatuses, setExpectedStatuses] = useState("200,201,204,301,302");
+  const [expectedStatuses, setExpectedStatuses] = useState(
+    "200,201,204,301,302",
+  );
   const [verifyTls, setVerifyTls] = useState(true);
   const [checkTlsDays, setCheckTlsDays] = useState("14");
   const [keyword, setKeyword] = useState("");
@@ -283,7 +286,9 @@ export function NewMonitorPage() {
       });
       navigate(`/monitors/${created.id}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create monitor");
+      setError(
+        err instanceof Error ? err.message : "Failed to create monitor",
+      );
     } finally {
       setSubmitting(false);
     }
@@ -297,281 +302,342 @@ export function NewMonitorPage() {
   ] as const;
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center gap-3">
+    <div className="pg-enter space-y-6">
+      <div className="flex items-start gap-3">
         <Link
           to="/monitors"
-          className="rounded-lg border border-slate-800 bg-slate-900 p-2 text-slate-400 hover:text-white"
+          aria-label="Back to monitors"
+          className="pg-btn pg-btn--secondary h-11 w-11 p-0"
         >
           <ArrowLeft className="h-4 w-4" />
         </Link>
         <div>
-          <h1 className="text-2xl font-bold text-white">Create Monitor</h1>
-          <p className="text-sm text-slate-400">
-            Choose from 16 native check protocols — immediately pushed to probes over WebSocket.
+          <h1 className="text-[28px] leading-[1.1] sm:text-[34px]">
+            Add monitor
+          </h1>
+          <p
+            className="mt-1.5 text-[15px]"
+            style={{ color: "var(--p-muted)" }}
+          >
+            Select one of 16 native check protocols. Assignments push to
+            connected probes over WebSocket immediately.
           </p>
         </div>
       </div>
 
       {/* Monitor Type Picker */}
-      <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/40 p-5">
+      <section aria-label="Protocol selector" className="pg-panel space-y-5 p-6">
         {categories.map((cat) => (
           <div key={cat}>
-            <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+            <h2
+              className="mb-2.5 text-[13px] font-medium"
+              style={{ color: "var(--p-muted)" }}
+            >
               {cat}
-            </div>
+            </h2>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-              {MONITOR_TYPES.filter((m) => m.category === cat).map((m) => (
-                <button
-                  key={m.type}
-                  type="button"
-                  onClick={() => selectType(m.type)}
-                  className={`rounded-xl border p-3 text-left transition ${
-                    selectedType === m.type
-                      ? "border-emerald-500 bg-emerald-500/10 ring-1 ring-emerald-500/30"
-                      : "border-slate-800 bg-slate-950/60 hover:border-slate-700"
-                  }`}
-                >
-                  <div className="text-sm font-semibold text-white">{m.label}</div>
-                  <div className="mt-1 line-clamp-2 text-[11px] text-slate-400">
-                    {m.description}
-                  </div>
-                </button>
-              ))}
+              {MONITOR_TYPES.filter((m) => m.category === cat).map((m) => {
+                const active = selectedType === m.type;
+                return (
+                  <button
+                    key={m.type}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => selectType(m.type)}
+                    className="rounded-[6px] border p-3.5 text-left transition"
+                    style={{
+                      borderColor: active
+                        ? "var(--p-accent)"
+                        : "var(--p-line)",
+                      backgroundColor: active
+                        ? "var(--p-active)"
+                        : "var(--p-bg)",
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className="text-[14px] font-medium"
+                        style={{
+                          color: active ? "var(--p-accent)" : "var(--p-ink)",
+                        }}
+                      >
+                        {m.label}
+                      </span>
+                      <span className="pg-chip">{m.shortCode}</span>
+                    </div>
+                    <p
+                      className="mt-1.5 line-clamp-2 text-[13px] leading-[1.45]"
+                      style={{ color: "var(--p-muted)" }}
+                    >
+                      {m.description}
+                    </p>
+                  </button>
+                );
+              })}
             </div>
           </div>
         ))}
-      </div>
+      </section>
 
-      <form onSubmit={handleSubmit} className="space-y-6">
-        <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-6 space-y-5">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-300">
-                Monitor Name
-              </label>
-              <input
-                type="text"
-                required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Production API / Survival SMP / Nightly Backup"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-300">
-                Tags (comma-separated)
-              </label>
-              <input
-                type="text"
-                value={tagsCsv}
-                onChange={(e) => setTagsCsv(e.target.value)}
-                placeholder="prod, eu, game"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
-              />
-            </div>
+      <form onSubmit={handleSubmit} className="pg-panel space-y-6 p-6">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div>
+            <label htmlFor="mon-name" className="pg-label">
+              Monitor name
+            </label>
+            <input
+              id="mon-name"
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Production API, Survival SMP, or Nightly Backup"
+              className="pg-input"
+            />
           </div>
 
-          {/* Type-specific inputs */}
-          {(selectedType === "http" ||
-            selectedType === "http_keyword" ||
-            selectedType === "http_json") && (
-            <div className="space-y-4 border-t border-slate-800 pt-4">
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-300">
-                    Method
-                  </label>
-                  <select
-                    value={method}
-                    onChange={(e) => setMethod(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                  >
-                    {["GET", "POST", "PUT", "PATCH", "HEAD", "DELETE"].map((m) => (
-                      <option key={m}>{m}</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="md:col-span-3">
-                  <label className="mb-1 block text-xs font-medium text-slate-300">
-                    URL
-                  </label>
-                  <input
-                    type="url"
-                    required
-                    value={url}
-                    onChange={(e) => setUrl(e.target.value)}
-                    placeholder="https://example.com/health"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                  />
-                </div>
-              </div>
+          <div>
+            <label htmlFor="mon-tags" className="pg-label">
+              Tags (comma-separated)
+            </label>
+            <input
+              id="mon-tags"
+              type="text"
+              value={tagsCsv}
+              onChange={(e) => setTagsCsv(e.target.value)}
+              placeholder="prod, eu, game"
+              className="pg-input font-mono"
+            />
+          </div>
+        </div>
 
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-300">
-                    Expected Status Codes
-                  </label>
+        {/* HTTP / Keyword / JSON */}
+        {(selectedType === "http" ||
+          selectedType === "http_keyword" ||
+          selectedType === "http_json") && (
+          <div
+            className="space-y-4 border-t pt-5"
+            style={{ borderColor: "var(--p-line)" }}
+          >
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+              <div>
+                <label htmlFor="http-method" className="pg-label">
+                  HTTP method
+                </label>
+                <select
+                  id="http-method"
+                  value={method}
+                  onChange={(e) => setMethod(e.target.value)}
+                  className="pg-select font-mono"
+                >
+                  {["GET", "POST", "PUT", "PATCH", "HEAD", "DELETE"].map(
+                    (m) => (
+                      <option key={m}>{m}</option>
+                    ),
+                  )}
+                </select>
+              </div>
+              <div className="md:col-span-3">
+                <label htmlFor="http-url" className="pg-label">
+                  Target URL
+                </label>
+                <input
+                  id="http-url"
+                  type="url"
+                  required
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                  placeholder="https://api.company.example/health"
+                  className="pg-input font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+              <div>
+                <label htmlFor="http-statuses" className="pg-label">
+                  Expected status codes
+                </label>
+                <input
+                  id="http-statuses"
+                  type="text"
+                  value={expectedStatuses}
+                  onChange={(e) => setExpectedStatuses(e.target.value)}
+                  className="pg-input font-mono"
+                />
+              </div>
+              <div>
+                <label htmlFor="http-tls-days" className="pg-label">
+                  TLS expiry warn days (optional)
+                </label>
+                <input
+                  id="http-tls-days"
+                  type="number"
+                  value={checkTlsDays}
+                  onChange={(e) => setCheckTlsDays(e.target.value)}
+                  className="pg-input font-mono"
+                />
+              </div>
+              <div className="flex items-end pb-2">
+                <label className="flex min-h-[40px] cursor-pointer items-center gap-2.5 text-[14px]">
                   <input
-                    type="text"
-                    value={expectedStatuses}
-                    onChange={(e) => setExpectedStatuses(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                    type="checkbox"
+                    checked={verifyTls}
+                    onChange={(e) => setVerifyTls(e.target.checked)}
                   />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-300">
-                    TLS Expiry Warn Days (optional)
+                  <span>Verify TLS certificate</span>
+                </label>
+              </div>
+            </div>
+
+            {selectedType === "http_keyword" && (
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                <div className="md:col-span-2">
+                  <label htmlFor="http-keyword" className="pg-label">
+                    Keyword to match
                   </label>
                   <input
-                    type="number"
-                    value={checkTlsDays}
-                    onChange={(e) => setCheckTlsDays(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                    id="http-keyword"
+                    type="text"
+                    required
+                    value={keyword}
+                    onChange={(e) => setKeyword(e.target.value)}
+                    placeholder="healthy"
+                    className="pg-input font-mono"
                   />
                 </div>
                 <div className="flex items-end pb-2">
-                  <label className="flex items-center gap-2 text-xs text-slate-300">
+                  <label className="flex min-h-[40px] cursor-pointer items-center gap-2.5 text-[14px]">
                     <input
                       type="checkbox"
-                      checked={verifyTls}
-                      onChange={(e) => setVerifyTls(e.target.checked)}
+                      checked={keywordInvert}
+                      onChange={(e) => setKeywordInvert(e.target.checked)}
                     />
-                    Verify TLS certificate
+                    <span>Fail if keyword is present</span>
                   </label>
                 </div>
               </div>
+            )}
 
-              {selectedType === "http_keyword" && (
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                  <div className="md:col-span-2">
-                    <label className="mb-1 block text-xs font-medium text-slate-300">
-                      Keyword to match
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={keyword}
-                      onChange={(e) => setKeyword(e.target.value)}
-                      placeholder="healthy"
-                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                    />
-                  </div>
-                  <div className="flex items-end pb-2">
-                    <label className="flex items-center gap-2 text-xs text-slate-300">
-                      <input
-                        type="checkbox"
-                        checked={keywordInvert}
-                        onChange={(e) => setKeywordInvert(e.target.checked)}
-                      />
-                      Fail if keyword IS found (invert)
-                    </label>
-                  </div>
-                </div>
-              )}
-
-              {selectedType === "http_json" && (
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-300">
-                      JSON Path (dot notation)
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={jsonPath}
-                      onChange={(e) => setJsonPath(e.target.value)}
-                      placeholder="data.status"
-                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-300">
-                      Operator
-                    </label>
-                    <select
-                      value={jsonOp}
-                      onChange={(e) => setJsonOp(e.target.value)}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                    >
-                      <option value="eq">Equals (==)</option>
-                      <option value="ne">Not Equals (!=)</option>
-                      <option value="gt">Greater Than (&gt;)</option>
-                      <option value="lt">Less Than (&lt;)</option>
-                      <option value="contains">Contains</option>
-                      <option value="exists">Exists</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-300">
-                      Expected Value
-                    </label>
-                    <input
-                      type="text"
-                      value={jsonExpected}
-                      onChange={(e) => setJsonExpected(e.target.value)}
-                      placeholder="ok"
-                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {method !== "GET" && method !== "HEAD" && (
+            {selectedType === "http_json" && (
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-300">
-                    Request Body
+                  <label htmlFor="json-path" className="pg-label">
+                    JSON dot-path
                   </label>
-                  <textarea
-                    rows={3}
-                    value={httpBody}
-                    onChange={(e) => setHttpBody(e.target.value)}
-                    placeholder='{"ping": true}'
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white"
+                  <input
+                    id="json-path"
+                    type="text"
+                    required
+                    value={jsonPath}
+                    onChange={(e) => setJsonPath(e.target.value)}
+                    placeholder="data.status"
+                    className="pg-input font-mono"
                   />
                 </div>
-              )}
-            </div>
-          )}
-
-          {selectedType === "http_synthetic" && (
-            <div className="space-y-4 border-t border-slate-800 pt-4">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-300">
-                  Synthetic Workflow Steps (use {"{{var}}"} in later steps)
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setSteps((prev) => [
-                      ...prev,
-                      {
-                        name: `Step ${prev.length + 1}`,
-                        method: "GET",
-                        url: "https://",
-                        body: "",
-                        keyword: "",
-                        extractName: "",
-                        extractSource: "json",
-                        extractSelector: "",
-                      },
-                    ])
-                  }
-                  className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1 text-xs text-emerald-300 hover:bg-slate-700"
-                >
-                  <Plus className="h-3.5 w-3.5" /> Add Step
-                </button>
+                <div>
+                  <label htmlFor="json-op" className="pg-label">
+                    Comparison operator
+                  </label>
+                  <select
+                    id="json-op"
+                    value={jsonOp}
+                    onChange={(e) => setJsonOp(e.target.value)}
+                    className="pg-select"
+                  >
+                    <option value="eq">Equals (==)</option>
+                    <option value="ne">Not equals (!=)</option>
+                    <option value="gt">Greater than (&gt;)</option>
+                    <option value="lt">Less than (&lt;)</option>
+                    <option value="contains">Contains</option>
+                    <option value="exists">Exists</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="json-expected" className="pg-label">
+                    Expected value
+                  </label>
+                  <input
+                    id="json-expected"
+                    type="text"
+                    value={jsonExpected}
+                    onChange={(e) => setJsonExpected(e.target.value)}
+                    placeholder="ok"
+                    className="pg-input font-mono"
+                  />
+                </div>
               </div>
+            )}
 
-              {steps.map((step, i) => (
-                <div
-                  key={i}
-                  className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/70 p-4"
-                >
-                  <div className="flex items-center justify-between">
+            {method !== "GET" && method !== "HEAD" && (
+              <div>
+                <label htmlFor="http-body" className="pg-label">
+                  Request body
+                </label>
+                <textarea
+                  id="http-body"
+                  rows={3}
+                  value={httpBody}
+                  onChange={(e) => setHttpBody(e.target.value)}
+                  placeholder='{"ping": true}'
+                  className="pg-textarea font-mono text-[13px]"
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Multi-Step Synthetic */}
+        {selectedType === "http_synthetic" && (
+          <div
+            className="space-y-4 border-t pt-5"
+            style={{ borderColor: "var(--p-line)" }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[14px] font-medium">
+                Synthetic workflow steps (reference extracted variables as{" "}
+                <code className="pg-chip">{"{{var}}"}</code>)
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setSteps((prev) => [
+                    ...prev,
+                    {
+                      name: `Step ${prev.length + 1}`,
+                      method: "GET",
+                      url: "https://",
+                      body: "",
+                      keyword: "",
+                      extractName: "",
+                      extractSource: "json",
+                      extractSelector: "",
+                    },
+                  ])
+                }
+                className="pg-btn pg-btn--secondary pg-btn--compact"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Add step</span>
+              </button>
+            </div>
+
+            {steps.map((step, i) => (
+              <div
+                key={i}
+                className="space-y-3 rounded-[6px] border p-4"
+                style={{
+                  borderColor: "var(--p-line)",
+                  backgroundColor: "var(--p-bg)",
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex-1 max-w-xs">
+                    <label htmlFor={`step-name-${i}`} className="sr-only">
+                      Step {i + 1} name
+                    </label>
                     <input
+                      id={`step-name-${i}`}
                       type="text"
                       value={step.name}
                       onChange={(e) => {
@@ -579,33 +645,49 @@ export function NewMonitorPage() {
                         copy[i].name = e.target.value;
                         setSteps(copy);
                       }}
-                      className="rounded border border-slate-800 bg-slate-900 px-2.5 py-1 text-xs font-semibold text-white"
+                      className="pg-input min-h-[38px] text-[14px] font-medium"
                     />
-                    {steps.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => setSteps(steps.filter((_, idx) => idx !== i))}
-                        className="text-slate-500 hover:text-rose-400"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    )}
                   </div>
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
+                  {steps.length > 1 && (
+                    <button
+                      type="button"
+                      aria-label={`Remove step ${i + 1}`}
+                      onClick={() =>
+                        setSteps(steps.filter((_, idx) => idx !== i))
+                      }
+                      className="pg-icon-btn"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
+                  <div>
+                    <label htmlFor={`step-method-${i}`} className="pg-label">
+                      Method
+                    </label>
                     <select
+                      id={`step-method-${i}`}
                       value={step.method}
                       onChange={(e) => {
                         const copy = [...steps];
                         copy[i].method = e.target.value;
                         setSteps(copy);
                       }}
-                      className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+                      className="pg-select font-mono"
                     >
                       {["GET", "POST", "PUT", "DELETE"].map((m) => (
                         <option key={m}>{m}</option>
                       ))}
                     </select>
+                  </div>
+                  <div className="md:col-span-3">
+                    <label htmlFor={`step-url-${i}`} className="pg-label">
+                      Request URL
+                    </label>
                     <input
+                      id={`step-url-${i}`}
                       type="text"
                       required
                       value={step.url}
@@ -615,11 +697,18 @@ export function NewMonitorPage() {
                         setSteps(copy);
                       }}
                       placeholder="https://api.example.com/resource?token={{auth_token}}"
-                      className="md:col-span-3 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+                      className="pg-input font-mono"
                     />
                   </div>
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                  <div>
+                    <label htmlFor={`step-var-${i}`} className="pg-label">
+                      Extract variable name
+                    </label>
                     <input
+                      id={`step-var-${i}`}
                       type="text"
                       value={step.extractName}
                       onChange={(e) => {
@@ -627,23 +716,35 @@ export function NewMonitorPage() {
                         copy[i].extractName = e.target.value;
                         setSteps(copy);
                       }}
-                      placeholder="Extract var name (e.g. token)"
-                      className="rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                      placeholder="auth_token"
+                      className="pg-input font-mono"
                     />
+                  </div>
+                  <div>
+                    <label htmlFor={`step-src-${i}`} className="pg-label">
+                      Extract source
+                    </label>
                     <select
+                      id={`step-src-${i}`}
                       value={step.extractSource}
                       onChange={(e) => {
                         const copy = [...steps];
                         copy[i].extractSource = e.target.value;
                         setSteps(copy);
                       }}
-                      className="rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                      className="pg-select"
                     >
-                      <option value="json">From JSON path</option>
-                      <option value="header">From HTTP header</option>
-                      <option value="regex">From Regex group</option>
+                      <option value="json">JSON path</option>
+                      <option value="header">HTTP header</option>
+                      <option value="regex">Regex capture group</option>
                     </select>
+                  </div>
+                  <div>
+                    <label htmlFor={`step-sel-${i}`} className="pg-label">
+                      Selector
+                    </label>
                     <input
+                      id={`step-sel-${i}`}
                       type="text"
                       value={step.extractSelector}
                       onChange={(e) => {
@@ -651,427 +752,507 @@ export function NewMonitorPage() {
                         copy[i].extractSelector = e.target.value;
                         setSteps(copy);
                       }}
-                      placeholder="Selector (e.g. data.access_token)"
-                      className="rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                      placeholder="data.access_token"
+                      className="pg-input font-mono"
                     />
                   </div>
                 </div>
-              ))}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Host / Port / Network / Game / TLS */}
+        {(selectedType === "tcp" ||
+          selectedType === "udp" ||
+          selectedType === "tls" ||
+          selectedType === "minecraft_java" ||
+          selectedType === "minecraft_bedrock" ||
+          selectedType === "source_a2s" ||
+          selectedType === "fivem") && (
+          <div
+            className="grid grid-cols-1 gap-4 border-t pt-5 md:grid-cols-3"
+            style={{ borderColor: "var(--p-line)" }}
+          >
+            <div className="md:col-span-2">
+              <label htmlFor="net-host" className="pg-label">
+                Hostname or IP address
+              </label>
+              <input
+                id="net-host"
+                type="text"
+                required
+                value={host}
+                onChange={(e) => setHost(e.target.value)}
+                placeholder="play.example.com"
+                className="pg-input font-mono"
+              />
             </div>
-          )}
+            <div>
+              <label htmlFor="net-port" className="pg-label">
+                Port
+              </label>
+              <input
+                id="net-port"
+                type="number"
+                required
+                value={port}
+                onChange={(e) => setPort(Number(e.target.value))}
+                className="pg-input font-mono"
+              />
+            </div>
 
-          {(selectedType === "tcp" ||
-            selectedType === "udp" ||
-            selectedType === "tls" ||
-            selectedType === "minecraft_java" ||
-            selectedType === "minecraft_bedrock" ||
-            selectedType === "source_a2s" ||
-            selectedType === "fivem") && (
-            <div className="grid grid-cols-1 gap-4 border-t border-slate-800 pt-4 md:grid-cols-3">
-              <div className="md:col-span-2">
-                <label className="mb-1 block text-xs font-medium text-slate-300">
-                  Hostname / IP
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={host}
-                  onChange={(e) => setHost(e.target.value)}
-                  placeholder="play.example.com"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-300">
-                  Port
-                </label>
-                <input
-                  type="number"
-                  required
-                  value={port}
-                  onChange={(e) => setPort(Number(e.target.value))}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
-
-              {selectedType === "tcp" && (
-                <>
+            {selectedType === "tcp" && (
+              <>
+                <div>
+                  <label htmlFor="tcp-send" className="pg-label">
+                    Payload to send (optional)
+                  </label>
                   <input
+                    id="tcp-send"
                     type="text"
                     value={tcpSend}
                     onChange={(e) => setTcpSend(e.target.value)}
-                    placeholder="Optional payload to send"
-                    className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                    placeholder="PING\r\n"
+                    className="pg-input font-mono"
                   />
+                </div>
+                <div>
+                  <label htmlFor="tcp-expect" className="pg-label">
+                    Expected banner substring (optional)
+                  </label>
                   <input
+                    id="tcp-expect"
                     type="text"
                     value={tcpExpect}
                     onChange={(e) => setTcpExpect(e.target.value)}
-                    placeholder="Optional banner substring to expect"
-                    className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                    placeholder="PONG"
+                    className="pg-input font-mono"
                   />
-                  <label className="flex items-center gap-2 text-xs text-slate-300">
+                </div>
+                <div className="flex items-end pb-2">
+                  <label className="flex min-h-[40px] cursor-pointer items-center gap-2.5 text-[14px]">
                     <input
                       type="checkbox"
                       checked={useTls}
                       onChange={(e) => setUseTls(e.target.checked)}
                     />
-                    Wrap TCP in TLS
+                    <span>Wrap TCP in TLS</span>
                   </label>
-                </>
-              )}
+                </div>
+              </>
+            )}
 
-              {selectedType === "udp" && (
-                <>
+            {selectedType === "udp" && (
+              <>
+                <div className="md:col-span-2">
+                  <label htmlFor="udp-payload" className="pg-label">
+                    Payload (UTF-8 or hex:deadbeef)
+                  </label>
                   <input
+                    id="udp-payload"
                     type="text"
                     value={udpPayload}
                     onChange={(e) => setUdpPayload(e.target.value)}
-                    placeholder="Payload (UTF-8 or hex:deadbeef)"
-                    className="md:col-span-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                    placeholder="ping"
+                    className="pg-input font-mono"
                   />
+                </div>
+                <div>
+                  <label htmlFor="udp-expect" className="pg-label">
+                    Expected reply (optional)
+                  </label>
                   <input
+                    id="udp-expect"
                     type="text"
                     value={udpExpect}
                     onChange={(e) => setUdpExpect(e.target.value)}
-                    placeholder="Expected reply (optional)"
-                    className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                  />
-                </>
-              )}
-
-              {selectedType === "tls" && (
-                <>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-300">
-                      Warn Days Remaining
-                    </label>
-                    <input
-                      type="number"
-                      value={warnDays}
-                      onChange={(e) => setWarnDays(Number(e.target.value))}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-300">
-                      Critical Days Remaining
-                    </label>
-                    <input
-                      type="number"
-                      value={critDays}
-                      onChange={(e) => setCritDays(Number(e.target.value))}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                    />
-                  </div>
-                </>
-              )}
-
-              {(selectedType === "minecraft_java" ||
-                selectedType === "minecraft_bedrock" ||
-                selectedType === "fivem") && (
-                <div className="md:col-span-3">
-                  <label className="mb-1 block text-xs font-medium text-slate-300">
-                    Expected MOTD / Hostname substring (optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={expectedMotd}
-                    onChange={(e) => setExpectedMotd(e.target.value)}
-                    placeholder="Optional assertion"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                    placeholder="pong"
+                    className="pg-input font-mono"
                   />
                 </div>
-              )}
+              </>
+            )}
 
-              {selectedType === "source_a2s" && (
-                <div className="md:col-span-3">
-                  <label className="mb-1 block text-xs font-medium text-slate-300">
-                    Expected Map substring (optional)
+            {selectedType === "tls" && (
+              <>
+                <div>
+                  <label htmlFor="tls-warn" className="pg-label">
+                    Warn days remaining
                   </label>
                   <input
-                    type="text"
-                    value={expectedMap}
-                    onChange={(e) => setExpectedMap(e.target.value)}
-                    placeholder="de_dust2 / Procedural Map"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                    id="tls-warn"
+                    type="number"
+                    value={warnDays}
+                    onChange={(e) => setWarnDays(Number(e.target.value))}
+                    className="pg-input font-mono"
                   />
                 </div>
-              )}
-            </div>
-          )}
+                <div>
+                  <label htmlFor="tls-crit" className="pg-label">
+                    Critical days remaining
+                  </label>
+                  <input
+                    id="tls-crit"
+                    type="number"
+                    value={critDays}
+                    onChange={(e) => setCritDays(Number(e.target.value))}
+                    className="pg-input font-mono"
+                  />
+                </div>
+              </>
+            )}
 
-          {selectedType === "icmp" && (
-            <div className="grid grid-cols-1 gap-4 border-t border-slate-800 pt-4 md:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-300">
-                  Target Host / IP
+            {(selectedType === "minecraft_java" ||
+              selectedType === "minecraft_bedrock" ||
+              selectedType === "fivem") && (
+              <div className="md:col-span-3">
+                <label htmlFor="game-motd" className="pg-label">
+                  Expected MOTD or hostname substring (optional)
                 </label>
                 <input
+                  id="game-motd"
                   type="text"
-                  required
-                  value={host}
-                  onChange={(e) => setHost(e.target.value)}
-                  placeholder="1.1.1.1"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  value={expectedMotd}
+                  onChange={(e) => setExpectedMotd(e.target.value)}
+                  placeholder="Optional match text"
+                  className="pg-input"
                 />
               </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-300">
-                  Ping Count (1–10)
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={10}
-                  value={icmpCount}
-                  onChange={(e) => setIcmpCount(Number(e.target.value))}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
-            </div>
-          )}
+            )}
 
-          {selectedType === "grpc" && (
-            <div className="grid grid-cols-1 gap-4 border-t border-slate-800 pt-4 md:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-300">
-                  gRPC Endpoint
+            {selectedType === "source_a2s" && (
+              <div className="md:col-span-3">
+                <label htmlFor="game-map" className="pg-label">
+                  Expected map substring (optional)
                 </label>
                 <input
-                  type="url"
-                  required
-                  value={grpcEndpoint}
-                  onChange={(e) => setGrpcEndpoint(e.target.value)}
-                  placeholder="https://grpc.example.com:443"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-300">
-                  Service Name (empty = overall health)
-                </label>
-                <input
+                  id="game-map"
                   type="text"
-                  value={grpcService}
-                  onChange={(e) => setGrpcService(e.target.value)}
-                  placeholder="my.package.Service"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  value={expectedMap}
+                  onChange={(e) => setExpectedMap(e.target.value)}
+                  placeholder="de_dust2 or Procedural Map"
+                  className="pg-input font-mono"
                 />
               </div>
-            </div>
-          )}
+            )}
+          </div>
+        )}
 
-          {selectedType === "dns" && (
-            <div className="grid grid-cols-1 gap-4 border-t border-slate-800 pt-4 md:grid-cols-4">
-              <div className="md:col-span-2">
-                <label className="mb-1 block text-xs font-medium text-slate-300">
-                  Hostname
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={dnsHostname}
-                  onChange={(e) => setDnsHostname(e.target.value)}
-                  placeholder="example.com"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-300">
-                  Record Type
-                </label>
-                <select
-                  value={dnsRecordType}
-                  onChange={(e) => setDnsRecordType(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                >
-                  {["A", "AAAA", "CNAME", "MX", "TXT", "NS", "SRV", "CAA"].map((r) => (
-                    <option key={r}>{r}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-300">
-                  Nameserver (optional)
-                </label>
-                <input
-                  type="text"
-                  value={dnsNameserver}
-                  onChange={(e) => setDnsNameserver(e.target.value)}
-                  placeholder="1.1.1.1"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
-              <div className="md:col-span-4">
-                <label className="mb-1 block text-xs font-medium text-slate-300">
-                  Expected Value substring (optional)
-                </label>
-                <input
-                  type="text"
-                  value={dnsExpected}
-                  onChange={(e) => setDnsExpected(e.target.value)}
-                  placeholder="e.g. 93.184.216.34 or v=spf1"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
-            </div>
-          )}
-
-          {selectedType === "heartbeat" && (
-            <div className="grid grid-cols-1 gap-4 border-t border-slate-800 pt-4 md:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-300">
-                  Expected Interval (seconds)
-                </label>
-                <input
-                  type="number"
-                  min={10}
-                  value={hbInterval}
-                  onChange={(e) => setHbInterval(Number(e.target.value))}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-300">
-                  Grace Period (seconds)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  value={hbGrace}
-                  onChange={(e) => setHbGrace(Number(e.target.value))}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
-            </div>
-          )}
-
-          {selectedType === "rdap" && (
-            <div className="grid grid-cols-1 gap-4 border-t border-slate-800 pt-4 md:grid-cols-3">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-300">
-                  Domain Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={rdapDomain}
-                  onChange={(e) => setRdapDomain(e.target.value)}
-                  placeholder="example.com"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-300">
-                  Warn Days Remaining
-                </label>
-                <input
-                  type="number"
-                  value={warnDays}
-                  onChange={(e) => setWarnDays(Number(e.target.value))}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-300">
-                  Critical Days Remaining
-                </label>
-                <input
-                  type="number"
-                  value={critDays}
-                  onChange={(e) => setCritDays(Number(e.target.value))}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
-            </div>
-          )}
-
-          {/* Scheduling & Quorum */}
-          <div className="grid grid-cols-1 gap-4 border-t border-slate-800 pt-4 sm:grid-cols-2 lg:grid-cols-5">
+        {selectedType === "icmp" && (
+          <div
+            className="grid grid-cols-1 gap-4 border-t pt-5 md:grid-cols-2"
+            style={{ borderColor: "var(--p-line)" }}
+          >
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-300">
-                Interval (sec)
+              <label htmlFor="icmp-host" className="pg-label">
+                Target host or IP
               </label>
               <input
-                type="number"
-                min={5}
-                value={intervalSecs}
-                onChange={(e) => setIntervalSecs(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-300">
-                Timeout (ms)
-              </label>
-              <input
-                type="number"
-                min={500}
-                value={timeoutMs}
-                onChange={(e) => setTimeoutMs(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-300">
-                Region Quorum
-              </label>
-              <input
-                type="number"
-                min={1}
-                value={quorumMin}
-                onChange={(e) => setQuorumMin(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-300">
-                Confirm Failures
-              </label>
-              <input
-                type="number"
-                min={1}
-                value={confirmFailures}
-                onChange={(e) => setConfirmFailures(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-300">
-                Regions (blank = all)
-              </label>
-              <input
+                id="icmp-host"
                 type="text"
-                value={regionsCsv}
-                onChange={(e) => setRegionsCsv(e.target.value)}
-                placeholder="us-east, eu-west"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                required
+                value={host}
+                onChange={(e) => setHost(e.target.value)}
+                placeholder="1.1.1.1"
+                className="pg-input font-mono"
+              />
+            </div>
+            <div>
+              <label htmlFor="icmp-count" className="pg-label">
+                Ping packets (1–10)
+              </label>
+              <input
+                id="icmp-count"
+                type="number"
+                min={1}
+                max={10}
+                value={icmpCount}
+                onChange={(e) => setIcmpCount(Number(e.target.value))}
+                className="pg-input font-mono"
               />
             </div>
           </div>
+        )}
 
-          {error && (
-            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-300">
-              {error}
+        {selectedType === "grpc" && (
+          <div
+            className="grid grid-cols-1 gap-4 border-t pt-5 md:grid-cols-2"
+            style={{ borderColor: "var(--p-line)" }}
+          >
+            <div>
+              <label htmlFor="grpc-ep" className="pg-label">
+                gRPC endpoint
+              </label>
+              <input
+                id="grpc-ep"
+                type="url"
+                required
+                value={grpcEndpoint}
+                onChange={(e) => setGrpcEndpoint(e.target.value)}
+                placeholder="https://grpc.company.example:443"
+                className="pg-input font-mono"
+              />
             </div>
-          )}
-
-          <div className="flex justify-end gap-3 pt-2">
-            <Link
-              to="/monitors"
-              className="rounded-lg border border-slate-700 px-4 py-2 text-sm text-slate-300 hover:bg-slate-800"
-            >
-              Cancel
-            </Link>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
-            >
-              {submitting ? "Creating..." : "Create Monitor"}
-            </button>
+            <div>
+              <label htmlFor="grpc-svc" className="pg-label">
+                Service name (blank for overall health)
+              </label>
+              <input
+                id="grpc-svc"
+                type="text"
+                value={grpcService}
+                onChange={(e) => setGrpcService(e.target.value)}
+                placeholder="my.package.Service"
+                className="pg-input font-mono"
+              />
+            </div>
           </div>
+        )}
+
+        {selectedType === "dns" && (
+          <div
+            className="grid grid-cols-1 gap-4 border-t pt-5 md:grid-cols-4"
+            style={{ borderColor: "var(--p-line)" }}
+          >
+            <div className="md:col-span-2">
+              <label htmlFor="dns-host" className="pg-label">
+                Hostname
+              </label>
+              <input
+                id="dns-host"
+                type="text"
+                required
+                value={dnsHostname}
+                onChange={(e) => setDnsHostname(e.target.value)}
+                placeholder="example.com"
+                className="pg-input font-mono"
+              />
+            </div>
+            <div>
+              <label htmlFor="dns-type" className="pg-label">
+                Record type
+              </label>
+              <select
+                id="dns-type"
+                value={dnsRecordType}
+                onChange={(e) => setDnsRecordType(e.target.value)}
+                className="pg-select font-mono"
+              >
+                {["A", "AAAA", "CNAME", "MX", "TXT", "NS", "SRV", "CAA"].map(
+                  (r) => (
+                    <option key={r}>{r}</option>
+                  ),
+                )}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="dns-ns" className="pg-label">
+                Nameserver (optional)
+              </label>
+              <input
+                id="dns-ns"
+                type="text"
+                value={dnsNameserver}
+                onChange={(e) => setDnsNameserver(e.target.value)}
+                placeholder="1.1.1.1"
+                className="pg-input font-mono"
+              />
+            </div>
+            <div className="md:col-span-4">
+              <label htmlFor="dns-expected" className="pg-label">
+                Expected value substring (optional)
+              </label>
+              <input
+                id="dns-expected"
+                type="text"
+                value={dnsExpected}
+                onChange={(e) => setDnsExpected(e.target.value)}
+                placeholder="93.184.216.34 or v=spf1"
+                className="pg-input font-mono"
+              />
+            </div>
+          </div>
+        )}
+
+        {selectedType === "heartbeat" && (
+          <div
+            className="grid grid-cols-1 gap-4 border-t pt-5 md:grid-cols-2"
+            style={{ borderColor: "var(--p-line)" }}
+          >
+            <div>
+              <label htmlFor="hb-interval" className="pg-label">
+                Expected interval (seconds)
+              </label>
+              <input
+                id="hb-interval"
+                type="number"
+                min={10}
+                value={hbInterval}
+                onChange={(e) => setHbInterval(Number(e.target.value))}
+                className="pg-input font-mono"
+              />
+            </div>
+            <div>
+              <label htmlFor="hb-grace" className="pg-label">
+                Grace period (seconds)
+              </label>
+              <input
+                id="hb-grace"
+                type="number"
+                min={0}
+                value={hbGrace}
+                onChange={(e) => setHbGrace(Number(e.target.value))}
+                className="pg-input font-mono"
+              />
+            </div>
+          </div>
+        )}
+
+        {selectedType === "rdap" && (
+          <div
+            className="grid grid-cols-1 gap-4 border-t pt-5 md:grid-cols-3"
+            style={{ borderColor: "var(--p-line)" }}
+          >
+            <div>
+              <label htmlFor="rdap-domain" className="pg-label">
+                Domain name
+              </label>
+              <input
+                id="rdap-domain"
+                type="text"
+                required
+                value={rdapDomain}
+                onChange={(e) => setRdapDomain(e.target.value)}
+                placeholder="example.com"
+                className="pg-input font-mono"
+              />
+            </div>
+            <div>
+              <label htmlFor="rdap-warn" className="pg-label">
+                Warn days remaining
+              </label>
+              <input
+                id="rdap-warn"
+                type="number"
+                value={warnDays}
+                onChange={(e) => setWarnDays(Number(e.target.value))}
+                className="pg-input font-mono"
+              />
+            </div>
+            <div>
+              <label htmlFor="rdap-crit" className="pg-label">
+                Critical days remaining
+              </label>
+              <input
+                id="rdap-crit"
+                type="number"
+                value={critDays}
+                onChange={(e) => setCritDays(Number(e.target.value))}
+                className="pg-input font-mono"
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Scheduling & Quorum */}
+        <div
+          className="grid grid-cols-1 gap-4 border-t pt-5 sm:grid-cols-2 lg:grid-cols-5"
+          style={{ borderColor: "var(--p-line)" }}
+        >
+          <div>
+            <label htmlFor="sched-interval" className="pg-label">
+              Interval (sec)
+            </label>
+            <input
+              id="sched-interval"
+              type="number"
+              min={5}
+              value={intervalSecs}
+              onChange={(e) => setIntervalSecs(Number(e.target.value))}
+              className="pg-input font-mono"
+            />
+          </div>
+          <div>
+            <label htmlFor="sched-timeout" className="pg-label">
+              Timeout (ms)
+            </label>
+            <input
+              id="sched-timeout"
+              type="number"
+              min={500}
+              value={timeoutMs}
+              onChange={(e) => setTimeoutMs(Number(e.target.value))}
+              className="pg-input font-mono"
+            />
+          </div>
+          <div>
+            <label htmlFor="sched-quorum" className="pg-label">
+              Region quorum
+            </label>
+            <input
+              id="sched-quorum"
+              type="number"
+              min={1}
+              value={quorumMin}
+              onChange={(e) => setQuorumMin(Number(e.target.value))}
+              className="pg-input font-mono"
+            />
+          </div>
+          <div>
+            <label htmlFor="sched-confirm" className="pg-label">
+              Confirm failures
+            </label>
+            <input
+              id="sched-confirm"
+              type="number"
+              min={1}
+              value={confirmFailures}
+              onChange={(e) => setConfirmFailures(Number(e.target.value))}
+              className="pg-input font-mono"
+            />
+          </div>
+          <div>
+            <label htmlFor="sched-regions" className="pg-label">
+              Regions (blank = all)
+            </label>
+            <input
+              id="sched-regions"
+              type="text"
+              value={regionsCsv}
+              onChange={(e) => setRegionsCsv(e.target.value)}
+              placeholder="us-east, eu-west"
+              className="pg-input font-mono"
+            />
+          </div>
+        </div>
+
+        {error && (
+          <div
+            role="alert"
+            className="rounded-[4px] border px-4 py-3 text-[14px]"
+            style={{
+              borderColor: "var(--st-down-line)",
+              backgroundColor: "var(--st-down-bg)",
+              color: "var(--st-down)",
+            }}
+          >
+            {error}
+          </div>
+        )}
+
+        <div className="flex flex-wrap justify-end gap-3 pt-2">
+          <Link to="/monitors" className="pg-btn pg-btn--secondary">
+            Cancel
+          </Link>
+          <button
+            type="submit"
+            disabled={submitting}
+            className="pg-btn pg-btn--primary"
+          >
+            <span>{submitting ? "Creating..." : "Create monitor"}</span>
+            {!submitting && <ArrowGlyph />}
+          </button>
         </div>
       </form>
     </div>
