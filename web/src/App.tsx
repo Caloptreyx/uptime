@@ -115,7 +115,8 @@ function ProtectedApp() {
   if (loading) {
     return (
       <div
-        className="flex min-h-screen items-center justify-center gap-3 text-[14px]"
+        className="flex min-h-dvh items-center justify-center gap-3 text-[14px]"
+        role="status"
         style={{ backgroundColor: "var(--p-bg)", color: "var(--p-muted)" }}
       >
         <BrandMark size={22} />
@@ -151,6 +152,7 @@ function ProtectedApp() {
             <AppShell
               me={me}
               liveConnected={liveConnected}
+              liveTick={liveTick}
               onRefreshMe={loadMe}
               onSwitchOrg={handleSwitchOrg}
             >
