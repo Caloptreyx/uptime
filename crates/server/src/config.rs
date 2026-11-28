@@ -66,7 +66,7 @@ impl AppConfig {
                 format!("0.0.0.0:{port}")
             });
 
-        let raw_public_url = env::var("PUBLIC_URL")
+        let raw_public_urls = env::var("PUBLIC_URL")
             .ok()
             .filter(|s| !s.trim().is_empty())
             .or_else(|| {
@@ -97,14 +97,23 @@ impl AppConfig {
             })
             .unwrap_or_else(|| "http://localhost:4100".into());
 
-        let public_url = {
-            let t = raw_public_url.trim().trim_end_matches('/');
-            if t.starts_with("http://") || t.starts_with("https://") {
-                t.to_string()
-            } else {
-                format!("https://{t}")
-            }
-        };
+        let parsed_public_urls: Vec<String> = raw_public_urls
+            .split(',')
+            .map(|s| s.trim().trim_end_matches('/'))
+            .filter(|s| !s.is_empty())
+            .map(|t| {
+                if t.starts_with("http://") || t.starts_with("https://") {
+                    t.to_string()
+                } else {
+                    format!("https://{t}")
+                }
+            })
+            .collect();
+
+        let public_url = parsed_public_urls
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "http://localhost:4100".into());
 
         let web_dist_dir = env::var("WEB_DIST_DIR")
             .ok()
@@ -117,10 +126,12 @@ impl AppConfig {
             .filter(|s| !s.is_empty())
             .collect();
 
-        if let Some(origin) = normalize_origin(&public_url)
-            && !cors_origins.iter().any(|o| o.eq_ignore_ascii_case(&origin))
-        {
-            cors_origins.push(origin);
+        for u in &parsed_public_urls {
+            if let Some(origin) = normalize_origin(u)
+                && !cors_origins.iter().any(|o| o.eq_ignore_ascii_case(&origin))
+            {
+                cors_origins.push(origin);
+            }
         }
 
         let bootstrap_worker_token = env::var("BOOTSTRAP_WORKER_TOKEN")

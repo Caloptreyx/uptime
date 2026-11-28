@@ -25,7 +25,7 @@ function normalizeUrl(raw: string): string {
   return `https://${trimmed}`;
 }
 
-const rawBaseURL =
+const rawBaseURLs =
   process.env.BETTER_AUTH_URL?.trim() ||
   process.env.PUBLIC_URL?.trim() ||
   process.env.SERVICE_URL_SERVER?.trim() ||
@@ -36,7 +36,13 @@ const rawBaseURL =
     : "") ||
   "http://localhost:4100";
 
-const baseURL = normalizeUrl(rawBaseURL);
+const parsedBaseURLs = rawBaseURLs
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean)
+  .map(normalizeUrl);
+
+const baseURL = parsedBaseURLs[0] || "http://localhost:4100";
 
 const configuredOrigins = (
   process.env.CORS_ORIGINS || "http://localhost:5173,http://localhost:4100"
@@ -45,17 +51,19 @@ const configuredOrigins = (
   .map((s) => s.trim().replace(/\/+$/, ""))
   .filter(Boolean);
 
-try {
-  const baseOrigin = new URL(baseURL).origin;
-  if (
-    !configuredOrigins.some(
-      (o) => o.toLowerCase() === baseOrigin.toLowerCase(),
-    )
-  ) {
-    configuredOrigins.push(baseOrigin);
+for (const candidate of parsedBaseURLs) {
+  try {
+    const origin = new URL(candidate).origin;
+    if (
+      !configuredOrigins.some(
+        (o) => o.toLowerCase() === origin.toLowerCase(),
+      )
+    ) {
+      configuredOrigins.push(origin);
+    }
+  } catch {
+    // ignore malformed URL
   }
-} catch {
-  // ignore malformed URL
 }
 
 export const trustedOrigins = configuredOrigins;
