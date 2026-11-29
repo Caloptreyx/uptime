@@ -1,17 +1,37 @@
 import {
-  AlertTriangle,
+  Activity,
+  Bell,
+  Braces,
   CalendarClock,
-  CheckCircle2,
   ChevronDown,
-  ChevronRight,
+  CircleCheck,
+  CircleX,
+  Image,
   Lock,
+  Mail,
   Moon,
+  RefreshCw,
   Rss,
+  SearchX,
   Sun,
+  TriangleAlert,
+  Webhook,
+  Wrench,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useParams } from "react-router-dom";
 import { ArrowGlyph, BrandMark } from "../components/BrandMark";
+import { EmptyState } from "../components/EmptyState";
+import { Menu } from "../components/Menu";
 import { StatusBadge } from "../components/StatusBadge";
 import {
   type DailyUptimeBar,
@@ -25,126 +45,97 @@ import {
   isLightColorTheme,
   resolveDataThemeAttr,
 } from "../lib/status-themes";
+import { formatDuration, relativeTime } from "../lib/time";
 
-function barStatusBucket(uptimePct: number): "up" | "warn" | "down" {
-  if (uptimePct >= 99.5) return "up";
-  if (uptimePct >= 95) return "warn";
-  return "down";
+type Layout = "classic" | "signal" | "flat" | "spark";
+type Tone = "up" | "warn" | "down" | "info" | "neutral";
+type PublicIncident = PublicStatusPayload["active_incidents"][number];
+type PublicMaintenance = PublicStatusPayload["maintenances"][number];
+type LoadError = "not_found" | "network" | "unauthorized";
+
+const TONE: Record<Tone, { color: string; bg: string; line: string }> = {
+  up: { color: "var(--st-up)", bg: "var(--st-up-bg)", line: "var(--st-up-line)" },
+  warn: {
+    color: "var(--st-warn)",
+    bg: "var(--st-warn-bg)",
+    line: "var(--st-warn-line)",
+  },
+  down: {
+    color: "var(--st-down)",
+    bg: "var(--st-down-bg)",
+    line: "var(--st-down-line)",
+  },
+  info: {
+    color: "var(--st-info)",
+    bg: "var(--st-info-bg)",
+    line: "var(--st-info-line)",
+  },
+  neutral: { color: "var(--p-muted)", bg: "var(--p-hover)", line: "var(--p-line)" },
+};
+
+const LAYOUT_WIDTH: Record<Layout, string> = {
+  classic: "max-w-[920px]",
+  signal: "max-w-[980px]",
+  flat: "max-w-[800px]",
+  spark: "max-w-[1080px]",
+};
+
+/* ---------- formatting ---------- */
+
+function formatAbsolute(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
 }
 
-function bucketColor(bucket: "up" | "warn" | "down"): string {
-  return bucket === "up"
-    ? "var(--st-up)"
-    : bucket === "warn"
-      ? "var(--st-warn)"
-      : "var(--st-down)";
+/** Daily bars are keyed by UTC midnight; format in UTC so the label never slips a day. */
+function formatBarDay(day: string): string {
+  return new Date(day).toLocaleDateString(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
+  });
 }
 
-function UptimeBarStrip({
-  bars,
-  barStyle,
-  barDays,
-  precision,
-  label,
-  compact = false,
-}: {
-  bars: DailyUptimeBar[];
-  barStyle: string;
-  barDays: number;
-  precision: number;
-  label: string;
-  compact?: boolean;
-}) {
-  const heightCls = compact ? "h-5" : "h-7";
+function formatWindow(start: string, end: string): string {
+  const endLabel =
+    new Date(start).toDateString() === new Date(end).toDateString()
+      ? new Date(end).toLocaleTimeString(undefined, { timeStyle: "short" })
+      : formatAbsolute(end);
+  return `${formatAbsolute(start)} to ${endLabel}`;
+}
 
-  if (bars.length === 0) {
-    return (
-      <div
-        className={`${heightCls} w-full rounded-[2px]`}
-        style={{ backgroundColor: "var(--p-surface-2)" }}
-        role="img"
-        aria-label={`Daily uptime history for ${label}`}
-      />
-    );
-  }
+function capitalize(s: string): string {
+  const t = s.replace(/_/g, " ").trim();
+  return t ? t[0].toUpperCase() + t.slice(1) : t;
+}
 
-  if (barStyle === "signal") {
-    return (
-      <div>
-        <div
-          className={`flex ${heightCls} w-full overflow-hidden rounded-[3px]`}
-          role="img"
-          aria-label={`Daily uptime history for ${label}`}
-        >
-          {bars.map((b, idx) => {
-            const cur = barStatusBucket(b.uptime_pct);
-            const prev =
-              idx > 0 ? barStatusBucket(bars[idx - 1].uptime_pct) : cur;
-            return (
-              <div
-                key={b.day}
-                title={`${new Date(b.day).toLocaleDateString()} — ${b.uptime_pct.toFixed(precision)}% (${b.total_checks} checks, avg ${Math.round(b.avg_latency_ms)} ms)`}
-                className="h-full flex-1 opacity-90 transition-opacity hover:opacity-100"
-                style={{
-                  backgroundColor: bucketColor(cur),
-                  borderLeft:
-                    idx > 0 && prev !== cur
-                      ? "1.5px solid var(--p-bg)"
-                      : undefined,
-                }}
-              />
-            );
-          })}
-        </div>
-        {!compact && (
-          <div
-            className="mt-1.5 flex justify-between font-mono text-[12px]"
-            style={{ color: "var(--p-muted)" }}
-          >
-            <span>{Math.min(bars.length, barDays)} days ago</span>
-            <span>Today</span>
-          </div>
-        )}
-      </div>
-    );
-  }
+function listNames(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  if (names.length === 3) return `${names[0]}, ${names[1]} and ${names[2]}`;
+  return `${names[0]}, ${names[1]} and ${names.length - 2} more`;
+}
 
-  const gapCls = barStyle === "blocks" ? "gap-[1.5px]" : "gap-[2.5px]";
-  const radiusCls = barStyle === "blocks" ? "rounded-[1px]" : "rounded-[2px]";
+function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
 
+function Timestamp({ iso, prefix }: { iso: string; prefix?: string }) {
   return (
-    <div>
-      <div
-        className={`flex ${heightCls} items-end ${gapCls}`}
-        role="img"
-        aria-label={`Daily uptime history for ${label}`}
-      >
-        {bars.map((b) => {
-          const cur = barStatusBucket(b.uptime_pct);
-          return (
-            <div
-              key={b.day}
-              title={`${new Date(b.day).toLocaleDateString()} — ${b.uptime_pct.toFixed(precision)}% (${b.total_checks} checks, avg ${Math.round(b.avg_latency_ms)} ms)`}
-              className={`h-full flex-1 ${radiusCls} opacity-85 transition-opacity hover:opacity-100`}
-              style={{ backgroundColor: bucketColor(cur) }}
-            />
-          );
-        })}
-      </div>
-      {!compact && (
-        <div
-          className="mt-1.5 flex justify-between font-mono text-[12px]"
-          style={{ color: "var(--p-muted)" }}
-        >
-          <span>{Math.min(bars.length, barDays)} days ago</span>
-          <span>Today</span>
-        </div>
-      )}
-    </div>
+    <time dateTime={iso} title={formatAbsolute(iso)}>
+      {prefix}
+      {relativeTime(iso)}
+    </time>
   );
 }
 
-function sectionStatusBadge(status: string): string {
+/* ---------- status mapping ---------- */
+
+function sectionBadgeStatus(status: string): string {
   switch (status) {
     case "major_outage":
       return "down";
@@ -157,6 +148,478 @@ function sectionStatusBadge(status: string): string {
   }
 }
 
+function componentTone(status: string): Tone {
+  switch (status) {
+    case "up":
+      return "up";
+    case "degraded":
+      return "warn";
+    case "down":
+      return "down";
+    case "maintenance":
+      return "info";
+    default:
+      return "neutral";
+  }
+}
+
+const COMPONENT_LABEL: Record<string, string> = {
+  up: "Operational",
+  degraded: "Degraded",
+  down: "Down",
+  maintenance: "Maintenance",
+};
+
+function severityTone(severity: string): Tone {
+  const s = severity.toLowerCase();
+  if (s === "critical" || s === "major") return "down";
+  if (s === "minor") return "warn";
+  return "info";
+}
+
+interface Summary {
+  headline: string;
+  detail: string;
+  tone: Tone;
+}
+
+function deriveSummary(data: PublicStatusPayload): Summary {
+  const comps = data.components;
+  const total = comps.length;
+  const names = (status: string) =>
+    comps.filter((c) => c.status === status).map((c) => c.name);
+  const down = names("down");
+  const degraded = names("degraded");
+  const maint = names("maintenance");
+  const affected = down.length + degraded.length + maint.length;
+  const incidents = data.active_incidents.length;
+
+  if (total === 0) {
+    return {
+      headline: "No components published yet",
+      detail: "Live status will appear here once components are added to this page.",
+      tone: "neutral",
+    };
+  }
+
+  let headline = "All systems operational";
+  let tone: Tone = "up";
+  switch (data.overall_status) {
+    case "major_outage":
+      headline = down.length * 2 >= total ? "Major outage" : "Partial outage";
+      tone = "down";
+      break;
+    case "degraded_performance":
+      headline = "Degraded performance";
+      tone = "warn";
+      break;
+    case "under_maintenance":
+      headline = "Under maintenance";
+      tone = "info";
+      break;
+  }
+
+  const parts: string[] = [];
+  if (down.length)
+    parts.push(`${listNames(down)} ${down.length === 1 ? "is" : "are"} down.`);
+  if (degraded.length)
+    parts.push(
+      `${listNames(degraded)} ${degraded.length === 1 ? "is" : "are"} running slower than usual.`,
+    );
+  if (maint.length)
+    parts.push(
+      `${listNames(maint)} ${maint.length === 1 ? "is" : "are"} under maintenance.`,
+    );
+  if (affected > 0) {
+    parts.push(`${affected} of ${total} components affected.`);
+  } else if (tone === "up") {
+    parts.push(
+      total === 1
+        ? "The component on this page is running normally."
+        : `All ${total} components are running normally.`,
+    );
+  } else if (incidents > 0) {
+    parts.push(`We are working on ${plural(incidents, "active incident")}.`);
+  } else {
+    parts.push(`${total} of ${total} components reporting.`);
+  }
+  return { headline, detail: parts.join(" "), tone };
+}
+
+function ToneIcon({ tone, className }: { tone: Tone; className?: string }) {
+  const Icon =
+    tone === "up"
+      ? CircleCheck
+      : tone === "down"
+        ? CircleX
+        : tone === "info"
+          ? Wrench
+          : tone === "warn"
+            ? TriangleAlert
+            : Activity;
+  return <Icon className={className} aria-hidden="true" />;
+}
+
+/** Quiet status text (dot + label) for the Flat layout, where boxed badges would fight the rules. */
+function StatusText({ status }: { status: string }) {
+  const tone = TONE[componentTone(status)];
+  return (
+    <span
+      className="inline-flex items-center gap-1.5 whitespace-nowrap text-[13px] font-medium"
+      style={{ color: tone.color }}
+    >
+      <span
+        className="h-2 w-2 shrink-0 rounded-full"
+        style={{ backgroundColor: tone.color }}
+        aria-hidden="true"
+      />
+      {COMPONENT_LABEL[status] ?? "No data"}
+    </span>
+  );
+}
+
+/* ---------- uptime bars ---------- */
+
+type DayBucket = "up" | "warn" | "down" | "none";
+
+function dayBucket(b: DailyUptimeBar): DayBucket {
+  if (b.total_checks === 0) return "none";
+  if (b.uptime_pct >= 99.5) return "up";
+  if (b.uptime_pct >= 95) return "warn";
+  return "down";
+}
+
+const BUCKET_COLOR: Record<DayBucket, string> = {
+  up: "var(--st-up)",
+  warn: "var(--st-warn)",
+  down: "var(--st-down)",
+  none: "var(--p-line-strong)",
+};
+
+const MIN_BAR_PX = 3;
+
+function useElementWidth<T extends HTMLElement>() {
+  const ref = useRef<T>(null);
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    setWidth(el.clientWidth);
+    const ro = new ResizeObserver(([entry]) =>
+      setWidth(Math.round(entry.contentRect.width)),
+    );
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return [ref, width] as const;
+}
+
+function UptimeBars({
+  bars,
+  barStyle,
+  barDays,
+  precision,
+  label,
+  size,
+  axis = false,
+}: {
+  bars: DailyUptimeBar[];
+  barStyle: string;
+  barDays: number;
+  precision: number;
+  label: string;
+  size: "lg" | "sm";
+  axis?: boolean;
+}) {
+  const [ref, width] = useElementWidth<HTMLDivElement>();
+  const [active, setActive] = useState<number | null>(null);
+  const [keyboard, setKeyboard] = useState(false);
+
+  const style = barStyle === "signal" || barStyle === "blocks" ? barStyle : "bars";
+  const gap = style === "signal" ? 0 : style === "blocks" ? 1 : 2;
+  // Keep every bar at least MIN_BAR_PX wide: narrow screens show the most recent days only.
+  const fit =
+    width > 0 ? Math.max(7, Math.floor((width + gap) / (MIN_BAR_PX + gap))) : bars.length;
+  const shown = bars.length > fit ? bars.slice(bars.length - fit) : bars;
+  const n = shown.length;
+  const days = n === bars.length ? Math.min(bars.length, barDays) : n;
+
+  const height =
+    style === "signal"
+      ? size === "lg"
+        ? "h-4"
+        : "h-2.5"
+      : style === "blocks"
+        ? size === "lg"
+          ? "h-6"
+          : "h-4"
+        : size === "lg"
+          ? "h-8"
+          : "h-5";
+
+  let checks = 0;
+  let upChecks = 0;
+  let outageDays = 0;
+  let degradedDays = 0;
+  for (const b of shown) {
+    checks += b.total_checks;
+    upChecks += b.up_checks;
+    const k = dayBucket(b);
+    if (k === "down") outageDays += 1;
+    else if (k === "warn") degradedDays += 1;
+  }
+  const rangePct = checks > 0 ? (upChecks / checks) * 100 : null;
+  const ariaLabel =
+    n === 0
+      ? `${label}: no uptime history yet`
+      : `${label}, last ${plural(days, "day")}: ${
+          rangePct != null ? `${rangePct.toFixed(precision)}% uptime` : "no data"
+        }, ${plural(outageDays, "day")} with outages, ${plural(
+          degradedDays,
+          "day",
+        )} degraded. Use the arrow keys to read each day.`;
+
+  const activeBar = active != null && active < n ? shown[active] : null;
+
+  const onMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const idx = Math.floor(((e.clientX - r.left) / r.width) * n);
+    setKeyboard(false);
+    setActive(Math.min(n - 1, Math.max(0, idx)));
+  };
+
+  const onKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (n === 0) return;
+    const cur = active ?? n - 1;
+    let next: number | null = null;
+    if (e.key === "ArrowLeft") next = Math.max(0, cur - 1);
+    else if (e.key === "ArrowRight") next = Math.min(n - 1, cur + 1);
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = n - 1;
+    else if (e.key === "Escape") {
+      setActive(null);
+      return;
+    }
+    if (next != null) {
+      e.preventDefault();
+      setKeyboard(true);
+      setActive(next);
+    }
+  };
+
+  // Signal ribbon: merge consecutive days with the same status into one segment.
+  const runs: Array<{ bucket: DayBucket; len: number }> = [];
+  if (style === "signal") {
+    for (const b of shown) {
+      const k = dayBucket(b);
+      const last = runs[runs.length - 1];
+      if (last && last.bucket === k) last.len += 1;
+      else runs.push({ bucket: k, len: 1 });
+    }
+  }
+
+  const leftPct = active != null && n > 0 ? ((active + 0.5) / n) * 100 : 0;
+
+  return (
+    <div>
+      <div ref={ref} className="relative">
+        <div
+          role="img"
+          aria-label={ariaLabel}
+          tabIndex={n > 0 ? 0 : undefined}
+          onMouseMove={n > 0 ? onMove : undefined}
+          onMouseLeave={() => setActive(null)}
+          onFocus={() => {
+            setKeyboard(true);
+            setActive(n - 1);
+          }}
+          onBlur={() => setActive(null)}
+          onKeyDown={onKey}
+          className={`relative flex w-full ${height} ${
+            style === "signal" ? "gap-px overflow-hidden rounded-[3px]" : ""
+          } ${style === "blocks" ? "gap-px" : ""} ${style === "bars" ? "gap-[2px]" : ""}`}
+          style={{ outlineOffset: 3 }}
+        >
+          {n === 0 ? (
+            <div
+              className="h-full w-full rounded-[2px]"
+              style={{ backgroundColor: "var(--p-surface-2)" }}
+            />
+          ) : style === "signal" ? (
+            runs.map((r, i) => (
+              <div
+                // biome-ignore lint/suspicious/noArrayIndexKey: runs have no identity beyond position
+                key={i}
+                className="h-full"
+                style={{ flexGrow: r.len, flexBasis: 0, backgroundColor: BUCKET_COLOR[r.bucket] }}
+              />
+            ))
+          ) : (
+            shown.map((b) => (
+              <div
+                key={b.day}
+                className={`h-full min-w-0 flex-1 ${
+                  style === "bars" ? "rounded-[2px]" : ""
+                }`}
+                style={{ backgroundColor: BUCKET_COLOR[dayBucket(b)] }}
+              />
+            ))
+          )}
+          {activeBar && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -inset-y-[3px] rounded-[2px]"
+              style={{
+                left: `${(active! / n) * 100}%`,
+                width: `max(${100 / n}%, 3px)`,
+                boxShadow: "0 0 0 1.5px var(--p-ink)",
+              }}
+            />
+          )}
+        </div>
+
+        {activeBar && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-full z-[var(--z-menu)] mb-2 whitespace-nowrap rounded-[var(--r-sm)] border px-3 py-2 text-[13px] leading-snug"
+            style={{
+              left: `${leftPct}%`,
+              transform: `translateX(-${leftPct}%)`,
+              backgroundColor: "var(--p-surface)",
+              borderColor: "var(--p-line-strong)",
+              color: "var(--p-ink)",
+              boxShadow:
+                "0 12px 28px -14px color-mix(in srgb, var(--p-bg) 50%, rgb(0 0 0 / 0.8))",
+            }}
+          >
+            <div className="font-medium">{formatBarDay(activeBar.day)}</div>
+            {activeBar.total_checks === 0 ? (
+              <div style={{ color: "var(--p-muted)" }}>No data for this day</div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <span
+                  className="h-2 w-2 rounded-full"
+                  style={{ backgroundColor: BUCKET_COLOR[dayBucket(activeBar)] }}
+                />
+                <span className="font-mono tabular-nums">
+                  {activeBar.uptime_pct.toFixed(precision)}%
+                </span>
+                <span style={{ color: "var(--p-muted)" }}>
+                  uptime, {activeBar.total_checks.toLocaleString()} checks
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+        <span className="sr-only" aria-live="polite">
+          {keyboard && activeBar
+            ? `${formatBarDay(activeBar.day)}: ${
+                activeBar.total_checks === 0
+                  ? "no data"
+                  : `${activeBar.uptime_pct.toFixed(precision)}% uptime`
+              }`
+            : ""}
+        </span>
+      </div>
+
+      {axis && n > 0 && (
+        <div
+          className="mt-1.5 flex justify-between font-mono text-[12px]"
+          style={{ color: "var(--p-muted)" }}
+          aria-hidden="true"
+        >
+          <span>{plural(days, "day")} ago</span>
+          <span>Today</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------- sections ---------- */
+
+/**
+ * Section heading row. Collapsible sections use a real button (aria-expanded + aria-controls);
+ * its hit area stretches over the whole row while the rollup meta stays outside the heading name.
+ */
+function SectionHeader({
+  sec,
+  collapsed,
+  onToggle,
+  panelId,
+  titleClassName,
+  className,
+  meta,
+}: {
+  sec: PublicSectionItem;
+  collapsed: boolean;
+  onToggle: () => void;
+  panelId: string;
+  titleClassName: string;
+  className: string;
+  meta: ReactNode;
+}) {
+  return (
+    <div className={`relative flex flex-wrap items-center gap-x-3 gap-y-2 ${className}`}>
+      <h2 className={`min-w-[10rem] flex-1 ${titleClassName}`}>
+        {sec.collapsible ? (
+          <button
+            type="button"
+            aria-expanded={!collapsed}
+            aria-controls={panelId}
+            onClick={onToggle}
+            className="inline-flex min-h-[32px] max-w-full items-center gap-2 text-left after:absolute after:inset-0 after:content-['']"
+            style={{ color: "inherit", font: "inherit", letterSpacing: "inherit" }}
+          >
+            <ChevronDown
+              aria-hidden="true"
+              className="h-4 w-4 shrink-0 transition-transform"
+              style={{
+                color: "var(--p-muted)",
+                transform: collapsed ? "rotate(-90deg)" : undefined,
+              }}
+            />
+            <span className="truncate">{sec.name}</span>
+          </button>
+        ) : (
+          <span className="block truncate">{sec.name}</span>
+        )}
+      </h2>
+      <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1">{meta}</div>
+    </div>
+  );
+}
+
+function UptimeValue({
+  value,
+  precision,
+  suffix = "",
+  className = "text-[13px]",
+}: {
+  value: number | null;
+  precision: number;
+  suffix?: string;
+  className?: string;
+}) {
+  return (
+    <span
+      className={`font-mono tabular-nums ${className}`}
+      style={{ color: "var(--p-muted)" }}
+    >
+      {value != null ? (
+        <>
+          {value.toFixed(precision)}%
+          {suffix && <span className="hidden sm:inline">{suffix}</span>}
+        </>
+      ) : (
+        "No data yet"
+      )}
+    </span>
+  );
+}
+
+/* ---------- page ---------- */
+
 export function PublicStatusPage({
   initialData,
   initialLocked,
@@ -165,13 +628,15 @@ export function PublicStatusPage({
   initialLocked?: PublicStatusLockedPayload;
 }) {
   const { slug: routeSlug } = useParams();
+  const uid = useId();
   const [data, setData] = useState<PublicStatusPayload | null>(
     initialData ?? null,
   );
   const [locked, setLocked] = useState<PublicStatusLockedPayload | null>(
     initialLocked ?? null,
   );
-  const [err, setErr] = useState<string | null>(null);
+  const [err, setErr] = useState<LoadError | null>(null);
+  const [retrying, setRetrying] = useState(false);
 
   // Unlock gate state
   const [unlockPassword, setUnlockPassword] = useState("");
@@ -184,7 +649,7 @@ export function PublicStatusPage({
   const [webhookUrl, setWebhookUrl] = useState("");
   const [webhookSecret, setWebhookSecret] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [subscribed, setSubscribed] = useState(false);
+  const [subscribedTo, setSubscribedTo] = useState<string | null>(null);
   const [subErr, setSubErr] = useState<string | null>(null);
 
   // Theme override + system preference tracking
@@ -199,6 +664,13 @@ export function PublicStatusPage({
   const [collapsedSections, setCollapsedSections] = useState<
     Record<string, boolean>
   >({});
+
+  // Re-render once a minute so relative times ("3m ago") stay honest.
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => setTick((v) => v + 1), 60_000);
+    return () => window.clearInterval(t);
+  }, []);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -225,13 +697,13 @@ export function PublicStatusPage({
           setData(null);
           setLocked(body);
         } else {
-          setErr("Unauthorized");
+          setErr("unauthorized");
         }
       } else {
-        setErr("Status page not found.");
+        setErr("not_found");
       }
     } catch {
-      setErr("Unable to load status page.");
+      setErr("network");
     }
   }, []);
 
@@ -286,8 +758,11 @@ export function PublicStatusPage({
     systemPrefersLight,
   );
   const currentlyLight = isLightColorTheme(
-    dataThemeAttr ?? (effectiveTheme === "system" && systemPrefersLight ? "light" : "forest"),
+    dataThemeAttr ??
+      (effectiveTheme === "system" && systemPrefersLight ? "light" : "forest"),
   );
+  // Forest lives on :root; still mark the wrapper so portalled menus inherit accent overrides.
+  const themeAttr = dataThemeAttr ?? "forest";
 
   const toggleLightDark = () => {
     if (currentlyLight) {
@@ -297,15 +772,17 @@ export function PublicStatusPage({
           : "forest",
       );
     } else {
-      setThemeOverride(
-        isLightColorTheme(baseTheme) ? baseTheme : "light",
-      );
+      setThemeOverride(isLightColorTheme(baseTheme) ? baseTheme : "light");
     }
   };
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeSlug || !unlockPassword.trim()) return;
+    if (!activeSlug) return;
+    if (!unlockPassword.trim()) {
+      setUnlockErr("Enter the access password.");
+      return;
+    }
     setUnlockErr(null);
     setUnlocking(true);
     try {
@@ -317,13 +794,15 @@ export function PublicStatusPage({
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        setUnlockErr(body?.error || "Incorrect password");
+        setUnlockErr(
+          body?.error ? capitalize(String(body.error)) : "That password is not correct.",
+        );
         return;
       }
       setUnlockPassword("");
       await fetchBySlug(activeSlug);
     } catch {
-      setUnlockErr("Network error while unlocking status page.");
+      setUnlockErr("Could not reach the server. Check your connection and try again.");
     } finally {
       setUnlocking(false);
     }
@@ -332,6 +811,15 @@ export function PublicStatusPage({
   const handleSubscribe = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeSlug) return;
+    const target = subMode === "webhook" ? webhookUrl.trim() : email.trim();
+    if (subMode === "email" && !/^\S+@\S+\.\S+$/.test(target)) {
+      setSubErr("Enter an email address like name@company.com.");
+      return;
+    }
+    if (subMode === "webhook" && !/^https?:\/\/\S+$/i.test(target)) {
+      setSubErr("Enter a full URL that starts with https://");
+      return;
+    }
     setSubErr(null);
     setSubmitting(true);
     try {
@@ -339,40 +827,113 @@ export function PublicStatusPage({
         subMode === "webhook"
           ? {
               subscriber_type: "webhook",
-              webhook_url: webhookUrl.trim(),
+              webhook_url: target,
               webhook_secret: webhookSecret.trim() || undefined,
             }
           : {
               subscriber_type: "email",
-              email: email.trim(),
+              email: target,
             };
-      await api(`/api/v1/public/status/${activeSlug}/subscribe`, {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
-      setSubscribed(true);
+      const res = await api<{ subscribed?: boolean }>(
+        `/api/v1/public/status/${activeSlug}/subscribe`,
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        },
+      );
+      if (!res?.subscribed) {
+        setSubErr("The server did not confirm the subscription. Try again.");
+        return;
+      }
+      setSubscribedTo(target);
       setEmail("");
       setWebhookUrl("");
       setWebhookSecret("");
     } catch (e) {
-      setSubErr(e instanceof Error ? e.message : "Could not subscribe");
+      setSubErr(
+        e instanceof Error
+          ? `${capitalize(e.message.replace(/\.$/, ""))}.`
+          : "Could not subscribe. Try again.",
+      );
     } finally {
       setSubmitting(false);
     }
   };
 
+  const chooseMode = (mode: "email" | "webhook") => {
+    setSubMode(mode);
+    setSubscribedTo(null);
+    setSubErr(null);
+  };
+
+  const jumpToSubscribe = () => {
+    const section = document.getElementById(`${uid}-subscribe`);
+    if (!section) return;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    section.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "center" });
+    const field =
+      document.getElementById(subMode === "webhook" ? "sub-webhook-url" : "sub-email") ??
+      document.getElementById(`${uid}-subscribe-title`);
+    field?.focus({ preventScroll: true });
+  };
+
+  /* ---------- error ---------- */
   if (err) {
+    const copy: Record<LoadError, { title: string; body: string }> = {
+      not_found: {
+        title: "Status page not found",
+        body: "The link may be mistyped, or this page is no longer published. Check the address with the team that shared it.",
+      },
+      unauthorized: {
+        title: "This status page is private",
+        body: "You don't have access to this page. Ask the team that runs this service for a link or password.",
+      },
+      network: {
+        title: "We couldn't load this status page",
+        body: "The server did not respond. Check your connection and try again.",
+      },
+    };
+    const c = copy[err];
     return (
       <div
-        className="flex min-h-screen items-center justify-center px-6 text-[15px]"
-        style={{ backgroundColor: "var(--p-bg)", color: "var(--p-muted)" }}
+        className="flex min-h-[100dvh] items-center justify-center px-5 py-12"
+        style={{ backgroundColor: "var(--p-bg)", color: "var(--p-ink)" }}
       >
-        {err}
+        <main className="pg-panel w-full max-w-[460px] p-7">
+          <span className="pg-empty__icon" aria-hidden="true">
+            {err === "network" ? (
+              <RefreshCw className="h-5 w-5" />
+            ) : err === "unauthorized" ? (
+              <Lock className="h-5 w-5" />
+            ) : (
+              <SearchX className="h-5 w-5" />
+            )}
+          </span>
+          <h1 className="mt-4 text-[22px] leading-tight tracking-[-0.02em]">{c.title}</h1>
+          <p className="mt-2 text-[15px] leading-relaxed" style={{ color: "var(--p-muted)" }}>
+            {c.body}
+          </p>
+          {err === "network" && routeSlug && (
+            <button
+              type="button"
+              disabled={retrying}
+              className="pg-btn pg-btn--primary mt-6"
+              onClick={async () => {
+                setRetrying(true);
+                await fetchBySlug(routeSlug);
+                setRetrying(false);
+              }}
+            >
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              <span>{retrying ? "Retrying" : "Try again"}</span>
+            </button>
+          )}
+        </main>
       </div>
     );
   }
 
-  // Password-protected unlock gate
+  /* ---------- password gate ---------- */
   if (locked && !data) {
     const gateStyle: React.CSSProperties = locked.accent_color
       ? ({
@@ -385,37 +946,42 @@ export function PublicStatusPage({
 
     return (
       <div
-        data-theme={dataThemeAttr}
-        className="flex min-h-screen items-center justify-center px-5 py-12"
+        data-theme={themeAttr}
+        className="flex min-h-[100dvh] flex-col items-center justify-center gap-6 px-5 py-12"
         style={gateStyle}
       >
-        <main className="pg-panel w-full max-w-[440px] space-y-5 p-7">
+        <main className="pg-panel w-full max-w-[440px] p-7">
           <div className="flex items-center gap-3">
             {locked.logo_url ? (
               <img
                 src={locked.logo_url}
                 alt={`${locked.title} logo`}
-                className="h-7 w-7 rounded-[4px] object-contain"
+                className="h-8 w-8 rounded-[4px] object-contain"
               />
             ) : (
-              <BrandMark size={26} />
+              <BrandMark size={28} />
             )}
-            <div>
-              <h1 className="text-[20px] font-medium leading-tight">
+            <div className="min-w-0">
+              <h1 className="text-[20px] leading-tight tracking-[-0.02em]">
                 {locked.title}
               </h1>
-              <p className="text-[13px]" style={{ color: "var(--p-muted)" }}>
+              <p
+                className="mt-0.5 inline-flex items-center gap-1.5 text-[13px]"
+                style={{ color: "var(--p-muted)" }}
+              >
+                <Lock className="h-3.5 w-3.5" aria-hidden="true" />
                 Protected status page
               </p>
             </div>
           </div>
 
-          <p className="text-[14px]" style={{ color: "var(--p-muted)" }}>
-            Enter the access password to view live component status and incident
-            history for {locked.title}.
+          <p className="mt-5 text-[15px] leading-relaxed" style={{ color: "var(--p-muted)" }}>
+            {locked.description
+              ? locked.description
+              : `Enter the access password to see live status and incident history for ${locked.title}.`}
           </p>
 
-          <form onSubmit={handleUnlock} className="space-y-4">
+          <form onSubmit={handleUnlock} noValidate className="mt-6 space-y-4">
             <div>
               <label htmlFor="sp-unlock-pw" className="pg-label">
                 Access password
@@ -423,86 +989,129 @@ export function PublicStatusPage({
               <input
                 id="sp-unlock-pw"
                 type="password"
-                required
+                autoComplete="current-password"
                 autoFocus
                 value={unlockPassword}
-                onChange={(e) => setUnlockPassword(e.target.value)}
-                placeholder="Enter password"
+                onChange={(e) => {
+                  setUnlockPassword(e.target.value);
+                  if (unlockErr) setUnlockErr(null);
+                }}
+                aria-invalid={unlockErr ? true : undefined}
+                aria-describedby={unlockErr ? "sp-unlock-err" : undefined}
                 className="pg-input"
+                style={unlockErr ? { borderColor: "var(--st-down)" } : undefined}
               />
+              {unlockErr && (
+                <p
+                  id="sp-unlock-err"
+                  role="alert"
+                  className="mt-1.5 text-[13px]"
+                  style={{ color: "var(--st-down)" }}
+                >
+                  {unlockErr}
+                </p>
+              )}
             </div>
-
-            {unlockErr && (
-              <p
-                role="alert"
-                className="text-[13px]"
-                style={{ color: "var(--st-down)" }}
-              >
-                {unlockErr}
-              </p>
-            )}
 
             <button
               type="submit"
               disabled={unlocking}
-              className="pg-btn pg-btn--primary w-full justify-center"
+              className="pg-btn pg-btn--primary w-full"
             >
-              <Lock className="h-4 w-4" />
-              <span>{unlocking ? "Verifying..." : "Unlock status page"}</span>
+              <Lock className="h-4 w-4" aria-hidden="true" />
+              <span>{unlocking ? "Checking password" : "Unlock status page"}</span>
             </button>
           </form>
         </main>
+        {(locked.footer_text || !locked.hide_powered_by) && (
+          <footer
+            className="flex flex-col items-center gap-2 text-center text-[13px]"
+            style={{ color: "var(--p-muted)" }}
+          >
+            {locked.footer_text && <p>{locked.footer_text}</p>}
+            {!locked.hide_powered_by && (
+              <p className="inline-flex items-center gap-2">
+                <BrandMark size={16} />
+                Powered by Uptime
+              </p>
+            )}
+          </footer>
+        )}
       </div>
     );
   }
 
+  /* ---------- loading ---------- */
   if (!data) {
     return (
       <div
-        className="flex min-h-screen items-center justify-center gap-3 px-6 text-[15px]"
-        style={{ backgroundColor: "var(--p-bg)", color: "var(--p-muted)" }}
+        className="min-h-[100dvh]"
+        style={{ backgroundColor: "var(--p-bg)", color: "var(--p-ink)" }}
       >
-        <BrandMark size={22} />
-        <span>Loading status page</span>
+        <div role="status" aria-live="polite" className="sr-only">
+          Loading status page
+        </div>
+        <div aria-hidden="true">
+          <div className="border-b" style={{ borderColor: "var(--p-line)", backgroundColor: "var(--p-surface)" }}>
+            <div className="mx-auto flex max-w-[920px] flex-wrap items-center justify-between gap-4 px-5 py-6 sm:px-8">
+              <div className="flex items-center gap-3">
+                <div className="pg-skeleton h-8 w-8" />
+                <div className="space-y-2">
+                  <div className="pg-skeleton h-5 w-52" />
+                  <div className="pg-skeleton h-3.5 w-72 max-w-[60vw]" />
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <div className="pg-skeleton h-11 w-40" />
+                <div className="pg-skeleton h-11 w-11" />
+              </div>
+            </div>
+          </div>
+          <div className="mx-auto max-w-[920px] space-y-8 px-5 py-8 sm:px-8 sm:py-10">
+            <div className="pg-panel flex items-center gap-4 p-6">
+              <div className="pg-skeleton h-10 w-10" />
+              <div className="flex-1 space-y-2.5">
+                <div className="pg-skeleton h-6 w-56" />
+                <div className="pg-skeleton h-4 w-full max-w-[420px]" />
+              </div>
+            </div>
+            {[4, 3].map((rows, s) => (
+              <div key={s} className="pg-panel">
+                <div className="border-b px-5 py-4" style={{ borderColor: "var(--p-line)" }}>
+                  <div className="pg-skeleton h-5 w-40" />
+                </div>
+                {Array.from({ length: rows }).map((_, r) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: static placeholder rows
+                  <div key={r} className="space-y-3 px-5 py-4">
+                    <div className="flex justify-between">
+                      <div className="pg-skeleton h-4 w-36" />
+                      <div className="pg-skeleton h-4 w-24" />
+                    </div>
+                    <div className="pg-skeleton h-8 w-full" />
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
     );
   }
 
+  /* ---------- loaded ---------- */
   const precision = Math.max(0, Math.min(6, data.uptime_precision ?? 2));
-  const layoutTheme = data.layout_theme || "classic";
+  const layout: Layout = (
+    ["classic", "signal", "flat", "spark"].includes(data.layout_theme)
+      ? data.layout_theme
+      : "classic"
+  ) as Layout;
   const barStyle = data.bar_style || "bars";
   const barDays = data.bar_days || 90;
-
-  const bannerMap: Record<
-    string,
-    { color: string; bg: string; border: string; label: string }
-  > = {
-    operational: {
-      color: "var(--st-up)",
-      bg: "var(--st-up-bg)",
-      border: "var(--st-up-line)",
-      label: "All systems operational",
-    },
-    degraded_performance: {
-      color: "var(--st-warn)",
-      bg: "var(--st-warn-bg)",
-      border: "var(--st-warn-line)",
-      label: "Degraded system performance",
-    },
-    under_maintenance: {
-      color: "var(--st-info)",
-      bg: "var(--st-info-bg)",
-      border: "var(--st-info-line)",
-      label: "Scheduled maintenance in progress",
-    },
-    major_outage: {
-      color: "var(--st-down)",
-      bg: "var(--st-down-bg)",
-      border: "var(--st-down-line)",
-      label: "Major service outage",
-    },
-  };
-  const banner = bannerMap[data.overall_status] ?? bannerMap.operational;
+  const width = LAYOUT_WIDTH[layout];
+  const flat = layout === "flat";
+  const summary = deriveSummary(data);
+  const tone = TONE[summary.tone];
+  const operational = summary.tone === "up";
 
   // Use structured sections from API (falling back to grouping components if needed)
   const sections: PublicSectionItem[] =
@@ -541,9 +1150,7 @@ export function PublicStatusPage({
       } as React.CSSProperties)
     : { backgroundColor: "var(--p-bg)", color: "var(--p-ink)" };
 
-  const operationalCount = data.components.filter(
-    (c) => c.status === "up",
-  ).length;
+  const operationalCount = data.components.filter((c) => c.status === "up").length;
   const uptimeValues = data.components
     .map((c) => c.uptime_90d)
     .filter((v): v is number => v != null);
@@ -552,919 +1159,839 @@ export function PublicStatusPage({
       ? uptimeValues.reduce((a, b) => a + b, 0) / uptimeValues.length
       : null;
 
-  const containerWidth =
-    layoutTheme === "spark" ? "max-w-[1040px]" : "max-w-[920px]";
+  const barProps = { barStyle, barDays, precision };
 
-  const renderIncidentsAndMaintenances = () => (
+  /* ---------- header ---------- */
+  const headerChrome: Record<Layout, { wrap: string; pad: string; title: string }> = {
+    classic: { wrap: "border-b", pad: "py-6", title: "text-[24px] sm:text-[26px]" },
+    signal: { wrap: "border-b", pad: "py-3.5", title: "text-[19px]" },
+    flat: { wrap: "", pad: "pt-10 pb-2", title: "text-[28px] sm:text-[32px]" },
+    spark: { wrap: "border-b", pad: "py-5", title: "text-[22px] sm:text-[24px]" },
+  };
+  const hc = headerChrome[layout];
+
+  const feedItems = [
+    { label: "RSS feed", icon: Rss, href: `/status/${data.slug}/rss.xml` },
+    { label: "JSON summary", icon: Braces, href: `/status/${data.slug}/summary.json` },
+    { label: "Status badge (SVG)", icon: Image, href: `/status/${data.slug}/badge.svg` },
+  ];
+
+  const header = (
+    <header
+      className={hc.wrap}
+      style={{
+        backgroundColor: flat ? "transparent" : "var(--p-surface)",
+        borderColor: "var(--p-line)",
+      }}
+    >
+      <div
+        className={`mx-auto flex ${width} flex-col gap-4 px-5 sm:px-8 ${hc.pad} ${
+          flat ? "" : "sm:flex-row sm:items-center sm:justify-between"
+        }`}
+      >
+        <div className="flex min-w-0 items-start gap-3">
+          {data.logo_url ? (
+            <img
+              src={data.logo_url}
+              alt={`${data.title} logo`}
+              className={`${layout === "signal" ? "h-7 w-7" : "h-9 w-9"} shrink-0 rounded-[4px] object-contain`}
+            />
+          ) : (
+            <span className={layout === "signal" ? "mt-0.5" : "mt-1"}>
+              <BrandMark size={layout === "signal" ? 24 : 30} />
+            </span>
+          )}
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className={`${hc.title} leading-[1.12] tracking-[-0.03em] [text-wrap:balance]`}>
+                {data.title}
+              </h1>
+              {data.password_protected && (
+                <span className="pg-chip">
+                  <Lock className="h-3 w-3" aria-hidden="true" />
+                  Private
+                </span>
+              )}
+            </div>
+            {data.description && (
+              <p
+                className={`mt-1 max-w-[62ch] [text-wrap:pretty] ${
+                  layout === "signal" ? "text-[14px]" : "text-[15px]"
+                }`}
+                style={{ color: "var(--p-muted)" }}
+              >
+                {data.description}
+              </p>
+            )}
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={jumpToSubscribe}
+            className="pg-btn pg-btn--primary min-w-0 flex-1 sm:flex-none"
+          >
+            <Bell className="h-4 w-4" aria-hidden="true" />
+            <span>
+              Subscribe<span className="hidden md:inline"> to updates</span>
+            </span>
+          </button>
+          {!data.password_protected && (
+            <Menu
+              label="Feeds"
+              items={feedItems}
+              align="end"
+              minWidth={230}
+              triggerClassName="pg-btn pg-btn--secondary"
+            >
+              <Rss className="h-4 w-4" aria-hidden="true" />
+              <span className="max-[379px]:sr-only">Feeds</span>
+              <ChevronDown className="h-3.5 w-3.5 max-[379px]:hidden" aria-hidden="true" style={{ color: "var(--p-muted)" }} />
+            </Menu>
+          )}
+          <button
+            type="button"
+            onClick={toggleLightDark}
+            aria-label="Dark mode"
+            aria-pressed={!currentlyLight}
+            title={currentlyLight ? "Switch to dark mode" : "Switch to light mode"}
+            className="pg-icon-btn h-11 w-11 shrink-0 border"
+            style={{ borderColor: "var(--p-line-strong)", color: "var(--p-ink)" }}
+          >
+            {currentlyLight ? (
+              <Moon className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <Sun className="h-4 w-4" aria-hidden="true" />
+            )}
+          </button>
+        </div>
+      </div>
+    </header>
+  );
+
+  /* ---------- status summary ---------- */
+  const updated = (
+    <p className="font-mono text-[13px] tabular-nums" style={{ color: "var(--p-muted)" }}>
+      <Timestamp iso={data.updated_at} prefix="Updated " />
+    </p>
+  );
+
+  const summaryTitleId = `${uid}-summary`;
+  const summaryCopy = (big: string) => (
+    <div className="min-w-0 flex-1">
+      <h2 id={summaryTitleId} className={`${big} font-medium leading-tight tracking-[-0.02em]`}>
+        {summary.headline}
+      </h2>
+      <p className="mt-1.5 max-w-[68ch] text-[15px] leading-relaxed [text-wrap:pretty]">
+        {summary.detail}
+      </p>
+    </div>
+  );
+  const iconTile = (sizeCls: string, iconCls: string) => (
+    <span
+      className={`inline-flex shrink-0 items-center justify-center rounded-[var(--r-md)] ${sizeCls}`}
+      style={{ backgroundColor: tone.bg, color: tone.color }}
+    >
+      <ToneIcon tone={summary.tone} className={iconCls} />
+    </span>
+  );
+
+  let summaryBlock: ReactNode;
+  if (layout === "flat") {
+    summaryBlock = (
+      <section
+        aria-labelledby={summaryTitleId}
+        className="border-b pb-8"
+        style={{ borderColor: "var(--p-line-strong)" }}
+      >
+        <div className="flex items-start gap-4">
+          <span className="mt-1.5" style={{ color: tone.color }}>
+            <ToneIcon tone={summary.tone} className="h-7 w-7" />
+          </span>
+          {summaryCopy("text-[26px] sm:text-[30px]")}
+        </div>
+        <div className="mt-3 sm:pl-11">{updated}</div>
+      </section>
+    );
+  } else if (layout === "signal") {
+    summaryBlock = (
+      <section
+        aria-labelledby={summaryTitleId}
+        className="rounded-[var(--r-md)] border"
+        style={{
+          borderColor: operational ? "var(--p-line)" : tone.line,
+          backgroundColor: "var(--p-surface)",
+        }}
+      >
+        <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:gap-4 sm:p-5">
+          <div className="flex min-w-0 flex-1 items-start gap-3">
+            {iconTile("h-9 w-9", "h-[18px] w-[18px]")}
+            {summaryCopy("text-[19px]")}
+          </div>
+          <div className="sm:pt-1">{updated}</div>
+        </div>
+        {sections.length > 1 && (
+          <ul
+            aria-label="Status by section"
+            className="flex flex-wrap gap-x-5 gap-y-2 border-t px-4 py-3 sm:px-5"
+            style={{ borderColor: "var(--p-line)" }}
+          >
+            {sections.map((sec) => {
+              const st = sectionBadgeStatus(sec.overall_status);
+              const t = TONE[componentTone(st)];
+              return (
+                <li key={sec.id ?? sec.name} className="inline-flex items-center gap-2 text-[14px]">
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ backgroundColor: t.color }}
+                    aria-hidden="true"
+                  />
+                  <span>{sec.name}</span>
+                  <span style={{ color: "var(--p-muted)" }}>{COMPONENT_LABEL[st]}</span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+    );
+  } else {
+    summaryBlock = (
+      <section
+        aria-labelledby={summaryTitleId}
+        className="flex flex-col gap-4 rounded-[var(--r-lg)] border p-5 sm:flex-row sm:items-start sm:p-6"
+        style={{
+          borderColor: operational ? "var(--p-line)" : tone.line,
+          backgroundColor: operational
+            ? "var(--p-surface)"
+            : `color-mix(in srgb, ${tone.color} 7%, var(--p-surface))`,
+        }}
+      >
+        <div className="flex min-w-0 flex-1 items-start gap-4">
+          {iconTile("h-11 w-11", "h-5 w-5")}
+          {summaryCopy("text-[22px] sm:text-[24px]")}
+        </div>
+        <div className="sm:pt-1.5">{updated}</div>
+      </section>
+    );
+  }
+
+  /* ---------- spark KPI strip ---------- */
+  const kpis =
+    layout === "spark" ? (
+      <section aria-label="Availability overview">
+        <dl
+          className="pg-panel grid grid-cols-2 md:grid-cols-4"
+          style={{ overflow: "hidden" }}
+        >
+          {[
+            {
+              label: "Components up",
+              value: `${operationalCount} of ${data.components.length}`,
+              color: "var(--p-ink)",
+            },
+            {
+              label: `${barDays}-day uptime`,
+              value:
+                avgOverallUptime != null ? `${avgOverallUptime.toFixed(precision)}%` : "No data",
+              color: "var(--p-ink)",
+            },
+            {
+              label: "Active incidents",
+              value: String(data.active_incidents.length),
+              color: data.active_incidents.length > 0 ? "var(--st-down)" : "var(--p-ink)",
+            },
+            {
+              label: "Maintenance",
+              value: data.maintenances.length > 0 ? `${data.maintenances.length} planned` : "None",
+              color: data.maintenances.length > 0 ? "var(--st-info)" : "var(--p-ink)",
+            },
+          ].map((k, i) => (
+            <div
+              key={k.label}
+              className={`px-5 py-4 ${i % 2 === 1 ? "border-l" : ""} ${i >= 2 ? "border-t md:border-t-0" : ""} ${
+                i === 2 ? "md:border-l" : ""
+              }`}
+              style={{ borderColor: "var(--p-line)" }}
+            >
+              <dt className="text-[13px]" style={{ color: "var(--p-muted)" }}>
+                {k.label}
+              </dt>
+              <dd
+                className="mt-1 font-mono text-[24px] font-medium leading-tight tabular-nums"
+                style={{ color: k.color }}
+              >
+                {k.value}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+    ) : null;
+
+  /* ---------- incidents + maintenance ---------- */
+  const listShell = flat ? "divide-y border-y" : "pg-panel divide-y overflow-hidden";
+  const rowPad = flat ? "py-5" : "p-5";
+  const blockHeading = (id: string, text: string, count?: number, icon?: ReactNode) => (
+    <div className="mb-3 flex items-center gap-2">
+      {icon}
+      <h2 id={id} className="text-[18px] font-medium tracking-[-0.01em]">
+        {text}
+      </h2>
+      {count != null && (
+        <span className="pg-chip tabular-nums" aria-label={`${count} total`}>
+          {count}
+        </span>
+      )}
+    </div>
+  );
+
+  const renderIncident = (inc: PublicIncident) => {
+    const sev = TONE[severityTone(inc.severity)];
+    return (
+      <li key={inc.id} className={rowPad} style={{ borderColor: "var(--p-line)" }}>
+        <article aria-labelledby={`${uid}-inc-${inc.id}`}>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            <span
+              className="inline-flex items-center rounded-[4px] border px-2 py-0.5 text-[13px] font-medium"
+              style={{ color: sev.color, backgroundColor: sev.bg, borderColor: sev.line }}
+            >
+              {capitalize(inc.severity)}
+            </span>
+            <span className="text-[14px] font-medium">{capitalize(inc.status)}</span>
+            <span className="text-[13px]" style={{ color: "var(--p-muted)" }}>
+              <Timestamp iso={inc.started_at} prefix="Started " />
+            </span>
+          </div>
+          <h3 id={`${uid}-inc-${inc.id}`} className="mt-2.5 text-[16px] font-medium leading-snug">
+            {inc.title}
+          </h3>
+          {inc.cause && (
+            <p className="mt-1.5 max-w-[68ch] text-[15px] leading-relaxed [text-wrap:pretty]">
+              <span style={{ color: "var(--p-muted)" }}>Latest update: </span>
+              {inc.cause}
+            </p>
+          )}
+        </article>
+      </li>
+    );
+  };
+
+  const now = Date.now();
+  const renderMaintenance = (mw: PublicMaintenance) => {
+    const live =
+      new Date(mw.starts_at).getTime() <= now && new Date(mw.ends_at).getTime() > now;
+    return (
+      <li key={mw.id} className={rowPad} style={{ borderColor: "var(--p-line)" }}>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <span
+            className="inline-flex items-center rounded-[4px] border px-2 py-0.5 text-[13px] font-medium"
+            style={{
+              color: "var(--st-info)",
+              backgroundColor: "var(--st-info-bg)",
+              borderColor: "var(--st-info-line)",
+            }}
+          >
+            {live ? "In progress" : "Scheduled"}
+          </span>
+          <span className="font-mono text-[13px]" style={{ color: "var(--p-muted)" }}>
+            {formatWindow(mw.starts_at, mw.ends_at)}
+          </span>
+        </div>
+        <h3 className="mt-2.5 text-[16px] font-medium leading-snug">{mw.title}</h3>
+        {mw.description && (
+          <p className="mt-1.5 max-w-[68ch] text-[15px] leading-relaxed" style={{ color: "var(--p-muted)" }}>
+            {mw.description}
+          </p>
+        )}
+      </li>
+    );
+  };
+
+  const activeBlock = (
     <>
       {data.active_incidents.length > 0 && (
-        <section
-          aria-labelledby="public-active-incidents"
-          className="space-y-3"
-        >
-          <h2
-            id="public-active-incidents"
-            className="text-[18px] font-medium"
-            style={{ color: "var(--st-down)" }}
-          >
-            Active incidents
-          </h2>
-          <div
-            className="divide-y overflow-hidden rounded-[8px] border"
-            style={{
-              borderColor: "var(--st-down-line)",
-              backgroundColor: "var(--st-down-bg)",
-            }}
-          >
-            {data.active_incidents.map((inc) => (
-              <article
-                key={inc.id}
-                className="p-5"
-                style={{ borderColor: "var(--st-down-line)" }}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-[16px] font-medium">{inc.title}</h3>
-                  <span
-                    className="rounded-[4px] border px-2 py-0.5 font-mono text-[12px] capitalize"
-                    style={{
-                      color: "var(--st-down)",
-                      borderColor: "var(--st-down-line)",
-                    }}
-                  >
-                    {inc.status}
-                  </span>
-                </div>
-                {inc.cause && (
-                  <p
-                    className="mt-2 text-[15px] leading-[1.55]"
-                    style={{ color: "var(--p-ink)" }}
-                  >
-                    {inc.cause}
-                  </p>
-                )}
-                <p
-                  className="mt-2 font-mono text-[13px]"
-                  style={{ color: "var(--p-muted)" }}
-                >
-                  Started {new Date(inc.started_at).toLocaleString()}
-                </p>
-              </article>
-            ))}
-          </div>
+        <section aria-labelledby={`${uid}-active`}>
+          {blockHeading(`${uid}-active`, "Active incidents", data.active_incidents.length)}
+          <ul className={listShell} style={{ borderColor: "var(--p-line)" }}>
+            {data.active_incidents.map(renderIncident)}
+          </ul>
         </section>
       )}
-
-      {data.maintenances && data.maintenances.length > 0 && (
-        <section aria-labelledby="public-maintenance" className="space-y-3">
-          <h2
-            id="public-maintenance"
-            className="flex items-center gap-2 text-[18px] font-medium"
-            style={{ color: "var(--st-info)" }}
-          >
-            <CalendarClock className="h-4 w-4" />
-            Scheduled maintenance
-          </h2>
-          <div
-            className="divide-y overflow-hidden rounded-[8px] border"
-            style={{
-              borderColor: "var(--st-info-line)",
-              backgroundColor: "var(--st-info-bg)",
-            }}
-          >
-            {data.maintenances.map((mw) => (
-              <div key={mw.id} className="p-5">
-                <div className="text-[16px] font-medium">{mw.title}</div>
-                {mw.description && (
-                  <p
-                    className="mt-1 text-[14px]"
-                    style={{ color: "var(--p-muted)" }}
-                  >
-                    {mw.description}
-                  </p>
-                )}
-                <div
-                  className="mt-2 font-mono text-[13px]"
-                  style={{ color: "var(--st-info)" }}
-                >
-                  {new Date(mw.starts_at).toLocaleString()} —{" "}
-                  {new Date(mw.ends_at).toLocaleString()}
-                </div>
-              </div>
-            ))}
-          </div>
+      {data.maintenances.length > 0 && (
+        <section aria-labelledby={`${uid}-maint`}>
+          {blockHeading(
+            `${uid}-maint`,
+            "Maintenance",
+            undefined,
+            <CalendarClock className="h-4 w-4" aria-hidden="true" style={{ color: "var(--st-info)" }} />,
+          )}
+          <ul className={listShell} style={{ borderColor: "var(--p-line)" }}>
+            {data.maintenances.map(renderMaintenance)}
+          </ul>
         </section>
       )}
     </>
   );
 
-  const renderSections = () => {
-    if (sections.length === 0) {
+  /* ---------- sections per layout ---------- */
+  const renderSections = (): ReactNode => {
+    if (sections.length === 0 || data.components.length === 0) {
       return (
-        <div
-          className="pg-panel p-8 text-center text-[14px]"
-          style={{ color: "var(--p-muted)" }}
-        >
-          No monitors have been assigned to this status page yet.
+        <div className={flat ? "border-y" : "pg-panel"} style={{ borderColor: "var(--p-line)" }}>
+          <EmptyState icon={Activity} title="No components published yet">
+            This page does not list any services yet. Live status and uptime history will
+            appear here once the team adds them.
+          </EmptyState>
         </div>
       );
     }
 
-    // --- SIGNAL LAYOUT: Compact hierarchical dashboard with section rollups ---
-    if (layoutTheme === "signal") {
-      return (
-        <div className="space-y-3">
-          {sections.map((sec) => {
-            const key = sec.id ?? sec.name;
-            const collapsed = sec.collapsible && !!collapsedSections[key];
-            return (
-              <section
-                key={key}
-                className="overflow-hidden rounded-[6px] border"
-                style={{
-                  borderColor: "var(--p-line)",
-                  backgroundColor: "var(--p-surface)",
-                }}
-              >
-                <div
-                  className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 ${
-                    sec.collapsible ? "cursor-pointer select-none" : ""
-                  }`}
-                  onClick={() => sec.collapsible && toggleSection(key)}
-                >
-                  <div className="flex items-center gap-2.5">
-                    {sec.collapsible ? (
-                      collapsed ? (
-                        <ChevronRight
-                          className="h-4 w-4"
-                          style={{ color: "var(--p-muted)" }}
-                        />
-                      ) : (
-                        <ChevronDown
-                          className="h-4 w-4"
-                          style={{ color: "var(--p-muted)" }}
-                        />
-                      )
-                    ) : null}
-                    <h2 className="text-[15px] font-medium">{sec.name}</h2>
-                    <span className="pg-chip font-mono text-[11px]">
-                      {sec.components.length}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    {sec.uptime_pct != null && (
-                      <span
-                        className="font-mono text-[13px] tabular-nums"
-                        style={{ color: "var(--p-muted)" }}
-                      >
-                        {sec.uptime_pct.toFixed(precision)}% uptime
-                      </span>
-                    )}
-                    <StatusBadge status={sectionStatusBadge(sec.overall_status)} />
-                  </div>
-                </div>
+    return sections.map((sec, idx) => {
+      const key = sec.id ?? sec.name;
+      const collapsed = sec.collapsible && !!collapsedSections[key];
+      const panelId = `${uid}-section-${idx}`;
+      const secStatus = sectionBadgeStatus(sec.overall_status);
+      const upCount = sec.components.filter((c) => c.status === "up").length;
+      const header = (className: string, titleClassName: string, meta: ReactNode) => (
+        <SectionHeader
+          sec={sec}
+          collapsed={collapsed}
+          onToggle={() => toggleSection(key)}
+          panelId={panelId}
+          className={className}
+          titleClassName={titleClassName}
+          meta={meta}
+        />
+      );
 
-                {!collapsed && (
-                  <div
-                    className="divide-y border-t"
-                    style={{
-                      borderColor: "var(--p-line)",
-                      backgroundColor: "var(--p-bg)",
-                    }}
-                  >
-                    {sec.components.map((c) => (
-                      <div
-                        key={c.monitor_id}
-                        className="space-y-2 py-3 pl-9 pr-4"
-                        style={{ borderColor: "var(--p-line)" }}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-[14px] font-medium">
-                            {c.name}
-                          </span>
-                          <div className="flex items-center gap-3">
-                            <span
-                              className="font-mono text-[12px] tabular-nums"
-                              style={{ color: "var(--p-muted)" }}
-                            >
-                              {c.uptime_90d != null
-                                ? `${c.uptime_90d.toFixed(precision)}%`
-                                : "—"}
-                            </span>
-                            <StatusBadge status={c.status} />
-                          </div>
-                        </div>
-                        <UptimeBarStrip
-                          bars={c.daily_bars}
-                          barStyle={barStyle}
-                          barDays={barDays}
-                          precision={precision}
-                          label={c.name}
-                          compact
-                        />
-                      </div>
-                    ))}
-                  </div>
+      if (layout === "signal") {
+        return (
+          <section
+            key={key}
+            className="overflow-hidden rounded-[var(--r-md)] border"
+            style={{ borderColor: "var(--p-line)", backgroundColor: "var(--p-surface)" }}
+          >
+            {header(
+              "px-4 py-2.5",
+              "text-[15px] font-medium",
+              <>
+                <span className="hidden text-[13px] sm:inline" style={{ color: "var(--p-muted)" }}>
+                  {upCount} of {sec.components.length} up
+                </span>
+                {sec.uptime_pct != null && (
+                  <UptimeValue value={sec.uptime_pct} precision={precision} className="hidden text-[13px] sm:inline" />
                 )}
-              </section>
-            );
-          })}
-        </div>
-      );
-    }
-
-    // --- FLAT LAYOUT: Minimalist border-ruled layout with crisp 1px dividers ---
-    if (layoutTheme === "flat") {
-      return (
-        <div className="space-y-8">
-          {sections.map((sec) => {
-            const key = sec.id ?? sec.name;
-            const collapsed = sec.collapsible && !!collapsedSections[key];
-            return (
-              <section key={key} className="space-y-2">
-                <div
-                  className={`flex items-center justify-between border-b pb-2.5 ${
-                    sec.collapsible ? "cursor-pointer select-none" : ""
-                  }`}
-                  style={{ borderColor: "var(--p-line-strong)" }}
-                  onClick={() => sec.collapsible && toggleSection(key)}
-                >
-                  <div className="flex items-center gap-2">
-                    {sec.collapsible &&
-                      (collapsed ? (
-                        <ChevronRight
-                          className="h-4 w-4"
-                          style={{ color: "var(--p-muted)" }}
-                        />
-                      ) : (
-                        <ChevronDown
-                          className="h-4 w-4"
-                          style={{ color: "var(--p-muted)" }}
-                        />
-                      ))}
-                    <h2 className="font-mono text-[13px] font-medium uppercase tracking-[0.06em]">
-                      {sec.name}
-                    </h2>
-                  </div>
-                  <span
-                    className="font-mono text-[12px]"
-                    style={{ color: "var(--p-muted)" }}
-                  >
-                    {sec.uptime_pct != null
-                      ? `${sec.uptime_pct.toFixed(precision)}% · `
-                      : ""}
-                    {barDays}d
-                  </span>
-                </div>
-
-                {!collapsed && (
-                  <div
-                    className="divide-y"
-                    style={{ borderColor: "var(--p-line)" }}
-                  >
-                    {sec.components.map((c) => (
-                      <div
-                        key={c.monitor_id}
-                        className="space-y-2 py-3.5"
-                        style={{ borderColor: "var(--p-line)" }}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-[14px] font-medium">
-                            {c.name}
-                          </span>
-                          <div className="flex items-center gap-3">
-                            <span
-                              className="font-mono text-[12px] tabular-nums"
-                              style={{ color: "var(--p-muted)" }}
-                            >
-                              {c.uptime_90d != null
-                                ? `${c.uptime_90d.toFixed(precision)}%`
-                                : "No history"}
-                            </span>
-                            <StatusBadge status={c.status} />
-                          </div>
-                        </div>
-                        <UptimeBarStrip
-                          bars={c.daily_bars}
-                          barStyle={barStyle}
-                          barDays={barDays}
-                          precision={precision}
-                          label={c.name}
-                          compact
-                        />
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-            );
-          })}
-        </div>
-      );
-    }
-
-    // --- SPARK LAYOUT: Compact 2-column grid per category ---
-    if (layoutTheme === "spark") {
-      return (
-        <div className="space-y-6">
-          {sections.map((sec) => {
-            const key = sec.id ?? sec.name;
-            const collapsed = sec.collapsible && !!collapsedSections[key];
-            return (
-              <section key={key} className="space-y-3">
-                <div
-                  className={`flex items-center justify-between ${
-                    sec.collapsible ? "cursor-pointer select-none" : ""
-                  }`}
-                  onClick={() => sec.collapsible && toggleSection(key)}
-                >
-                  <div className="flex items-center gap-2">
-                    {sec.collapsible &&
-                      (collapsed ? (
-                        <ChevronRight
-                          className="h-4 w-4"
-                          style={{ color: "var(--p-muted)" }}
-                        />
-                      ) : (
-                        <ChevronDown
-                          className="h-4 w-4"
-                          style={{ color: "var(--p-muted)" }}
-                        />
-                      ))}
-                    <h2 className="text-[16px] font-medium">{sec.name}</h2>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    {sec.uptime_pct != null && (
-                      <span
-                        className="font-mono text-[13px] tabular-nums"
-                        style={{ color: "var(--p-muted)" }}
-                      >
-                        {sec.uptime_pct.toFixed(precision)}%
-                      </span>
-                    )}
-                    <StatusBadge status={sectionStatusBadge(sec.overall_status)} />
-                  </div>
-                </div>
-
-                {!collapsed && (
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                    {sec.components.map((c) => (
-                      <div
-                        key={c.monitor_id}
-                        className="pg-panel space-y-2.5 p-4"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-[14px] font-medium">
-                            {c.name}
-                          </span>
-                          <StatusBadge status={c.status} />
-                        </div>
-                        <UptimeBarStrip
-                          bars={c.daily_bars}
-                          barStyle={barStyle}
-                          barDays={barDays}
-                          precision={precision}
-                          label={c.name}
-                          compact
-                        />
-                        <div
-                          className="flex justify-between font-mono text-[12px]"
-                          style={{ color: "var(--p-muted)" }}
-                        >
-                          <span>{barDays}-day uptime</span>
-                          <span className="tabular-nums">
-                            {c.uptime_90d != null
-                              ? `${c.uptime_90d.toFixed(precision)}%`
-                              : "—"}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-            );
-          })}
-        </div>
-      );
-    }
-
-    // --- CLASSIC LAYOUT (default) ---
-    return (
-      <div className="space-y-6">
-        {sections.map((sec) => {
-          const key = sec.id ?? sec.name;
-          const collapsed = sec.collapsible && !!collapsedSections[key];
-          return (
-            <section key={key} className="pg-panel overflow-hidden">
-              <div
-                className={`flex items-center justify-between px-5 py-3.5 ${
-                  !collapsed ? "border-b" : ""
-                } ${sec.collapsible ? "cursor-pointer select-none" : ""}`}
-                style={{ borderColor: "var(--p-line)" }}
-                onClick={() => sec.collapsible && toggleSection(key)}
-              >
-                <div className="flex items-center gap-2">
-                  {sec.collapsible &&
-                    (collapsed ? (
-                      <ChevronRight
-                        className="h-4 w-4"
-                        style={{ color: "var(--p-muted)" }}
-                      />
-                    ) : (
-                      <ChevronDown
-                        className="h-4 w-4"
-                        style={{ color: "var(--p-muted)" }}
-                      />
-                    ))}
-                  <h2 className="text-[16px] font-medium">{sec.name}</h2>
-                </div>
-                <div className="flex items-center gap-3">
-                  {collapsed && (
-                    <StatusBadge
-                      status={sectionStatusBadge(sec.overall_status)}
-                    />
-                  )}
-                  <span
-                    className="font-mono text-[13px]"
-                    style={{ color: "var(--p-muted)" }}
-                  >
-                    {barDays}-day history
-                  </span>
-                </div>
-              </div>
-
-              {!collapsed && (
-                <div
-                  className="divide-y"
+                <StatusBadge status={secStatus} />
+              </>,
+            )}
+            <ul
+              id={panelId}
+              hidden={collapsed}
+              aria-label={`${sec.name} components`}
+              className="divide-y border-t"
+              style={{ borderColor: "var(--p-line)", backgroundColor: "var(--p-bg)" }}
+            >
+              {sec.components.map((c) => (
+                <li
+                  key={c.monitor_id}
+                  className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 px-4 py-3 sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)_5.5rem_7.5rem] sm:py-2.5 sm:pl-10"
                   style={{ borderColor: "var(--p-line)" }}
                 >
-                  {sec.components.map((c) => (
-                    <div
-                      key={c.monitor_id}
-                      className="space-y-3 px-5 py-4"
-                      style={{ borderColor: "var(--p-line)" }}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <span className="text-[15px] font-medium">
-                          {c.name}
-                        </span>
-                        <div className="flex items-center gap-3">
-                          <span
-                            className="font-mono text-[13px] tabular-nums"
-                            style={{ color: "var(--p-muted)" }}
-                          >
-                            {c.uptime_90d != null
-                              ? `${c.uptime_90d.toFixed(precision)}% uptime`
-                              : "No history yet"}
-                          </span>
-                          <StatusBadge status={c.status} />
-                        </div>
-                      </div>
+                  <h3 className="truncate text-[14px] font-medium">{c.name}</h3>
+                  <div className="col-span-2 row-start-2 sm:col-span-1 sm:col-start-2 sm:row-start-1">
+                    <UptimeBars bars={c.daily_bars} label={c.name} size="sm" {...barProps} />
+                  </div>
+                  <span className="hidden text-right sm:block">
+                    <UptimeValue value={c.uptime_90d} precision={precision} />
+                  </span>
+                  <span className="flex items-center justify-end gap-3 sm:col-start-4 sm:row-start-1">
+                    <span className="sm:hidden">
+                      <UptimeValue value={c.uptime_90d} precision={precision} />
+                    </span>
+                    <StatusBadge status={c.status} />
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        );
+      }
 
-                      <UptimeBarStrip
-                        bars={c.daily_bars}
-                        barStyle={barStyle}
-                        barDays={barDays}
-                        precision={precision}
-                        label={c.name}
-                      />
+      if (layout === "flat") {
+        return (
+          <section key={key}>
+            {header(
+              "border-b border-[color:var(--p-line-strong)] pb-2.5",
+              "text-[19px] font-medium tracking-[-0.015em]",
+              <>
+                {sec.uptime_pct != null && (
+                  <UptimeValue value={sec.uptime_pct} precision={precision} suffix=" uptime" />
+                )}
+                <StatusText status={secStatus} />
+              </>,
+            )}
+            <ul id={panelId} hidden={collapsed} className="divide-y" style={{ borderColor: "var(--p-line)" }}>
+              {sec.components.map((c) => (
+                <li key={c.monitor_id} className="space-y-2.5 py-4" style={{ borderColor: "var(--p-line)" }}>
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                    <h3 className="text-[15px] font-medium">{c.name}</h3>
+                    <div className="flex items-center gap-4">
+                      <UptimeValue value={c.uptime_90d} precision={precision} />
+                      <StatusText status={c.status} />
                     </div>
-                  ))}
+                  </div>
+                  <UptimeBars bars={c.daily_bars} label={c.name} size="sm" axis {...barProps} />
+                </li>
+              ))}
+            </ul>
+          </section>
+        );
+      }
+
+      if (layout === "spark") {
+        return (
+          <section key={key}>
+            {header(
+              "mb-3",
+              "text-[17px] font-medium",
+              <>
+                {sec.uptime_pct != null && (
+                  <UptimeValue value={sec.uptime_pct} precision={precision} />
+                )}
+                <StatusBadge status={secStatus} />
+              </>,
+            )}
+            <ul id={panelId} hidden={collapsed} className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {sec.components.map((c) => (
+                <li key={c.monitor_id} className="pg-panel flex flex-col gap-3 p-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <h3 className="truncate text-[15px] font-medium">{c.name}</h3>
+                    <StatusBadge status={c.status} />
+                  </div>
+                  <UptimeBars
+                    bars={c.daily_bars}
+                    label={c.name}
+                    size="sm"
+                    {...barProps}
+                  />
+                  <div
+                    className="flex items-baseline justify-between text-[13px]"
+                    style={{ color: "var(--p-muted)" }}
+                  >
+                    <span>{barDays}-day uptime</span>
+                    <span className="font-mono tabular-nums" style={{ color: "var(--p-ink)" }}>
+                      {c.uptime_90d != null ? `${c.uptime_90d.toFixed(precision)}%` : "No data yet"}
+                    </span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        );
+      }
+
+      // Classic: editorial card per category
+      return (
+        <section key={key} className="pg-panel">
+          {header(
+            `px-5 py-4 ${collapsed ? "" : "border-b border-[color:var(--p-line)]"}`,
+            "text-[17px] font-medium",
+            <>
+              <span className="hidden text-[13px] sm:inline" style={{ color: "var(--p-muted)" }}>
+                {upCount} of {sec.components.length} operational
+              </span>
+              <StatusBadge status={secStatus} />
+            </>,
+          )}
+          <ul id={panelId} hidden={collapsed} className="divide-y" style={{ borderColor: "var(--p-line)" }}>
+            {sec.components.map((c) => (
+              <li key={c.monitor_id} className="space-y-3 px-5 py-5" style={{ borderColor: "var(--p-line)" }}>
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+                  <h3 className="text-[16px] font-medium">{c.name}</h3>
+                  <div className="flex items-center gap-3">
+                    <UptimeValue value={c.uptime_90d} precision={precision} suffix=" uptime" />
+                    <StatusBadge status={c.status} />
+                  </div>
                 </div>
-              )}
-            </section>
-          );
-        })}
-      </div>
-    );
+                <UptimeBars bars={c.daily_bars} label={c.name} size="lg" axis {...barProps} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      );
+    });
   };
 
-  return (
-    <div
-      data-theme={dataThemeAttr}
-      className="min-h-screen"
-      style={accentStyle}
+  /* ---------- incident history ---------- */
+  const history = (
+    <section aria-labelledby={`${uid}-history`}>
+      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+        <h2 id={`${uid}-history`} className="text-[18px] font-medium tracking-[-0.01em]">
+          Past incidents
+        </h2>
+        <span className="text-[13px]" style={{ color: "var(--p-muted)" }}>
+          Last 30 days
+        </span>
+      </div>
+      {data.recent_incidents.length === 0 ? (
+        <p
+          className={`${flat ? "border-y py-5" : "pg-panel-subtle px-5 py-4"} text-[15px]`}
+          style={{ borderColor: "var(--p-line)", color: "var(--p-muted)" }}
+        >
+          No incidents in the last 30 days.
+        </p>
+      ) : (
+        <ol className={listShell} style={{ borderColor: "var(--p-line)" }}>
+          {data.recent_incidents.map((inc) => (
+            <li
+              key={inc.id}
+              className={`grid gap-x-6 gap-y-1 sm:grid-cols-[9rem_minmax(0,1fr)] ${rowPad}`}
+              style={{ borderColor: "var(--p-line)" }}
+            >
+              <time
+                dateTime={inc.started_at}
+                title={formatAbsolute(inc.started_at)}
+                className="font-mono text-[13px] tabular-nums sm:pt-0.5"
+                style={{ color: "var(--p-muted)" }}
+              >
+                {new Date(inc.started_at).toLocaleDateString(undefined, {
+                  month: "short",
+                  day: "numeric",
+                })}
+              </time>
+              <div className="min-w-0">
+                <h3 className="text-[15px] font-medium leading-snug">{inc.title}</h3>
+                {inc.cause && (
+                  <p className="mt-1 max-w-[68ch] text-[14px] leading-relaxed" style={{ color: "var(--p-muted)" }}>
+                    {inc.cause}
+                  </p>
+                )}
+                <p className="mt-1.5 text-[13px]" style={{ color: "var(--st-up)" }}>
+                  {inc.resolved_at
+                    ? `Resolved after ${formatDuration(
+                        new Date(inc.resolved_at).getTime() - new Date(inc.started_at).getTime(),
+                      )}`
+                    : "Resolved"}
+                </p>
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+
+  /* ---------- subscribe ---------- */
+  const fieldErrId = `${uid}-sub-err`;
+  const subscribe = (
+    <section
+      id={`${uid}-subscribe`}
+      aria-labelledby={`${uid}-subscribe-title`}
+      className={`grid gap-6 md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] ${
+        flat ? "border-t pt-8" : "pg-panel p-5 sm:p-7"
+      }`}
+      style={{ borderColor: "var(--p-line-strong)" }}
     >
+      <div>
+        <h2
+          id={`${uid}-subscribe-title`}
+          tabIndex={-1}
+          className="text-[19px] font-medium tracking-[-0.015em]"
+        >
+          Subscribe to updates
+        </h2>
+        <p className="mt-1.5 max-w-[46ch] text-[15px] leading-relaxed" style={{ color: "var(--p-muted)" }}>
+          Get a message when an incident on {data.title} opens, changes or is resolved.
+          Webhooks receive signed JSON.
+        </p>
+      </div>
+
+      <div className="min-w-0 space-y-4">
+        <div className="pg-segmented" role="group" aria-label="Delivery method">
+          <button
+            type="button"
+            className="pg-segmented__item"
+            aria-pressed={subMode === "email"}
+            onClick={() => chooseMode("email")}
+          >
+            <Mail className="h-4 w-4" aria-hidden="true" />
+            Email
+          </button>
+          <button
+            type="button"
+            className="pg-segmented__item"
+            aria-pressed={subMode === "webhook"}
+            onClick={() => chooseMode("webhook")}
+          >
+            <Webhook className="h-4 w-4" aria-hidden="true" />
+            Webhook
+          </button>
+        </div>
+
+        {subscribedTo ? (
+          <div
+            role="status"
+            className="rounded-[var(--r-md)] border px-4 py-3.5 text-[15px] leading-relaxed"
+            style={{ borderColor: "var(--st-up-line)", backgroundColor: "var(--st-up-bg)" }}
+          >
+            <p className="flex items-start gap-2">
+              <CircleCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" style={{ color: "var(--st-up)" }} />
+              <span>
+                You're subscribed.{" "}
+                {subMode === "webhook"
+                  ? `Incident events will be posted to ${subscribedTo}.`
+                  : `We'll email ${subscribedTo} about new and updated incidents.`}
+              </span>
+            </p>
+            <button
+              type="button"
+              className="pg-link mt-2 ml-6"
+              onClick={() => setSubscribedTo(null)}
+            >
+              {subMode === "webhook" ? "Add another webhook" : "Subscribe another address"}
+            </button>
+          </div>
+        ) : subMode === "email" ? (
+          <form onSubmit={handleSubscribe} noValidate className="space-y-3">
+            <div>
+              <label htmlFor="sub-email" className="pg-label">
+                Email address
+              </label>
+              <input
+                id="sub-email"
+                type="email"
+                autoComplete="email"
+                inputMode="email"
+                value={email}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (subErr) setSubErr(null);
+                }}
+                placeholder="name@company.com"
+                aria-invalid={subErr ? true : undefined}
+                aria-describedby={subErr ? fieldErrId : undefined}
+                className="pg-input"
+                style={subErr ? { borderColor: "var(--st-down)" } : undefined}
+              />
+              {subErr && (
+                <p id={fieldErrId} role="alert" className="mt-1.5 text-[13px]" style={{ color: "var(--st-down)" }}>
+                  {subErr}
+                </p>
+              )}
+            </div>
+            <button type="submit" disabled={submitting} className="pg-btn pg-btn--primary w-full sm:w-auto">
+              <span>{submitting ? "Subscribing" : "Subscribe by email"}</span>
+              <ArrowGlyph />
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={handleSubscribe} noValidate className="space-y-3">
+            <div>
+              <label htmlFor="sub-webhook-url" className="pg-label">
+                Webhook URL
+              </label>
+              <input
+                id="sub-webhook-url"
+                type="url"
+                inputMode="url"
+                value={webhookUrl}
+                onChange={(e) => {
+                  setWebhookUrl(e.target.value);
+                  if (subErr) setSubErr(null);
+                }}
+                placeholder="https://ops.example.com/uptime-events"
+                aria-invalid={subErr ? true : undefined}
+                aria-describedby={subErr ? fieldErrId : undefined}
+                className="pg-input font-mono text-[14px]"
+                style={subErr ? { borderColor: "var(--st-down)" } : undefined}
+              />
+              {subErr && (
+                <p id={fieldErrId} role="alert" className="mt-1.5 text-[13px]" style={{ color: "var(--st-down)" }}>
+                  {subErr}
+                </p>
+              )}
+            </div>
+            <div>
+              <label htmlFor="sub-webhook-secret" className="pg-label">
+                Signing secret (optional)
+              </label>
+              <input
+                id="sub-webhook-secret"
+                type="text"
+                autoComplete="off"
+                value={webhookSecret}
+                onChange={(e) => setWebhookSecret(e.target.value)}
+                aria-describedby={`${uid}-secret-hint`}
+                className="pg-input font-mono text-[14px]"
+              />
+              <p id={`${uid}-secret-hint`} className="mt-1.5 text-[13px]" style={{ color: "var(--p-muted)" }}>
+                Used to sign each request in the X-Uptime-Signature header (HMAC).
+              </p>
+            </div>
+            <button type="submit" disabled={submitting} className="pg-btn pg-btn--primary w-full sm:w-auto">
+              <span>{submitting ? "Subscribing" : "Add webhook"}</span>
+              <ArrowGlyph />
+            </button>
+          </form>
+        )}
+      </div>
+    </section>
+  );
+
+  /* ---------- footer ---------- */
+  const footer =
+    data.footer_text || !data.hide_powered_by ? (
+      <footer
+        className={`mx-auto ${width} px-5 pb-10 sm:px-8`}
+      >
+        <div
+          className="flex flex-col gap-3 border-t pt-6 text-[13px] sm:flex-row sm:items-center sm:justify-between"
+          style={{ borderColor: "var(--p-line)", color: "var(--p-muted)" }}
+        >
+          {data.footer_text ? <p>{data.footer_text}</p> : <span />}
+          {!data.hide_powered_by && (
+            <p className="inline-flex items-center gap-2">
+              <BrandMark size={16} />
+              Powered by Uptime
+            </p>
+          )}
+        </div>
+      </footer>
+    ) : null;
+
+  const sectionsBlock = (
+    <div className={layout === "signal" ? "space-y-3" : layout === "flat" ? "space-y-10" : "space-y-6"}>
+      {renderSections()}
+    </div>
+  );
+
+  return (
+    <div data-theme={themeAttr} className="min-h-[100dvh]" style={accentStyle}>
       {data.custom_css && <style>{data.custom_css}</style>}
 
       <a className="pg-skip-link" href="#status-main">
         Skip to content
       </a>
 
-      {/* Header bar */}
-      <header
-        className="border-b"
-        style={{
-          backgroundColor:
-            layoutTheme === "flat" ? "var(--p-bg)" : "var(--p-surface)",
-          borderColor: "var(--p-line)",
-        }}
-      >
-        <div
-          className={`mx-auto flex ${containerWidth} flex-wrap items-center justify-between gap-4 px-5 py-5 sm:px-8`}
-        >
-          <div className="flex items-center gap-3">
-            {data.logo_url ? (
-              <img
-                src={data.logo_url}
-                alt={`${data.title} logo`}
-                className="h-7 w-7 rounded-[4px] object-contain"
-              />
-            ) : (
-              <BrandMark size={28} />
-            )}
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-[22px] leading-[1.15] tracking-[-0.03em]">
-                  {data.title}
-                </h1>
-                {data.password_protected && (
-                  <span className="pg-chip inline-flex items-center gap-1">
-                    <Lock className="h-3 w-3" />
-                    Private
-                  </span>
-                )}
-              </div>
-              {data.description && (
-                <p
-                  className="mt-0.5 text-[14px]"
-                  style={{ color: "var(--p-muted)" }}
-                >
-                  {data.description}
-                </p>
-              )}
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            {!data.password_protected && (
-              <>
-                <a
-                  href={`/status/${data.slug}/rss.xml`}
-                  className="pg-btn pg-btn--secondary pg-btn--compact"
-                >
-                  <Rss className="h-3.5 w-3.5" />
-                  <span>RSS</span>
-                </a>
-                <a
-                  href={`/status/${data.slug}/summary.json`}
-                  className="pg-btn pg-btn--secondary pg-btn--compact font-mono"
-                >
-                  JSON
-                </a>
-              </>
-            )}
-            <button
-              type="button"
-              onClick={toggleLightDark}
-              aria-label={
-                currentlyLight
-                  ? "Switch to dark appearance"
-                  : "Switch to light appearance"
-              }
-              className="pg-icon-btn border"
-              style={{ borderColor: "var(--p-line-strong)" }}
-            >
-              {currentlyLight ? (
-                <Moon className="h-4 w-4" />
-              ) : (
-                <Sun className="h-4 w-4" />
-              )}
-            </button>
-          </div>
-        </div>
-      </header>
+      {header}
 
       <main
         id="status-main"
-        className={`pg-enter mx-auto ${containerWidth} space-y-8 px-5 py-8 sm:px-8 sm:py-10`}
+        className={`pg-enter mx-auto ${width} px-5 sm:px-8 ${
+          flat ? "space-y-10 py-8" : layout === "signal" ? "space-y-6 py-6 sm:py-8" : "space-y-8 py-8 sm:py-10"
+        }`}
       >
-        {/* Overall status headline band */}
-        <section
-          aria-label="Current overall status"
-          className="flex flex-wrap items-center justify-between gap-4 rounded-[8px] border px-6 py-5"
-          style={{
-            backgroundColor: banner.bg,
-            borderColor: banner.border,
-          }}
-        >
-          <div
-            className="flex items-center gap-3 text-[20px] font-medium tracking-[-0.02em]"
-            style={{ color: banner.color }}
-          >
-            {data.overall_status === "operational" ? (
-              <CheckCircle2 className="h-5 w-5 shrink-0" />
-            ) : (
-              <AlertTriangle className="h-5 w-5 shrink-0" />
-            )}
-            <span>{banner.label}</span>
-          </div>
-          <span
-            className="font-mono text-[13px] tabular-nums"
-            style={{ color: "var(--p-muted)" }}
-          >
-            Updated {new Date(data.updated_at).toLocaleTimeString()}
-          </span>
-        </section>
-
-        {/* Spark layout KPI strip */}
-        {layoutTheme === "spark" && (
-          <section
-            aria-label="Availability overview"
-            className="grid grid-cols-2 gap-3 md:grid-cols-4"
-          >
-            <div className="pg-panel p-4">
-              <div
-                className="text-[12px] uppercase tracking-[0.05em]"
-                style={{ color: "var(--p-muted)" }}
-              >
-                Operational
-              </div>
-              <div className="mt-1 font-mono text-[22px] font-medium tabular-nums">
-                {operationalCount} / {data.components.length}
-              </div>
-            </div>
-            <div className="pg-panel p-4">
-              <div
-                className="text-[12px] uppercase tracking-[0.05em]"
-                style={{ color: "var(--p-muted)" }}
-              >
-                {barDays}-day average
-              </div>
-              <div
-                className="mt-1 font-mono text-[22px] font-medium tabular-nums"
-                style={{ color: "var(--st-up)" }}
-              >
-                {avgOverallUptime != null
-                  ? `${avgOverallUptime.toFixed(precision)}%`
-                  : "—"}
-              </div>
-            </div>
-            <div className="pg-panel p-4">
-              <div
-                className="text-[12px] uppercase tracking-[0.05em]"
-                style={{ color: "var(--p-muted)" }}
-              >
-                Active incidents
-              </div>
-              <div
-                className="mt-1 font-mono text-[22px] font-medium tabular-nums"
-                style={{
-                  color:
-                    data.active_incidents.length > 0
-                      ? "var(--st-down)"
-                      : "var(--p-ink)",
-                }}
-              >
-                {data.active_incidents.length}
-              </div>
-            </div>
-            <div className="pg-panel p-4">
-              <div
-                className="text-[12px] uppercase tracking-[0.05em]"
-                style={{ color: "var(--p-muted)" }}
-              >
-                Maintenances
-              </div>
-              <div
-                className="mt-1 font-mono text-[22px] font-medium tabular-nums"
-                style={{ color: "var(--st-info)" }}
-              >
-                {data.maintenances.length}
-              </div>
-            </div>
-          </section>
-        )}
-
-        {renderIncidentsAndMaintenances()}
-
-        {renderSections()}
-
-        {/* Subscribe to Updates (Email or Webhook) */}
-        <section
-          aria-labelledby="public-subscribe-heading"
-          className="pg-panel space-y-4 p-6"
-        >
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2
-                id="public-subscribe-heading"
-                className="text-[17px] font-medium"
-              >
-                Subscribe to incident updates
-              </h2>
-              <p
-                className="mt-1 text-[14px]"
-                style={{ color: "var(--p-muted)" }}
-              >
-                Receive email or signed JSON webhook alerts when incidents open,
-                update, or resolve on {data.title}.
-              </p>
-            </div>
-            <div
-              className="inline-flex rounded-[4px] border p-0.5"
-              style={{
-                borderColor: "var(--p-line)",
-                backgroundColor: "var(--p-bg)",
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  setSubMode("email");
-                  setSubscribed(false);
-                  setSubErr(null);
-                }}
-                className="rounded-[3px] px-3 py-1 text-[13px] font-medium transition"
-                style={{
-                  backgroundColor:
-                    subMode === "email" ? "var(--p-surface-2)" : "transparent",
-                  color:
-                    subMode === "email" ? "var(--p-accent)" : "var(--p-muted)",
-                }}
-              >
-                Email
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSubMode("webhook");
-                  setSubscribed(false);
-                  setSubErr(null);
-                }}
-                className="rounded-[3px] px-3 py-1 text-[13px] font-medium transition"
-                style={{
-                  backgroundColor:
-                    subMode === "webhook"
-                      ? "var(--p-surface-2)"
-                      : "transparent",
-                  color:
-                    subMode === "webhook"
-                      ? "var(--p-accent)"
-                      : "var(--p-muted)",
-                }}
-              >
-                Webhook
-              </button>
-            </div>
-          </div>
-
-          {subscribed ? (
-            <div
-              role="status"
-              className="rounded-[4px] border px-4 py-3 text-[14px]"
-              style={{
-                borderColor: "var(--st-up-line)",
-                backgroundColor: "var(--st-up-bg)",
-                color: "var(--st-up)",
-              }}
-            >
-              Subscribed. Future incident notices will be delivered via{" "}
-              {subMode === "webhook" ? "JSON webhook" : "email"}.
-            </div>
-          ) : subMode === "email" ? (
-            <form
-              onSubmit={handleSubscribe}
-              className="flex flex-col gap-3 sm:flex-row sm:items-end"
-            >
-              <div className="flex-1">
-                <label htmlFor="sub-email" className="pg-label">
-                  Email address
-                </label>
-                <input
-                  id="sub-email"
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@company.com"
-                  className="pg-input"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="pg-btn pg-btn--primary"
-              >
-                <span>{submitting ? "Subscribing" : "Subscribe"}</span>
-                <ArrowGlyph />
-              </button>
-            </form>
-          ) : (
-            <form onSubmit={handleSubscribe} className="space-y-3">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label htmlFor="sub-webhook-url" className="pg-label">
-                    Webhook URL (HTTPS)
-                  </label>
-                  <input
-                    id="sub-webhook-url"
-                    type="url"
-                    required
-                    value={webhookUrl}
-                    onChange={(e) => setWebhookUrl(e.target.value)}
-                    placeholder="https://ops.example.com/uptime-events"
-                    className="pg-input font-mono"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="sub-webhook-secret" className="pg-label">
-                    HMAC signing secret (optional)
-                  </label>
-                  <input
-                    id="sub-webhook-secret"
-                    type="text"
-                    value={webhookSecret}
-                    onChange={(e) => setWebhookSecret(e.target.value)}
-                    placeholder="X-Uptime-Signature header key"
-                    className="pg-input font-mono"
-                  />
-                </div>
-              </div>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="pg-btn pg-btn--primary"
-              >
-                <span>
-                  {submitting ? "Subscribing" : "Subscribe webhook"}
-                </span>
-                <ArrowGlyph />
-              </button>
-            </form>
-          )}
-          {subErr && (
-            <p
-              role="alert"
-              className="text-[13px]"
-              style={{ color: "var(--st-down)" }}
-            >
-              {subErr}
-            </p>
-          )}
-        </section>
-
-        {/* Recent Incidents */}
-        {data.recent_incidents.length > 0 && (
-          <section
-            aria-labelledby="public-past-incidents"
-            className="space-y-3"
-          >
-            <h2 id="public-past-incidents" className="text-[18px] font-medium">
-              Past incidents (30 days)
-            </h2>
-            <div className="pg-panel divide-y overflow-hidden">
-              {data.recent_incidents.map((inc) => (
-                <article
-                  key={inc.id}
-                  className="p-5"
-                  style={{ borderColor: "var(--p-line)" }}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-[15px] font-medium">{inc.title}</h3>
-                    <span
-                      className="font-mono text-[13px]"
-                      style={{ color: "var(--st-up)" }}
-                    >
-                      Resolved
-                    </span>
-                  </div>
-                  {inc.cause && (
-                    <p
-                      className="mt-1.5 text-[14px]"
-                      style={{ color: "var(--p-muted)" }}
-                    >
-                      {inc.cause}
-                    </p>
-                  )}
-                  <p
-                    className="mt-2 font-mono text-[12px]"
-                    style={{ color: "var(--p-muted)" }}
-                  >
-                    {new Date(inc.started_at).toLocaleString()} —{" "}
-                    {inc.resolved_at
-                      ? new Date(inc.resolved_at).toLocaleString()
-                      : ""}
-                  </p>
-                </article>
-              ))}
-            </div>
-          </section>
-        )}
-
-        <footer
-          className="space-y-2 border-t pt-6 text-center text-[13px]"
-          style={{ borderColor: "var(--p-line)", color: "var(--p-muted)" }}
-        >
-          {data.footer_text && <p>{data.footer_text}</p>}
-          {!data.hide_powered_by && (
-            <div className="flex items-center justify-center gap-2">
-              <BrandMark size={16} />
-              <span>Monitored with Uptime</span>
-            </div>
-          )}
-        </footer>
+        {summaryBlock}
+        {kpis}
+        {activeBlock}
+        {sectionsBlock}
+        {history}
+        {subscribe}
       </main>
+
+      {footer}
     </div>
   );
 }

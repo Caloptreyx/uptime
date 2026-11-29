@@ -1,5 +1,5 @@
-import { KeyRound, ShieldCheck } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Eye, EyeOff, KeyRound, ShieldCheck } from "lucide-react";
+import { type ReactNode, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowGlyph, BrandMark } from "../components/BrandMark";
 import { type AuthProvidersResponse, api } from "../lib/api";
@@ -7,9 +7,9 @@ import { authClient } from "../lib/auth-client";
 
 const CAPABILITIES = [
   {
-    code: "16 protocols",
+    code: "17 monitor types",
     detail:
-      "HTTP(S), multi-step synthetic, TCP/UDP, ICMP, gRPC, DNS, TLS, RDAP, heartbeats, and 4 game server engines.",
+      "HTTP(S), keyword and JSON checks, multi-step synthetic, TCP/UDP, ICMP, gRPC, DNS, TLS and domain expiry, heartbeats, status feeds and 4 game server engines.",
   },
   {
     code: "WebSocket sync",
@@ -19,9 +19,26 @@ const CAPABILITIES = [
   {
     code: "Region quorum",
     detail:
-      "Multi-region confirmation, scheduled maintenance suppression, and Prometheus metrics built in.",
+      "Multi-region confirmation, scheduled maintenance suppression and Prometheus metrics built in.",
   },
 ];
+
+function FormError({ children, id }: { children: ReactNode; id?: string }) {
+  return (
+    <div
+      id={id}
+      role="alert"
+      className="rounded-[4px] border px-3.5 py-2.5 text-[14px] leading-[1.5]"
+      style={{
+        borderColor: "var(--st-down-line)",
+        backgroundColor: "var(--st-down-bg)",
+        color: "var(--st-down)",
+      }}
+    >
+      {children}
+    </div>
+  );
+}
 
 export function AuthPage({
   mode,
@@ -34,7 +51,9 @@ export function AuthPage({
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [ssoPending, setSsoPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // OIDC / Social providers discovered from auth service
@@ -57,6 +76,11 @@ export function AuthPage({
       })
       .catch(() => {});
   }, []);
+
+  // Clear a stale error when switching between sign in and register.
+  useEffect(() => {
+    setError(null);
+  }, [mode]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -127,6 +151,7 @@ export function AuthPage({
 
   const handleSsoSignIn = async (providerId: string) => {
     setError(null);
+    setSsoPending(providerId);
     try {
       const res = await authClient.signIn.social({
         provider: providerId,
@@ -134,110 +159,63 @@ export function AuthPage({
       });
       if (res.error) {
         setError(res.error.message || `SSO sign-in failed (${providerId})`);
+        setSsoPending(null);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "SSO redirect failed");
+      setSsoPending(null);
     }
   };
 
+  const isRegister = mode === "register";
+  const errorId = "auth-error";
+
   return (
     <div
-      className="min-h-screen lg:grid lg:grid-cols-[1.15fr_1fr]"
+      className="flex min-h-[100dvh] flex-col lg:grid lg:grid-cols-[1.1fr_1fr]"
       style={{ backgroundColor: "var(--p-bg)", color: "var(--p-ink)" }}
     >
-      {/* Left editorial & telemetry column */}
-      <section
-        className="flex flex-col justify-between border-b px-6 py-8 sm:px-10 lg:border-b-0 lg:border-r lg:px-14 lg:py-12"
-        style={{ borderColor: "var(--p-line)" }}
-      >
-        <div className="flex items-center gap-3">
+      {/* Authentication surface: first on mobile, right column on desktop */}
+      <main className="order-1 flex flex-1 flex-col px-5 pb-10 pt-6 sm:px-10 lg:order-2 lg:items-center lg:justify-center lg:px-14 lg:py-12">
+        <div className="mb-8 flex items-center gap-3 lg:hidden">
           <BrandMark size={28} />
-          <span className="text-[18px] font-medium tracking-[-0.02em]">
-            Uptime
-          </span>
+          <span className="text-[18px] font-medium tracking-[-0.02em]">Uptime</span>
         </div>
 
-        <div className="pg-enter my-10 max-w-[540px] lg:my-0">
-          <h1 className="text-[32px] leading-[1.08] tracking-[-0.04em] sm:text-[42px]">
-            Distributed uptime monitoring for ops teams.
-          </h1>
-          <p
-            className="mt-4 max-w-[46ch] text-[16px] leading-[1.6]"
-            style={{ color: "var(--p-muted)" }}
-          >
-            Self-hosted Rust probes, TimescaleDB latency history, and public
-            status pages in one workspace.
-          </p>
-
-          <dl
-            className="mt-9 divide-y border-t border-b"
-            style={{ borderColor: "var(--p-line)" }}
-          >
-            {CAPABILITIES.map((cap) => (
-              <div
-                key={cap.code}
-                className="grid grid-cols-1 gap-1.5 py-4 sm:grid-cols-[140px_1fr] sm:gap-4"
-                style={{ borderColor: "var(--p-line)" }}
-              >
-                <dt
-                  className="font-mono text-[13px] font-medium"
-                  style={{ color: "var(--p-accent)" }}
-                >
-                  {cap.code}
-                </dt>
-                <dd
-                  className="m-0 text-[14px] leading-[1.55]"
-                  style={{ color: "var(--p-muted)" }}
-                >
-                  {cap.detail}
-                </dd>
-              </div>
-            ))}
-          </dl>
-        </div>
-
-        <div
-          className="hidden font-mono text-[13px] lg:block"
-          style={{ color: "var(--p-muted)" }}
-        >
-          PostgreSQL + TimescaleDB · Better Auth RBAC + OIDC/2FA · Axum WebSocket
-          Hub
-        </div>
-      </section>
-
-      {/* Right authentication surface */}
-      <main className="flex items-center justify-center px-6 py-10 sm:px-10 lg:px-14">
-        <div className="pg-panel w-full max-w-[420px] p-7 sm:p-8">
+        <div className="pg-panel mx-auto w-full max-w-[440px] p-6 sm:p-8 lg:mx-0">
           {needsTwoFactor ? (
             <>
               <div
-                className="mb-3 inline-flex items-center gap-2 font-mono text-[13px]"
+                className="mb-3 inline-flex items-center gap-2 text-[13px] font-medium"
                 style={{ color: "var(--p-accent)" }}
               >
-                <ShieldCheck className="h-4 w-4" />
+                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
                 <span>Two-factor verification</span>
               </div>
-              <h2 className="text-[24px] leading-[1.15] tracking-[-0.03em]">
-                {useBackupCode
-                  ? "Enter a backup code"
-                  : "Enter authenticator code"}
-              </h2>
+              <h1 className="text-[24px] leading-[1.15] tracking-[-0.03em]">
+                {useBackupCode ? "Enter a backup code" : "Enter authenticator code"}
+              </h1>
               <p
                 className="mt-2 text-[14px] leading-[1.55]"
                 style={{ color: "var(--p-muted)" }}
               >
                 {useBackupCode
-                  ? "Use one of your saved single-use recovery codes to complete sign-in."
-                  : "Open your TOTP authenticator app and enter the 6-digit code for Uptime."}
+                  ? "Use one of your saved single-use recovery codes to finish signing in."
+                  : "Open your authenticator app and enter the 6-digit code for Uptime."}
               </p>
 
-              <form onSubmit={handleVerifyTwoFactor} className="mt-6 space-y-4">
+              <form
+                onSubmit={handleVerifyTwoFactor}
+                className="mt-6 space-y-4"
+                aria-busy={loading}
+              >
                 <div>
                   <label htmlFor="auth-totp" className="pg-label">
                     {useBackupCode ? "Recovery code" : "6-digit code"}
                   </label>
                   <input
                     id="auth-totp"
+                    name="code"
                     type="text"
                     required
                     autoFocus
@@ -246,52 +224,39 @@ export function AuthPage({
                     value={totpCode}
                     onChange={(e) => setTotpCode(e.target.value)}
                     placeholder={useBackupCode ? "xxxx-xxxx" : "123456"}
+                    aria-invalid={error ? true : undefined}
+                    aria-describedby={error ? errorId : undefined}
                     className="pg-input font-mono text-[16px] tracking-[0.14em]"
                   />
                 </div>
 
-                <label className="flex items-center gap-2.5 text-[14px]">
+                <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5 text-[14px]">
                   <input
                     type="checkbox"
                     checked={trustDevice}
                     onChange={(e) => setTrustDevice(e.target.checked)}
-                    className="h-4 w-4 accent-[#c6f19d]"
+                    className="h-4 w-4 accent-[var(--p-action)]"
                   />
                   <span style={{ color: "var(--p-muted)" }}>
                     Trust this device for 30 days
                   </span>
                 </label>
 
-                {error && (
-                  <div
-                    role="alert"
-                    className="rounded-[4px] border px-3.5 py-2.5 text-[14px]"
-                    style={{
-                      borderColor: "var(--st-down-line)",
-                      backgroundColor: "var(--st-down-bg)",
-                      color: "var(--st-down)",
-                    }}
-                  >
-                    {error}
-                  </div>
-                )}
+                {error && <FormError id={errorId}>{error}</FormError>}
 
                 <button
                   type="submit"
                   disabled={loading}
                   className="pg-btn pg-btn--primary w-full"
                 >
-                  <span>{loading ? "Verifying..." : "Verify & sign in"}</span>
+                  <span>{loading ? "Verifying..." : "Verify and sign in"}</span>
                   {!loading && <ArrowGlyph />}
                 </button>
               </form>
 
               <div
-                className="mt-5 flex items-center justify-between border-t pt-4 text-[13px]"
-                style={{
-                  borderColor: "var(--p-line)",
-                  color: "var(--p-muted)",
-                }}
+                className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t pt-4 text-[14px]"
+                style={{ borderColor: "var(--p-line)" }}
               >
                 <button
                   type="button"
@@ -302,7 +267,7 @@ export function AuthPage({
                   }}
                   className="pg-link bg-transparent p-0"
                 >
-                  {useBackupCode ? "Use 6-digit TOTP" : "Use a backup code"}
+                  {useBackupCode ? "Use authenticator code" : "Use a backup code"}
                 </button>
                 <button
                   type="button"
@@ -311,7 +276,7 @@ export function AuthPage({
                     setTotpCode("");
                     setError(null);
                   }}
-                  className="bg-transparent p-0 hover:underline"
+                  className="bg-transparent p-0 text-[14px] hover:underline"
                   style={{ color: "var(--p-muted)" }}
                 >
                   Back to sign in
@@ -320,21 +285,19 @@ export function AuthPage({
             </>
           ) : (
             <>
-              <h2 className="text-[24px] leading-[1.15] tracking-[-0.03em]">
-                {mode === "register"
-                  ? "Create an account"
-                  : "Sign in to Uptime"}
-              </h2>
+              <h1 className="text-[24px] leading-[1.15] tracking-[-0.03em]">
+                {isRegister ? "Create your account" : "Sign in to Uptime"}
+              </h1>
               <p
                 className="mt-2 text-[14px] leading-[1.55]"
                 style={{ color: "var(--p-muted)" }}
               >
-                {mode === "register"
-                  ? "The first registered user becomes the instance Server Admin and Default Workspace Owner."
-                  : "Enter your workspace credentials to access monitors, probes, and incidents."}
+                {isRegister
+                  ? "The first account on this instance becomes the server admin and owns the default workspace."
+                  : "Use your workspace credentials to reach monitors, probes and incidents."}
               </p>
 
-              {/* OIDC / SSO / Social Sign-In Buttons when configured */}
+              {/* OIDC / SSO / social sign-in when configured */}
               {providers.length > 0 && (
                 <div className="mt-6 space-y-2.5">
                   {providers.map((p) => (
@@ -342,41 +305,53 @@ export function AuthPage({
                       key={p.id}
                       type="button"
                       onClick={() => handleSsoSignIn(p.id)}
-                      className="pg-btn pg-btn--secondary w-full justify-center"
+                      disabled={ssoPending !== null}
+                      aria-busy={ssoPending === p.id}
+                      className="pg-btn pg-btn--secondary w-full"
                     >
-                      <KeyRound className="h-4 w-4" />
-                      <span>Continue with {p.name}</span>
+                      <KeyRound className="h-4 w-4" aria-hidden="true" />
+                      <span>
+                        {ssoPending === p.id
+                          ? `Redirecting to ${p.name}...`
+                          : `Continue with ${p.name}`}
+                      </span>
                     </button>
                   ))}
                   {passwordEnabled && (
-                    <div className="relative py-2">
-                      <div
-                        className="border-t"
-                        style={{ borderColor: "var(--p-line)" }}
-                      />
+                    <div
+                      className="flex items-center gap-3 pt-2 text-[13px]"
+                      style={{ color: "var(--p-muted)" }}
+                    >
                       <span
-                        className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 px-3 font-mono text-[12px]"
-                        style={{
-                          backgroundColor: "var(--p-surface)",
-                          color: "var(--p-muted)",
-                        }}
-                      >
-                        or with email
-                      </span>
+                        className="h-px flex-1"
+                        style={{ backgroundColor: "var(--p-line)" }}
+                        aria-hidden="true"
+                      />
+                      <span>or</span>
+                      <span
+                        className="h-px flex-1"
+                        style={{ backgroundColor: "var(--p-line)" }}
+                        aria-hidden="true"
+                      />
                     </div>
                   )}
                 </div>
               )}
 
               {passwordEnabled && (
-                <form onSubmit={handleSubmit} className="mt-5 space-y-4">
-                  {mode === "register" && (
+                <form
+                  onSubmit={handleSubmit}
+                  className={`${providers.length > 0 ? "mt-4" : "mt-6"} space-y-4`}
+                  aria-busy={loading}
+                >
+                  {isRegister && (
                     <div>
                       <label htmlFor="auth-name" className="pg-label">
                         Full name
                       </label>
                       <input
                         id="auth-name"
+                        name="name"
                         type="text"
                         required
                         autoComplete="name"
@@ -394,12 +369,16 @@ export function AuthPage({
                     </label>
                     <input
                       id="auth-email"
+                      name="email"
                       type="email"
                       required
                       autoComplete="email"
+                      inputMode="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="ops@company.example"
+                      aria-invalid={error ? true : undefined}
+                      aria-describedby={error ? errorId : undefined}
                       className="pg-input"
                     />
                   </div>
@@ -408,36 +387,50 @@ export function AuthPage({
                     <label htmlFor="auth-password" className="pg-label">
                       Password
                     </label>
-                    <input
-                      id="auth-password"
-                      type="password"
-                      required
-                      minLength={8}
-                      autoComplete={
-                        mode === "register"
-                          ? "new-password"
-                          : "current-password"
-                      }
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Minimum 8 characters"
-                      className="pg-input"
-                    />
+                    <div className="relative">
+                      <input
+                        id="auth-password"
+                        name="password"
+                        type={showPassword ? "text" : "password"}
+                        required
+                        minLength={8}
+                        autoComplete={isRegister ? "new-password" : "current-password"}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        aria-invalid={error ? true : undefined}
+                        aria-describedby={
+                          [isRegister ? "auth-password-hint" : null, error ? errorId : null]
+                            .filter(Boolean)
+                            .join(" ") || undefined
+                        }
+                        className="pg-input pr-12"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        aria-pressed={showPassword}
+                        aria-label={showPassword ? "Hide password" : "Show password"}
+                        className="pg-icon-btn absolute right-1 top-1/2 -translate-y-1/2"
+                      >
+                        {showPassword ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
+                    {isRegister && (
+                      <p
+                        id="auth-password-hint"
+                        className="mt-1.5 text-[13px]"
+                        style={{ color: "var(--p-muted)" }}
+                      >
+                        At least 8 characters.
+                      </p>
+                    )}
                   </div>
 
-                  {error && (
-                    <div
-                      role="alert"
-                      className="rounded-[4px] border px-3.5 py-2.5 text-[14px]"
-                      style={{
-                        borderColor: "var(--st-down-line)",
-                        backgroundColor: "var(--st-down-bg)",
-                        color: "var(--st-down)",
-                      }}
-                    >
-                      {error}
-                    </div>
-                  )}
+                  {error && <FormError id={errorId}>{error}</FormError>}
 
                   <button
                     type="submit"
@@ -446,8 +439,10 @@ export function AuthPage({
                   >
                     <span>
                       {loading
-                        ? "Working..."
-                        : mode === "register"
+                        ? isRegister
+                          ? "Creating account..."
+                          : "Signing in..."
+                        : isRegister
                           ? "Create account"
                           : "Sign in"}
                     </span>
@@ -457,56 +452,87 @@ export function AuthPage({
               )}
 
               {!passwordEnabled && error && (
-                <div
-                  role="alert"
-                  className="mt-4 rounded-[4px] border px-3.5 py-2.5 text-[14px]"
-                  style={{
-                    borderColor: "var(--st-down-line)",
-                    backgroundColor: "var(--st-down-bg)",
-                    color: "var(--st-down)",
-                  }}
-                >
-                  {error}
+                <div className="mt-4">
+                  <FormError id={errorId}>{error}</FormError>
                 </div>
               )}
 
               {passwordEnabled && (
-                <div
+                <p
                   className="mt-6 border-t pt-5 text-center text-[14px]"
                   style={{
                     borderColor: "var(--p-line)",
                     color: "var(--p-muted)",
                   }}
                 >
-                  {mode === "register" ? (
-                    <>
-                      Already have an account?{" "}
-                      <button
-                        type="button"
-                        onClick={() => navigate("/login")}
-                        className="pg-link bg-transparent p-0"
-                      >
-                        Sign in
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      Need a workspace account?{" "}
-                      <button
-                        type="button"
-                        onClick={() => navigate("/register")}
-                        className="pg-link bg-transparent p-0"
-                      >
-                        Create account
-                      </button>
-                    </>
-                  )}
-                </div>
+                  {isRegister ? "Already have an account?" : "Need a workspace account?"}{" "}
+                  <button
+                    type="button"
+                    onClick={() => navigate(isRegister ? "/login" : "/register")}
+                    className="pg-link bg-transparent p-0"
+                  >
+                    {isRegister ? "Sign in" : "Create account"}
+                  </button>
+                </p>
               )}
             </>
           )}
         </div>
       </main>
+
+      {/* Product summary: below the form on mobile, left column on desktop */}
+      <section
+        aria-label="About Uptime"
+        className="order-2 border-t px-5 py-10 sm:px-10 lg:order-1 lg:flex lg:flex-col lg:border-r lg:border-t-0 lg:px-14 lg:py-12"
+        style={{
+          borderColor: "var(--p-line)",
+          backgroundColor: "color-mix(in srgb, var(--p-surface) 40%, var(--p-bg))",
+        }}
+      >
+        <div className="hidden items-center gap-3 lg:flex">
+          <BrandMark size={28} />
+          <span className="text-[18px] font-medium tracking-[-0.02em]">Uptime</span>
+        </div>
+
+        <div className="max-w-[520px] lg:my-auto">
+          <h2 className="text-[24px] leading-[1.12] tracking-[-0.035em] sm:text-[36px]">
+            Distributed uptime monitoring for ops teams.
+          </h2>
+          <p
+            className="mt-4 max-w-[46ch] text-[15px] leading-[1.6] sm:text-[16px]"
+            style={{ color: "var(--p-muted)" }}
+          >
+            Self-hosted Rust probes, long-term latency history and public status
+            pages in one workspace.
+          </p>
+
+          <dl
+            className="mt-8 divide-y border-y"
+            style={{ borderColor: "var(--p-line)" }}
+          >
+            {CAPABILITIES.map((cap) => (
+              <div
+                key={cap.code}
+                className="grid grid-cols-1 gap-1 py-4 sm:grid-cols-[148px_1fr] sm:gap-4"
+                style={{ borderColor: "var(--p-line)" }}
+              >
+                <dt
+                  className="text-[14px] font-medium"
+                  style={{ color: "var(--p-accent)" }}
+                >
+                  {cap.code}
+                </dt>
+                <dd
+                  className="m-0 text-[14px] leading-[1.55]"
+                  style={{ color: "var(--p-muted)" }}
+                >
+                  {cap.detail}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      </section>
     </div>
   );
 }

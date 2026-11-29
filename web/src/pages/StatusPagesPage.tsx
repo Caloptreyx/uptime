@@ -1,20 +1,35 @@
 import {
   ArrowDown,
   ArrowUp,
+  Braces,
   CalendarClock,
   ExternalLink,
   Globe,
+  Image as ImageIcon,
   Layers,
   Lock,
   Mail,
+  MoreHorizontal,
   Palette,
   Plus,
+  RotateCw,
+  Rss,
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ArrowGlyph } from "../components/BrandMark";
+import { Dialog } from "../components/Dialog";
+import { EmptyState } from "../components/EmptyState";
+import { Menu } from "../components/Menu";
+import { PageHeader } from "../components/PageHeader";
 import {
   type MaintenanceItem,
   type MonitorGroupItem,
@@ -30,9 +45,24 @@ import {
   LAYOUT_THEMES,
 } from "../lib/status-themes";
 
+type LayoutId = "classic" | "signal" | "flat" | "spark";
+type BarStyleId = "bars" | "signal" | "blocks";
+type Tab = "pages" | "maintenance";
+
 function toLocalDatetimeInput(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function formatWhen(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+}
+
+function errText(err: unknown, fallback: string): string {
+  return err instanceof Error ? err.message : fallback;
 }
 
 interface DraftMonitorEntry {
@@ -48,41 +78,67 @@ interface DraftSection {
   monitors: DraftMonitorEntry[];
 }
 
-function BarStylePreview({ style }: { style: "bars" | "signal" | "blocks" }) {
-  const sample = [
-    "up",
-    "up",
-    "up",
-    "up",
-    "warn",
-    "up",
-    "up",
-    "up",
-    "down",
-    "up",
-    "up",
-    "up",
-    "up",
-    "up",
-  ];
-  const colorOf = (s: string) =>
-    s === "up"
-      ? "var(--st-up)"
-      : s === "warn"
-        ? "var(--st-warn)"
-        : "var(--st-down)";
+interface ConfirmRequest {
+  title: string;
+  body: ReactNode;
+  actionLabel: string;
+  run: () => Promise<void>;
+}
 
+const PRECISION_OPTIONS = [0, 1, 2, 3, 4, 5, 6];
+const BAR_DAY_OPTIONS = [30, 60, 90];
+
+const muted = { color: "var(--p-muted)" } as const;
+const lineBorder = { borderColor: "var(--p-line)" } as const;
+const checkboxStyle = { accentColor: "var(--p-action)" } as const;
+
+function statusDotColor(status: string | undefined): string {
+  if (status === "up") return "var(--st-up)";
+  if (status === "down") return "var(--st-down)";
+  if (status === "degraded") return "var(--st-warn)";
+  return "var(--p-muted)";
+}
+
+/* ------------------------------------------------------------------ */
+/* Previews for the appearance radio cards                             */
+/* ------------------------------------------------------------------ */
+
+const SAMPLE_BARS = [
+  "up",
+  "up",
+  "up",
+  "warn",
+  "up",
+  "up",
+  "up",
+  "down",
+  "up",
+  "up",
+  "up",
+  "up",
+] as const;
+
+function barColor(s: (typeof SAMPLE_BARS)[number]): string {
+  if (s === "up") return "var(--st-up)";
+  if (s === "warn") return "var(--st-warn)";
+  return "var(--st-down)";
+}
+
+function BarStylePreview({ style }: { style: BarStyleId }) {
   if (style === "signal") {
     return (
-      <div className="flex h-3 w-full overflow-hidden rounded-[3px]">
-        {sample.map((s, idx) => (
+      <div
+        aria-hidden="true"
+        className="flex h-4 w-full overflow-hidden rounded-[3px]"
+      >
+        {SAMPLE_BARS.map((s, idx) => (
           <span
             key={idx}
             className="h-full flex-1"
             style={{
-              backgroundColor: colorOf(s),
+              backgroundColor: barColor(s),
               borderLeft:
-                idx > 0 && sample[idx - 1] !== s
+                idx > 0 && SAMPLE_BARS[idx - 1] !== s
                   ? "1px solid var(--p-bg)"
                   : undefined,
             }}
@@ -93,48 +149,580 @@ function BarStylePreview({ style }: { style: "bars" | "signal" | "blocks" }) {
   }
   if (style === "blocks") {
     return (
-      <div className="flex h-3 w-full gap-[2px]">
-        {sample.map((s, idx) => (
+      <div aria-hidden="true" className="flex h-4 w-full gap-[2px]">
+        {SAMPLE_BARS.map((s, idx) => (
           <span
             key={idx}
             className="h-full flex-1 rounded-[1px]"
-            style={{ backgroundColor: colorOf(s) }}
+            style={{ backgroundColor: barColor(s) }}
           />
         ))}
       </div>
     );
   }
   return (
-    <div className="flex h-3.5 w-full gap-[3px]">
-      {sample.map((s, idx) => (
+    <div aria-hidden="true" className="flex h-4 w-full gap-[3px]">
+      {SAMPLE_BARS.map((s, idx) => (
         <span
           key={idx}
           className="h-full flex-1 rounded-[2px]"
-          style={{ backgroundColor: colorOf(s) }}
+          style={{ backgroundColor: barColor(s) }}
         />
       ))}
     </div>
   );
 }
 
+function MiniBars({ count = 10 }: { count?: number }) {
+  return (
+    <span className="flex h-1.5 gap-[1px]">
+      {Array.from({ length: count }, (_, i) => (
+        <span
+          key={i}
+          className="flex-1 rounded-[1px]"
+          style={{
+            backgroundColor: "var(--st-up)",
+            opacity: i === count - 3 ? 0.35 : 0.75,
+          }}
+        />
+      ))}
+    </span>
+  );
+}
+
+const schematicInk = {
+  backgroundColor: "color-mix(in srgb, var(--p-ink) 28%, transparent)",
+};
+const schematicBox = {
+  borderColor: "var(--p-line-strong)",
+  backgroundColor: "var(--p-surface-2)",
+};
+
+/** Tiny drawn schematic of a public page layout. */
+function LayoutSchematic({ id }: { id: LayoutId }) {
+  let body: ReactNode;
+  if (id === "signal") {
+    body = (
+      <>
+        <span
+          className="flex items-center gap-1 rounded-[2px] border px-1 py-0.5"
+          style={schematicBox}
+        >
+          <span
+            className="h-1.5 w-1.5 rounded-full"
+            style={{ backgroundColor: "var(--st-up)" }}
+          />
+          <span className="h-1 w-1/2 rounded-[1px]" style={schematicInk} />
+        </span>
+        {[0, 1, 2].map((i) => (
+          <span key={i} className="flex items-center gap-1 px-1">
+            <span
+              className="h-1 w-1 rounded-full"
+              style={{ backgroundColor: "var(--st-up)" }}
+            />
+            <span className="h-1 w-1/3 rounded-[1px]" style={schematicInk} />
+            <span className="ml-auto w-1/3">
+              <MiniBars count={6} />
+            </span>
+          </span>
+        ))}
+      </>
+    );
+  } else if (id === "flat") {
+    body = [0, 1, 2].map((i) => (
+      <span
+        key={i}
+        className="flex flex-col gap-1 border-t pt-1"
+        style={{ borderColor: "var(--p-line-strong)" }}
+      >
+        <span className="h-1 w-1/3 rounded-[1px]" style={schematicInk} />
+        <MiniBars count={14} />
+      </span>
+    ));
+  } else if (id === "spark") {
+    body = (
+      <>
+        <span className="grid grid-cols-3 gap-1">
+          {[0, 1, 2].map((i) => (
+            <span
+              key={i}
+              className="h-3 rounded-[2px] border"
+              style={schematicBox}
+            />
+          ))}
+        </span>
+        <span className="grid grid-cols-2 gap-1">
+          {[0, 1, 2, 3].map((i) => (
+            <span
+              key={i}
+              className="flex flex-col gap-0.5 rounded-[2px] border p-0.5"
+              style={schematicBox}
+            >
+              <span className="h-1 w-1/2 rounded-[1px]" style={schematicInk} />
+              <MiniBars count={6} />
+            </span>
+          ))}
+        </span>
+      </>
+    );
+  } else {
+    body = [0, 1].map((i) => (
+      <span
+        key={i}
+        className="flex flex-col gap-1 rounded-[2px] border p-1"
+        style={schematicBox}
+      >
+        <span className="h-1 w-1/3 rounded-[1px]" style={schematicInk} />
+        <MiniBars count={14} />
+      </span>
+    ));
+  }
+  return (
+    <span
+      aria-hidden="true"
+      className="flex h-[76px] flex-col gap-1 overflow-hidden rounded-[4px] border p-1.5"
+      style={{ ...lineBorder, backgroundColor: "var(--p-surface)" }}
+    >
+      <span className="h-1.5 w-2/5 shrink-0 rounded-[1px]" style={schematicInk} />
+      {body}
+    </span>
+  );
+}
+
+/** Miniature page painted in the palette's own background, surface and accent. */
+function PalettePreview({ id }: { id: string }) {
+  const ct = COLOR_THEMES.find((c) => c.id === id) ?? COLOR_THEMES[0];
+  return (
+    <span
+      aria-hidden="true"
+      className="flex h-[76px] flex-col gap-1.5 overflow-hidden rounded-[4px] border p-2"
+      style={{ ...lineBorder, backgroundColor: ct.bg }}
+    >
+      <span
+        className="h-1.5 w-2/5 rounded-[1px]"
+        style={{ backgroundColor: ct.ink, opacity: 0.85 }}
+      />
+      <span
+        className="flex flex-1 flex-col justify-center gap-1.5 rounded-[3px] px-1.5"
+        style={{ backgroundColor: ct.surface }}
+      >
+        <span
+          className="h-1 w-1/3 rounded-[1px]"
+          style={{ backgroundColor: ct.ink, opacity: 0.45 }}
+        />
+        <span className="flex h-2 gap-[2px]">
+          {Array.from({ length: 12 }, (_, i) => (
+            <span
+              key={i}
+              className="flex-1 rounded-[1px]"
+              style={{ backgroundColor: ct.accent }}
+            />
+          ))}
+        </span>
+      </span>
+    </span>
+  );
+}
+
+function RadioCard({
+  name,
+  value,
+  checked,
+  onSelect,
+  label,
+  description,
+  preview,
+}: {
+  name: string;
+  value: string;
+  checked: boolean;
+  onSelect: () => void;
+  label: string;
+  description: string;
+  preview: ReactNode;
+}) {
+  return (
+    <label
+      className={`flex cursor-pointer flex-col gap-2.5 rounded-[6px] border p-2.5 transition-colors has-[:focus-visible]:[outline:2px_solid_var(--p-action)] has-[:focus-visible]:[outline-offset:2px] ${
+        checked
+          ? "border-[color:var(--p-accent)] bg-[var(--p-active)]"
+          : "border-[color:var(--p-line)] bg-[var(--p-bg)] hover:border-[color:var(--p-line-strong)]"
+      }`}
+    >
+      <input
+        type="radio"
+        name={name}
+        value={value}
+        checked={checked}
+        onChange={onSelect}
+        className="sr-only"
+      />
+      {preview}
+      <span className="flex items-start justify-between gap-2 px-0.5">
+        <span className="min-w-0">
+          <span className="block text-[14px] font-medium leading-snug">
+            {label}
+          </span>
+          <span
+            className="mt-0.5 block text-[13px] leading-snug"
+            style={muted}
+          >
+            {description}
+          </span>
+        </span>
+        <span
+          aria-hidden="true"
+          className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border"
+          style={{
+            borderColor: checked ? "var(--p-accent)" : "var(--p-line-strong)",
+          }}
+        >
+          {checked && (
+            <span
+              className="h-2 w-2 rounded-full"
+              style={{ backgroundColor: "var(--p-accent)" }}
+            />
+          )}
+        </span>
+      </span>
+    </label>
+  );
+}
+
+function RadioCardGroup({
+  id,
+  label,
+  className,
+  children,
+}: {
+  id: string;
+  label: string;
+  className: string;
+  children: ReactNode;
+}) {
+  return (
+    <div>
+      <div id={`${id}-label`} className="pg-label">
+        {label}
+      </div>
+      <div
+        role="radiogroup"
+        aria-labelledby={`${id}-label`}
+        className={`grid gap-2.5 ${className}`}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** Layout, palette and bar style pickers, shared by the create form and the editor. */
+function AppearancePickers({
+  idPrefix,
+  layout,
+  onLayout,
+  palette,
+  onPalette,
+  barStyle,
+  onBarStyle,
+}: {
+  idPrefix: string;
+  layout: LayoutId;
+  onLayout: (v: LayoutId) => void;
+  palette: string;
+  onPalette: (v: string) => void;
+  barStyle: BarStyleId;
+  onBarStyle: (v: BarStyleId) => void;
+}) {
+  return (
+    <div className="space-y-5">
+      <RadioCardGroup
+        id={`${idPrefix}-layout`}
+        label="Page layout"
+        className="grid-cols-2 lg:grid-cols-4"
+      >
+        {LAYOUT_THEMES.map((lt) => (
+          <RadioCard
+            key={lt.id}
+            name={`${idPrefix}-layout`}
+            value={lt.id}
+            checked={layout === lt.id}
+            onSelect={() => onLayout(lt.id)}
+            label={lt.label}
+            description={lt.summary}
+            preview={<LayoutSchematic id={lt.id} />}
+          />
+        ))}
+      </RadioCardGroup>
+      <RadioCardGroup
+        id={`${idPrefix}-palette`}
+        label="Color palette"
+        className="grid-cols-2 lg:grid-cols-4"
+      >
+        {COLOR_THEMES.map((ct) => (
+          <RadioCard
+            key={ct.id}
+            name={`${idPrefix}-palette`}
+            value={ct.id}
+            checked={palette === ct.id}
+            onSelect={() => onPalette(ct.id)}
+            label={ct.label}
+            description={ct.description}
+            preview={<PalettePreview id={ct.id} />}
+          />
+        ))}
+      </RadioCardGroup>
+      <RadioCardGroup
+        id={`${idPrefix}-bars`}
+        label="Uptime bar style"
+        className="grid-cols-1 sm:grid-cols-3"
+      >
+        {BAR_STYLES.map((bs) => (
+          <RadioCard
+            key={bs.id}
+            name={`${idPrefix}-bars`}
+            value={bs.id}
+            checked={barStyle === bs.id}
+            onSelect={() => onBarStyle(bs.id)}
+            label={bs.label}
+            description={bs.summary}
+            preview={
+              <span
+                className="flex h-[44px] items-center rounded-[4px] border px-2.5"
+                style={{ ...lineBorder, backgroundColor: "var(--p-surface)" }}
+              >
+                <BarStylePreview style={bs.id} />
+              </span>
+            }
+          />
+        ))}
+      </RadioCardGroup>
+    </div>
+  );
+}
+
+function RangeAndPrecisionFields({
+  idPrefix,
+  barDays,
+  onBarDays,
+  precision,
+  onPrecision,
+}: {
+  idPrefix: string;
+  barDays: number;
+  onBarDays: (v: number) => void;
+  precision: number;
+  onPrecision: (v: number) => void;
+}) {
+  return (
+    <>
+      <div>
+        <label htmlFor={`${idPrefix}-bar-days`} className="pg-label">
+          History range
+        </label>
+        <select
+          id={`${idPrefix}-bar-days`}
+          value={barDays}
+          onChange={(e) => onBarDays(Number(e.target.value))}
+          className="pg-select"
+        >
+          {BAR_DAY_OPTIONS.map((d) => (
+            <option key={d} value={d}>
+              {d} days
+            </option>
+          ))}
+        </select>
+      </div>
+      <div>
+        <label htmlFor={`${idPrefix}-precision`} className="pg-label">
+          Uptime decimals
+        </label>
+        <select
+          id={`${idPrefix}-precision`}
+          value={precision}
+          onChange={(e) => onPrecision(Number(e.target.value))}
+          className="pg-select"
+        >
+          {PRECISION_OPTIONS.map((n) => (
+            <option key={n} value={n}>
+              {n} ({(100).toFixed(n)}%)
+            </option>
+          ))}
+        </select>
+      </div>
+    </>
+  );
+}
+
+function FormSection({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description?: string;
+  children: ReactNode;
+}) {
+  return (
+    <section
+      className="space-y-4 border-t pt-5 first:border-t-0 first:pt-0"
+      style={lineBorder}
+    >
+      <div>
+        <h3 className="text-[15px] font-medium">{title}</h3>
+        {description && (
+          <p className="mt-0.5 text-[14px]" style={muted}>
+            {description}
+          </p>
+        )}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function InlineError({ children }: { children: ReactNode }) {
+  return (
+    <p role="alert" className="text-[14px]" style={{ color: "var(--st-down)" }}>
+      {children}
+    </p>
+  );
+}
+
+function CheckboxRow({
+  checked,
+  onChange,
+  disabled,
+  children,
+  tone,
+}: {
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  disabled?: boolean;
+  children: ReactNode;
+  tone?: string;
+}) {
+  return (
+    <label
+      className={`flex min-h-[32px] items-center gap-2.5 text-[14px] ${disabled ? "cursor-not-allowed" : "cursor-pointer"}`}
+      style={{
+        color: disabled ? "var(--p-muted)" : (tone ?? "var(--p-ink)"),
+      }}
+    >
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+        className="h-4 w-4 shrink-0"
+        style={checkboxStyle}
+      />
+      <span>{children}</span>
+    </label>
+  );
+}
+
+function ListSkeleton() {
+  return (
+    <div className="pg-panel" aria-busy="true" aria-label="Loading status pages">
+      {[0, 1, 2].map((i) => (
+        <div
+          key={i}
+          className="flex flex-col gap-3 border-t p-5 first:border-t-0 lg:flex-row lg:items-center lg:justify-between"
+          style={lineBorder}
+        >
+          <div className="space-y-2.5">
+            <div className="pg-skeleton h-4 w-48" />
+            <div className="pg-skeleton h-3.5 w-64" />
+            <div className="flex gap-2">
+              <div className="pg-skeleton h-5 w-24" />
+              <div className="pg-skeleton h-5 w-28" />
+              <div className="pg-skeleton h-5 w-20" />
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <div className="pg-skeleton h-9 w-24" />
+            <div className="pg-skeleton h-9 w-24" />
+            <div className="pg-skeleton h-9 w-32" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+type WindowState = "active" | "scheduled" | "finished";
+
+function windowState(mw: MaintenanceItem, nowMs: number): WindowState {
+  const startMs = new Date(mw.starts_at).getTime();
+  const endMs = new Date(mw.ends_at).getTime();
+  if (nowMs >= startMs && nowMs <= endMs) return "active";
+  if (nowMs < startMs) return "scheduled";
+  return "finished";
+}
+
+function WindowStatePill({ state }: { state: WindowState }) {
+  const style =
+    state === "active"
+      ? {
+          color: "var(--st-info)",
+          borderColor: "var(--st-info-line)",
+          backgroundColor: "var(--st-info-bg)",
+        }
+      : state === "scheduled"
+        ? { color: "var(--p-ink)", borderColor: "var(--p-line-strong)" }
+        : { color: "var(--p-muted)", borderColor: "var(--p-line)" };
+  return (
+    <span className="pg-chip" style={style}>
+      {state === "active" && (
+        <span
+          aria-hidden="true"
+          className="h-1.5 w-1.5 rounded-full"
+          style={{ backgroundColor: "var(--st-info)" }}
+        />
+      )}
+      {state === "active"
+        ? "Active"
+        : state === "scheduled"
+          ? "Scheduled"
+          : "Finished"}
+    </span>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Page                                                                */
+/* ------------------------------------------------------------------ */
+
 export function StatusPagesPage() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const tab: Tab = location.hash === "#maintenance" ? "maintenance" : "pages";
+  const tabRefs = useRef<Record<Tab, HTMLButtonElement | null>>({
+    pages: null,
+    maintenance: null,
+  });
+
   const [pages, setPages] = useState<StatusPageItem[]>([]);
+  const [pagesLoaded, setPagesLoaded] = useState(false);
+  const [pagesErr, setPagesErr] = useState<string | null>(null);
   const [monitors, setMonitors] = useState<MonitorItem[]>([]);
   const [monitorGroups, setMonitorGroups] = useState<MonitorGroupItem[]>([]);
   const [maintenances, setMaintenances] = useState<MaintenanceItem[]>([]);
+  const [mwLoaded, setMwLoaded] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   // Create status page state
+  const [createOpen, setCreateOpen] = useState(false);
+  const createTitleRef = useRef<HTMLInputElement>(null);
+  const newPageBtnRef = useRef<HTMLButtonElement>(null);
   const [slug, setSlug] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [customDomain, setCustomDomain] = useState("");
   const [theme, setTheme] = useState("forest");
-  const [layoutTheme, setLayoutTheme] = useState<
-    "classic" | "signal" | "flat" | "spark"
-  >("classic");
-  const [barStyle, setBarStyle] = useState<"bars" | "signal" | "blocks">(
-    "bars",
-  );
+  const [layoutTheme, setLayoutTheme] = useState<LayoutId>("classic");
+  const [barStyle, setBarStyle] = useState<BarStyleId>("bars");
   const [barDays, setBarDays] = useState(90);
   const [createPassword, setCreatePassword] = useState("");
   const [createPrecision, setCreatePrecision] = useState(2);
@@ -143,12 +731,14 @@ export function StatusPagesPage() {
     {},
   );
   const [error, setError] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
 
   // Active panel state (only one open at a time for clarity)
   const [structurePage, setStructurePage] = useState<StatusPageItem | null>(
     null,
   );
   const [sections, setSections] = useState<DraftSection[]>([]);
+  const [structureBaseline, setStructureBaseline] = useState("");
   const [structureLoading, setStructureLoading] = useState(false);
   const [structureSaving, setStructureSaving] = useState(false);
   const [structureErr, setStructureErr] = useState<string | null>(null);
@@ -160,12 +750,8 @@ export function StatusPagesPage() {
   const [editDesc, setEditDesc] = useState("");
   const [editDomain, setEditDomain] = useState("");
   const [editTheme, setEditTheme] = useState("forest");
-  const [editLayoutTheme, setEditLayoutTheme] = useState<
-    "classic" | "signal" | "flat" | "spark"
-  >("classic");
-  const [editBarStyle, setEditBarStyle] = useState<
-    "bars" | "signal" | "blocks"
-  >("bars");
+  const [editLayoutTheme, setEditLayoutTheme] = useState<LayoutId>("classic");
+  const [editBarStyle, setEditBarStyle] = useState<BarStyleId>("bars");
   const [editBarDays, setEditBarDays] = useState(90);
   const [editSecCollapsible, setEditSecCollapsible] = useState(true);
   const [editSecCollapsed, setEditSecCollapsed] = useState(false);
@@ -180,10 +766,13 @@ export function StatusPagesPage() {
   const [editPrecision, setEditPrecision] = useState(2);
   const [editErr, setEditErr] = useState<string | null>(null);
   const [editSaved, setEditSaved] = useState(false);
+  const [editSaving, setEditSaving] = useState(false);
 
-  // Subscribers drawer state
+  // Subscribers panel state
   const [subsPage, setSubsPage] = useState<StatusPageItem | null>(null);
   const [subs, setSubs] = useState<SubscriberItem[]>([]);
+  const [subsLoading, setSubsLoading] = useState(false);
+  const [subsErr, setSubsErr] = useState<string | null>(null);
 
   // Maintenance window form state
   const [mwTitle, setMwTitle] = useState("");
@@ -198,23 +787,69 @@ export function StatusPagesPage() {
   const [mwMonitors, setMwMonitors] = useState<string[]>([]);
   const [mwNotify, setMwNotify] = useState(true);
   const [mwErr, setMwErr] = useState<string | null>(null);
+  const [mwSaving, setMwSaving] = useState(false);
+  const [mwNotice, setMwNotice] = useState<string | null>(null);
+
+  // Confirmation dialog for destructive actions
+  const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [confirmErr, setConfirmErr] = useState<string | null>(null);
 
   const load = () => {
-    api<StatusPageItem[]>("/api/v1/status-pages").then(setPages).catch(() => {});
+    api<StatusPageItem[]>("/api/v1/status-pages")
+      .then((list) => {
+        setPages(list);
+        setPagesErr(null);
+      })
+      .catch((err) =>
+        setPagesErr(errText(err, "Could not load status pages")),
+      )
+      .finally(() => setPagesLoaded(true));
     api<MonitorItem[]>("/api/v1/monitors").then(setMonitors).catch(() => {});
     api<MonitorGroupItem[]>("/api/v1/groups")
       .then(setMonitorGroups)
       .catch(() => {});
     api<MaintenanceItem[]>("/api/v1/maintenance")
       .then(setMaintenances)
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setMwLoaded(true));
   };
   useEffect(load, []);
+
+  useEffect(() => {
+    if (createOpen) createTitleRef.current?.focus();
+  }, [createOpen]);
+
+  const selectTab = (t: Tab, focus = false) => {
+    navigate(
+      {
+        pathname: location.pathname,
+        search: location.search,
+        hash: t === "maintenance" ? "#maintenance" : "",
+      },
+      { replace: true },
+    );
+    if (focus) tabRefs.current[t]?.focus();
+  };
+
+  const onTabKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      selectTab(tab === "pages" ? "maintenance" : "pages", true);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      selectTab("pages", true);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      selectTab("maintenance", true);
+    }
+  };
 
   const groupNameById = Object.fromEntries(
     monitorGroups.map((g) => [g.id, g.name]),
   );
   const monitorById = Object.fromEntries(monitors.map((m) => [m.id, m]));
+  const pageById = Object.fromEntries(pages.map((p) => [p.id, p]));
 
   const toggleCreateMonitor = (m: MonitorItem) => {
     setCreateMonitors((prev) => {
@@ -235,9 +870,16 @@ export function StatusPagesPage() {
     );
   };
 
+  const closeCreate = () => {
+    setCreateOpen(false);
+    setError(null);
+    newPageBtnRef.current?.focus();
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setCreating(true);
     try {
       const entries = Object.entries(createMonitors);
       await api("/api/v1/status-pages", {
@@ -260,6 +902,7 @@ export function StatusPagesPage() {
           })),
         }),
       });
+      setNotice(`Created ${title} at /status/${slug}.`);
       setSlug("");
       setTitle("");
       setDescription("");
@@ -267,16 +910,27 @@ export function StatusPagesPage() {
       setCreatePassword("");
       setCreatePrecision(2);
       setCreateMonitors({});
+      setCreateOpen(false);
       load();
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to create status page",
-      );
+      setError(errText(err, "Failed to create status page"));
+    } finally {
+      setCreating(false);
     }
   };
 
   // --- Structure & Monitors Editor ---
+  const closePanels = () => {
+    setStructurePage(null);
+    setEditingPage(null);
+    setSubsPage(null);
+  };
+
   const openStructure = async (p: StatusPageItem) => {
+    if (structurePage?.id === p.id) {
+      setStructurePage(null);
+      return;
+    }
     setEditingPage(null);
     setSubsPage(null);
     setStructurePage(p);
@@ -287,39 +941,39 @@ export function StatusPagesPage() {
       const res = await api<StatusPageStructureResponse>(
         `/api/v1/status-pages/${p.id}/structure`,
       );
-      if (res.sections.length === 0) {
-        setSections([
-          {
-            key: `sec-${Date.now()}`,
-            name: "Core Services",
-            collapsible: p.sections_collapsible_default ?? true,
-            collapsed_by_default: p.sections_collapsed_default ?? false,
-            monitors: [],
-          },
-        ]);
-      } else {
-        setSections(
-          res.sections.map((s, idx) => ({
-            key: s.id || `sec-${idx}-${Date.now()}`,
-            name: s.name,
-            collapsible: s.collapsible,
-            collapsed_by_default: s.collapsed_by_default,
-            monitors: s.monitors.map((m) => ({
-              monitor_id: m.monitor_id,
-              display_name: m.display_name ?? "",
-            })),
-          })),
-        );
-      }
+      const loaded: DraftSection[] =
+        res.sections.length === 0
+          ? [
+              {
+                key: `sec-${Date.now()}`,
+                name: "Core Services",
+                collapsible: p.sections_collapsible_default ?? true,
+                collapsed_by_default: p.sections_collapsed_default ?? false,
+                monitors: [],
+              },
+            ]
+          : res.sections.map((s, idx) => ({
+              key: s.id || `sec-${idx}-${Date.now()}`,
+              name: s.name,
+              collapsible: s.collapsible,
+              collapsed_by_default: s.collapsed_by_default,
+              monitors: s.monitors.map((m) => ({
+                monitor_id: m.monitor_id,
+                display_name: m.display_name ?? "",
+              })),
+            }));
+      setSections(loaded);
+      setStructureBaseline(JSON.stringify(loaded));
     } catch (err) {
-      setStructureErr(
-        err instanceof Error ? err.message : "Failed to load structure",
-      );
+      setStructureErr(errText(err, "Failed to load structure"));
       setSections([]);
+      setStructureBaseline("[]");
     } finally {
       setStructureLoading(false);
     }
   };
+
+  const structureDirty = JSON.stringify(sections) !== structureBaseline;
 
   const placedMonitorIds = new Set(
     sections.flatMap((s) => s.monitors.map((m) => m.monitor_id)),
@@ -505,12 +1159,11 @@ export function StatusPagesPage() {
           }),
         },
       );
+      setStructureBaseline(JSON.stringify(sections));
       setStructureSaved(true);
       load();
     } catch (err) {
-      setStructureErr(
-        err instanceof Error ? err.message : "Failed to save structure",
-      );
+      setStructureErr(errText(err, "Failed to save structure"));
     } finally {
       setStructureSaving(false);
     }
@@ -518,6 +1171,10 @@ export function StatusPagesPage() {
 
   // --- Design, Themes & Domain Editor ---
   const openEditor = (p: StatusPageItem) => {
+    if (editingPage?.id === p.id) {
+      setEditingPage(null);
+      return;
+    }
     setStructurePage(null);
     setSubsPage(null);
     setEditingPage(p);
@@ -525,10 +1182,8 @@ export function StatusPagesPage() {
     setEditDesc(p.description ?? "");
     setEditDomain(p.custom_domain ?? "");
     setEditTheme(p.theme || "forest");
-    setEditLayoutTheme(
-      (p.layout_theme as "classic" | "signal" | "flat" | "spark") || "classic",
-    );
-    setEditBarStyle((p.bar_style as "bars" | "signal" | "blocks") || "bars");
+    setEditLayoutTheme((p.layout_theme as LayoutId) || "classic");
+    setEditBarStyle((p.bar_style as BarStyleId) || "bars");
     setEditBarDays(p.bar_days ?? 90);
     setEditSecCollapsible(p.sections_collapsible_default ?? true);
     setEditSecCollapsed(p.sections_collapsed_default ?? false);
@@ -550,6 +1205,7 @@ export function StatusPagesPage() {
     if (!editingPage) return;
     setEditErr(null);
     setEditSaved(false);
+    setEditSaving(true);
     try {
       const updated = await api<StatusPageItem>(
         `/api/v1/status-pages/${editingPage.id}`,
@@ -583,7 +1239,9 @@ export function StatusPagesPage() {
       setEditSaved(true);
       load();
     } catch (err) {
-      setEditErr(err instanceof Error ? err.message : "Failed to update page");
+      setEditErr(errText(err, "Failed to update page"));
+    } finally {
+      setEditSaving(false);
     }
   };
 
@@ -591,13 +1249,19 @@ export function StatusPagesPage() {
     setStructurePage(null);
     setEditingPage(null);
     setSubsPage(p);
+    setSubs([]);
+    setSubsErr(null);
+    setSubsLoading(true);
     try {
       const list = await api<SubscriberItem[]>(
         `/api/v1/status-pages/${p.id}/subscribers`,
       );
       setSubs(list);
-    } catch {
+    } catch (err) {
       setSubs([]);
+      setSubsErr(errText(err, "Could not load subscribers"));
+    } finally {
+      setSubsLoading(false);
     }
   };
 
@@ -610,7 +1274,6 @@ export function StatusPagesPage() {
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm("Delete this status page?")) return;
     await api(`/api/v1/status-pages/${id}`, { method: "DELETE" });
     if (editingPage?.id === id) setEditingPage(null);
     if (structurePage?.id === id) setStructurePage(null);
@@ -621,6 +1284,8 @@ export function StatusPagesPage() {
   const handleCreateMaintenance = async (e: React.FormEvent) => {
     e.preventDefault();
     setMwErr(null);
+    setMwNotice(null);
+    setMwSaving(true);
     try {
       await api("/api/v1/maintenance", {
         method: "POST",
@@ -634,236 +1299,271 @@ export function StatusPagesPage() {
           notify_subscribers: mwNotify,
         }),
       });
+      setMwNotice(`Scheduled ${mwTitle}.`);
       setMwTitle("");
       setMwDesc("");
       setMwMonitors([]);
       load();
     } catch (err) {
-      setMwErr(
-        err instanceof Error ? err.message : "Failed to schedule maintenance",
-      );
+      setMwErr(errText(err, "Failed to schedule maintenance"));
+    } finally {
+      setMwSaving(false);
     }
   };
 
   const handleDeleteMaintenance = async (id: string) => {
-    if (!confirm("Cancel and delete this maintenance window?")) return;
     await api(`/api/v1/maintenance/${id}`, { method: "DELETE" });
     load();
   };
 
-  const nowMs = Date.now();
+  const askConfirm = (req: ConfirmRequest) => {
+    setConfirmErr(null);
+    setConfirmBusy(false);
+    setConfirmReq(req);
+  };
 
-  return (
-    <div className="pg-enter space-y-6">
-      <div>
-        <h1 className="text-[28px] leading-[1.1] sm:text-[34px]">
-          Status pages &amp; maintenance
-        </h1>
-        <p
-          className="mt-1.5 text-[15px]"
-          style={{ color: "var(--p-muted)" }}
-        >
-          Choose which monitors appear under each category, customize layouts
-          and palettes, configure custom domains, and schedule maintenance
-          windows.
+  const runConfirm = async () => {
+    if (!confirmReq) return;
+    setConfirmBusy(true);
+    setConfirmErr(null);
+    try {
+      await confirmReq.run();
+      setConfirmReq(null);
+    } catch (err) {
+      setConfirmErr(errText(err, "Something went wrong. Try again."));
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
+  const nowMs = Date.now();
+  const stateRank: Record<WindowState, number> = {
+    active: 0,
+    scheduled: 1,
+    finished: 2,
+  };
+  const sortedWindows = maintenances
+    .map((mw) => ({ mw, state: windowState(mw, nowMs) }))
+    .sort((a, b) => {
+      if (a.state !== b.state) return stateRank[a.state] - stateRank[b.state];
+      const ta = new Date(a.mw.starts_at).getTime();
+      const tb = new Date(b.mw.starts_at).getTime();
+      return a.state === "finished" ? tb - ta : ta - tb;
+    });
+  const activeWindowCount = sortedWindows.filter(
+    (w) => w.state !== "finished",
+  ).length;
+
+  /* ---------------- render helpers ---------------- */
+
+  const panelHeader = (
+    heading: string,
+    sub: ReactNode,
+    closeLabel: string,
+    onClose: () => void,
+  ) => (
+    <div className="flex items-start justify-between gap-3">
+      <div className="min-w-0">
+        <h3 className="pg-section-title text-[17px]">{heading}</h3>
+        <p className="mt-1 text-[14px]" style={muted}>
+          {sub}
         </p>
       </div>
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label={closeLabel}
+        className="pg-icon-btn -mr-1 shrink-0"
+      >
+        <X className="h-4 w-4" />
+      </button>
+    </div>
+  );
 
-      {/* Create Status Page */}
-      <form onSubmit={handleCreate} className="pg-panel space-y-5 p-6">
-        <h2 className="text-[17px] font-medium">Create public status page</h2>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
-          <div>
-            <label htmlFor="sp-title" className="pg-label">
-              Page title
-            </label>
-            <input
-              id="sp-title"
-              type="text"
-              required
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="Production Cloud Status"
-              className="pg-input"
-            />
-          </div>
-          <div>
-            <label htmlFor="sp-slug" className="pg-label">
-              URL slug
-            </label>
-            <input
-              id="sp-slug"
-              type="text"
-              required
-              value={slug}
-              onChange={(e) => setSlug(e.target.value.toLowerCase())}
-              placeholder="production"
-              className="pg-input font-mono"
-            />
-          </div>
-          <div>
-            <label htmlFor="sp-domain" className="pg-label">
-              Custom domain (optional)
-            </label>
-            <input
-              id="sp-domain"
-              type="text"
-              value={customDomain}
-              onChange={(e) => setCustomDomain(e.target.value.toLowerCase())}
-              placeholder="status.example.com"
-              className="pg-input font-mono"
-            />
-          </div>
-          <div>
-            <label htmlFor="sp-layout" className="pg-label">
-              Page layout
-            </label>
-            <select
-              id="sp-layout"
-              value={layoutTheme}
-              onChange={(e) =>
-                setLayoutTheme(
-                  e.target.value as "classic" | "signal" | "flat" | "spark",
-                )
-              }
-              className="pg-input"
-            >
-              {LAYOUT_THEMES.map((lt) => (
-                <option key={lt.id} value={lt.id}>
-                  {lt.label} — {lt.summary.slice(0, 36)}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label htmlFor="sp-theme" className="pg-label">
-              Color palette
-            </label>
-            <select
-              id="sp-theme"
-              value={theme}
-              onChange={(e) => setTheme(e.target.value)}
-              className="pg-input"
-            >
-              {COLOR_THEMES.map((ct) => (
-                <option key={ct.id} value={ct.id}>
-                  {ct.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label htmlFor="sp-bar-style" className="pg-label">
-              Uptime bar style
-            </label>
-            <select
-              id="sp-bar-style"
-              value={barStyle}
-              onChange={(e) =>
-                setBarStyle(e.target.value as "bars" | "signal" | "blocks")
-              }
-              className="pg-input"
-            >
-              {BAR_STYLES.map((bs) => (
-                <option key={bs.id} value={bs.id}>
-                  {bs.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label htmlFor="sp-bar-days" className="pg-label">
-              History range
-            </label>
-            <select
-              id="sp-bar-days"
-              value={barDays}
-              onChange={(e) => setBarDays(Number(e.target.value))}
-              className="pg-input"
-            >
-              <option value={30}>30 days</option>
-              <option value={60}>60 days</option>
-              <option value={90}>90 days</option>
-            </select>
-          </div>
-          <div>
-            <label htmlFor="sp-precision" className="pg-label">
-              Uptime decimals
-            </label>
-            <select
-              id="sp-precision"
-              value={createPrecision}
-              onChange={(e) => setCreatePrecision(Number(e.target.value))}
-              className="pg-input"
-            >
-              <option value={0}>0 (100%)</option>
-              <option value={1}>1 (100.0%)</option>
-              <option value={2}>2 (100.00%)</option>
-              <option value={3}>3 (100.000%)</option>
-              <option value={4}>4 (100.0000%)</option>
-              <option value={5}>5 (100.00000%)</option>
-              <option value={6}>6 (100.000000%)</option>
-            </select>
-          </div>
-          <div className="md:col-span-2">
-            <label htmlFor="sp-desc" className="pg-label">
-              Description (optional)
-            </label>
-            <input
-              id="sp-desc"
-              type="text"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="Live availability for core services"
-              className="pg-input"
-            />
-          </div>
-          <div className="md:col-span-2">
-            <label htmlFor="sp-password" className="pg-label">
-              Access password (optional)
-            </label>
-            <input
-              id="sp-password"
-              type="password"
-              value={createPassword}
-              onChange={(e) => setCreatePassword(e.target.value)}
-              placeholder="Leave empty for public status page"
-              className="pg-input"
-            />
-          </div>
+  const stickyBar = (children: ReactNode) => (
+    <div
+      className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 sm:-mx-6 sm:px-6"
+      style={{ ...lineBorder, backgroundColor: "var(--p-surface)" }}
+    >
+      {children}
+    </div>
+  );
+
+  const renderCreateForm = () => (
+    <form
+      id="sp-create"
+      onSubmit={handleCreate}
+      aria-labelledby="sp-create-title"
+      className="pg-panel px-4 pt-5 sm:px-6 sm:pt-6"
+    >
+      <div className="mb-6 flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 id="sp-create-title" className="pg-section-title text-[18px]">
+            New status page
+          </h2>
+          <p className="mt-1 text-[14px]" style={muted}>
+            Pick a URL, a look and the monitors to show. Everything can be
+            changed later.
+          </p>
         </div>
+        <button
+          type="button"
+          onClick={closeCreate}
+          aria-label="Close new status page form"
+          className="pg-icon-btn -mr-1 shrink-0"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      <div className="space-y-6 pb-6">
+        <FormSection title="Basics">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div>
+              <label htmlFor="sp-title" className="pg-label">
+                Page title
+              </label>
+              <input
+                ref={createTitleRef}
+                id="sp-title"
+                type="text"
+                required
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="Production Cloud Status"
+                className="pg-input"
+              />
+            </div>
+            <div>
+              <label htmlFor="sp-slug" className="pg-label">
+                URL slug
+              </label>
+              <input
+                id="sp-slug"
+                type="text"
+                required
+                value={slug}
+                onChange={(e) => setSlug(e.target.value.toLowerCase())}
+                placeholder="production"
+                aria-describedby="sp-slug-hint"
+                className="pg-input font-mono"
+              />
+              <p
+                id="sp-slug-hint"
+                className="mt-1.5 break-all font-mono text-[13px]"
+                style={muted}
+              >
+                Public URL: /status/{slug || "your-slug"}
+              </p>
+            </div>
+            <div className="md:col-span-2">
+              <label htmlFor="sp-desc" className="pg-label">
+                Description (optional)
+              </label>
+              <input
+                id="sp-desc"
+                type="text"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Live availability for core services"
+                className="pg-input"
+              />
+            </div>
+            <div>
+              <label htmlFor="sp-domain" className="pg-label">
+                Custom domain (optional)
+              </label>
+              <input
+                id="sp-domain"
+                type="text"
+                value={customDomain}
+                onChange={(e) => setCustomDomain(e.target.value.toLowerCase())}
+                placeholder="status.example.com"
+                className="pg-input font-mono"
+              />
+            </div>
+            <div>
+              <label htmlFor="sp-password" className="pg-label">
+                Access password (optional)
+              </label>
+              <input
+                id="sp-password"
+                type="password"
+                value={createPassword}
+                onChange={(e) => setCreatePassword(e.target.value)}
+                aria-describedby="sp-password-hint"
+                className="pg-input"
+              />
+              <p id="sp-password-hint" className="mt-1.5 text-[13px]" style={muted}>
+                Leave empty for a public page.
+              </p>
+            </div>
+          </div>
+        </FormSection>
+
+        <FormSection title="Appearance">
+          <AppearancePickers
+            idPrefix="sp"
+            layout={layoutTheme}
+            onLayout={setLayoutTheme}
+            palette={theme}
+            onPalette={setTheme}
+            barStyle={barStyle}
+            onBarStyle={setBarStyle}
+          />
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <RangeAndPrecisionFields
+              idPrefix="sp"
+              barDays={barDays}
+              onBarDays={setBarDays}
+              precision={createPrecision}
+              onPrecision={setCreatePrecision}
+            />
+          </div>
+        </FormSection>
 
         {monitors.length > 0 && (
-          <div className="space-y-2.5">
-            <div className="pg-label">
-              Monitors &amp; categories (click to include, customize category
-              per monitor)
+          <FormSection
+            title="Monitors and categories"
+            description="Tick the monitors to show and name the category each one appears under."
+          >
+            <div className="flex items-center justify-between gap-3">
+              <span className="font-mono text-[13px] tabular-nums" style={muted}>
+                {Object.keys(createMonitors).length} of {monitors.length}{" "}
+                selected
+              </span>
             </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            <ul className="grid grid-cols-1 gap-2 md:grid-cols-2">
               {monitors.map((m) => {
                 const active = m.id in createMonitors;
                 return (
-                  <div
+                  <li
                     key={m.id}
-                    className="flex items-center justify-between gap-2 rounded-[4px] border px-3 py-2 transition"
+                    className="flex min-h-[48px] flex-wrap items-center justify-between gap-2 rounded-[4px] border px-3 py-1.5"
                     style={{
                       borderColor: active
-                        ? "var(--st-up-line)"
+                        ? "var(--p-line-strong)"
                         : "var(--p-line)",
                       backgroundColor: active
                         ? "var(--p-active)"
                         : "var(--p-bg)",
                     }}
                   >
-                    <label className="flex min-w-0 cursor-pointer items-center gap-2 text-[13px]">
+                    <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 py-1.5 text-[14px]">
                       <input
                         type="checkbox"
                         checked={active}
                         onChange={() => toggleCreateMonitor(m)}
-                        className="h-4 w-4 shrink-0 accent-[#c6f19d]"
+                        className="h-4 w-4 shrink-0"
+                        style={checkboxStyle}
                       />
                       <span
-                        className="truncate font-medium"
+                        aria-hidden="true"
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: statusDotColor(m.status) }}
+                      />
+                      <span
+                        className="truncate"
                         style={{
                           color: active ? "var(--p-ink)" : "var(--p-muted)",
                         }}
@@ -883,263 +1583,102 @@ export function StatusPagesPage() {
                           }))
                         }
                         placeholder="Category"
-                        className="pg-input h-8 w-[135px] shrink-0 px-2 py-1 text-[12px]"
+                        className="pg-input min-h-[36px] w-full py-1.5 text-[14px] sm:w-[170px]"
                       />
                     )}
-                  </div>
+                  </li>
                 );
               })}
-            </div>
-          </div>
+            </ul>
+          </FormSection>
         )}
-
-        {error && (
-          <p
-            role="alert"
-            className="text-[14px]"
-            style={{ color: "var(--st-down)" }}
-          >
-            {error}
-          </p>
-        )}
-
-        <button type="submit" className="pg-btn pg-btn--primary">
-          <span>Create status page</span>
-          <ArrowGlyph />
-        </button>
-      </form>
-
-      {/* Status Pages List */}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        {pages.map((p) => {
-          const paletteMeta =
-            COLOR_THEMES.find((c) => c.id === p.theme) ?? COLOR_THEMES[0];
-          const layoutMeta =
-            LAYOUT_THEMES.find((l) => l.id === p.layout_theme) ??
-            LAYOUT_THEMES[0];
-          return (
-            <article
-              key={p.id}
-              className="pg-card-interactive flex flex-col justify-between p-5"
-            >
-              <div>
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <Globe
-                      className="h-4 w-4 shrink-0"
-                      style={{ color: p.accent_color || "var(--p-accent)" }}
-                    />
-                    <h3 className="text-[17px] font-medium">{p.title}</h3>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => openStructure(p)}
-                      aria-label={`Edit monitors and categories for ${p.title}`}
-                      title="Monitors & categories structure"
-                      className="pg-icon-btn"
-                      style={
-                        structurePage?.id === p.id
-                          ? {
-                              borderColor: "var(--p-accent)",
-                              color: "var(--p-accent)",
-                            }
-                          : undefined
-                      }
-                    >
-                      <Layers className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openEditor(p)}
-                      aria-label={`Customize theme and settings for ${p.title}`}
-                      title="Design, themes, domain & password"
-                      className="pg-icon-btn"
-                      style={
-                        editingPage?.id === p.id
-                          ? {
-                              borderColor: "var(--p-accent)",
-                              color: "var(--p-accent)",
-                            }
-                          : undefined
-                      }
-                    >
-                      <Palette className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openSubscribers(p)}
-                      aria-label={`View subscribers for ${p.title}`}
-                      title="Email & webhook subscribers"
-                      className="pg-icon-btn"
-                      style={
-                        subsPage?.id === p.id
-                          ? {
-                              borderColor: "var(--p-accent)",
-                              color: "var(--p-accent)",
-                            }
-                          : undefined
-                      }
-                    >
-                      <Mail className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(p.id)}
-                      aria-label={`Delete status page ${p.title}`}
-                      className="pg-icon-btn"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                </div>
-                {p.description && (
-                  <p
-                    className="mt-1.5 text-[14px]"
-                    style={{ color: "var(--p-muted)" }}
-                  >
-                    {p.description}
-                  </p>
-                )}
-                <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                  {p.password_protected && (
-                    <span
-                      className="pg-chip inline-flex items-center gap-1"
-                      style={{ color: "var(--st-warn)" }}
-                    >
-                      <Lock className="h-3 w-3" />
-                      Password protected
-                    </span>
-                  )}
-                  {p.custom_domain && (
-                    <span className="pg-chip">{p.custom_domain}</span>
-                  )}
-                  <span className="pg-chip">{layoutMeta.label} layout</span>
-                  <span className="pg-chip inline-flex items-center gap-1.5">
-                    <span
-                      className="h-2.5 w-2.5 rounded-full border"
-                      style={{
-                        backgroundColor: paletteMeta.bg,
-                        borderColor: paletteMeta.accent,
-                      }}
-                    />
-                    {paletteMeta.label}
-                  </span>
-                  <span className="pg-chip font-mono">
-                    {p.bar_days ?? 90}d · {p.bar_style ?? "bars"}
-                  </span>
-                </div>
-                <div className="mt-4 flex flex-wrap items-center gap-2">
-                  <Link
-                    to={`/status/${p.slug}`}
-                    className="pg-btn pg-btn--primary pg-btn--compact"
-                  >
-                    <span>Open /status/{p.slug}</span>
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </Link>
-                  <button
-                    type="button"
-                    onClick={() => openStructure(p)}
-                    className="pg-btn pg-btn--secondary pg-btn--compact"
-                  >
-                    <Layers className="h-3.5 w-3.5" />
-                    <span>Structure</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openEditor(p)}
-                    className="pg-btn pg-btn--secondary pg-btn--compact"
-                  >
-                    <Palette className="h-3.5 w-3.5" />
-                    <span>Theme &amp; settings</span>
-                  </button>
-                  {!p.password_protected && (
-                    <>
-                      <a
-                        href={`/status/${p.slug}/badge.svg`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="pg-btn pg-btn--secondary pg-btn--compact"
-                      >
-                        SVG
-                      </a>
-                      <a
-                        href={`/status/${p.slug}/rss.xml`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="pg-btn pg-btn--secondary pg-btn--compact"
-                      >
-                        RSS
-                      </a>
-                      <a
-                        href={`/status/${p.slug}/summary.json`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="pg-btn pg-btn--secondary pg-btn--compact font-mono"
-                      >
-                        JSON
-                      </a>
-                    </>
-                  )}
-                </div>
-              </div>
-            </article>
-          );
-        })}
       </div>
 
-      {/* Structure & Categories Editor Panel */}
-      {structurePage && (
-        <form
-          onSubmit={handleSaveStructure}
-          className="pg-panel space-y-5 p-6"
-        >
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="text-[18px] font-medium">
-                Structure &amp; monitors — &ldquo;{structurePage.title}&rdquo;
-              </h2>
-              <p
-                className="mt-1 text-[14px]"
-                style={{ color: "var(--p-muted)" }}
-              >
-                Organize which monitors appear on this status page, group them
-                into custom categories, reorder sections or services, and set
-                optional public display names.
-              </p>
-            </div>
+      {stickyBar(
+        <>
+          <div className="min-w-0 flex-1">
+            {error && <InlineError>{error}</InlineError>}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setStructurePage(null)}
-              aria-label="Close structure panel"
-              className="pg-icon-btn"
+              onClick={closeCreate}
+              className="pg-btn pg-btn--secondary"
             >
-              <X className="h-4 w-4" />
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={creating}
+              className="pg-btn pg-btn--primary"
+            >
+              <span>{creating ? "Creating..." : "Create status page"}</span>
+              <ArrowGlyph />
             </button>
           </div>
+        </>,
+      )}
+    </form>
+  );
 
-          {structureLoading ? (
-            <p className="text-[14px]" style={{ color: "var(--p-muted)" }}>
-              Loading categories and monitors...
-            </p>
-          ) : (
-            <div className="space-y-4">
-              {sections.map((sec, secIdx) => (
-                <div
+  const renderStructureEditor = (p: StatusPageItem) => (
+    <form
+      onSubmit={handleSaveStructure}
+      aria-label={`Structure and categories for /status/${p.slug}`}
+      className="space-y-5 px-4 pt-5 sm:px-6"
+    >
+      {panelHeader(
+        "Structure and categories",
+        <>
+          Choose which monitors appear on{" "}
+          <span className="font-mono text-[13px]">/status/{p.slug}</span>,
+          group them into categories and set public names.
+        </>,
+        "Close structure editor",
+        () => setStructurePage(null),
+      )}
+
+      {structureLoading ? (
+        <div className="space-y-3 pb-6" aria-busy="true">
+          {[0, 1].map((i) => (
+            <div
+              key={i}
+              className="space-y-3 rounded-[6px] border p-4"
+              style={lineBorder}
+            >
+              <div className="pg-skeleton h-10 w-full max-w-sm" />
+              <div className="pg-skeleton h-9 w-full" />
+              <div className="pg-skeleton h-9 w-full" />
+            </div>
+          ))}
+        </div>
+      ) : (
+        <>
+          <p className="font-mono text-[13px] tabular-nums" style={muted}>
+            {sections.length} {sections.length === 1 ? "category" : "categories"}
+            {" · "}
+            {placedMonitorIds.size} of {monitors.length} monitors placed
+          </p>
+
+          <ol className="space-y-4">
+            {sections.map((sec, secIdx) => {
+              const secLabel = sec.name || `Category ${secIdx + 1}`;
+              return (
+                <li
                   key={sec.key}
-                  className="space-y-4 rounded-[6px] border p-4"
+                  className="rounded-[6px] border"
                   style={{
                     borderColor: "var(--p-line-strong)",
                     backgroundColor: "var(--p-bg)",
                   }}
                 >
-                  <div className="flex flex-wrap items-end justify-between gap-3">
-                    <div className="min-w-[220px] flex-1">
+                  <div className="flex flex-col gap-3 p-4 md:flex-row md:items-end">
+                    <div className="min-w-0 flex-1">
                       <label
                         htmlFor={`sec-name-${sec.key}`}
                         className="pg-label"
                       >
-                        Category / section name
+                        Category {secIdx + 1} name
                       </label>
                       <input
                         id={`sec-name-${sec.key}`}
@@ -1149,224 +1688,212 @@ export function StatusPagesPage() {
                         onChange={(e) =>
                           updateSection(secIdx, { name: e.target.value })
                         }
-                        placeholder="e.g. Web & API, Game Nodes, VPS Hypervisors"
+                        placeholder="Web and API"
                         className="pg-input"
                       />
                     </div>
-                    <div className="flex flex-wrap items-center gap-4 pb-1">
-                      <label className="flex items-center gap-2 text-[13px]">
-                        <input
-                          type="checkbox"
+                    <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-1 md:justify-start">
+                      <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
+                        <CheckboxRow
                           checked={sec.collapsible}
-                          onChange={(e) =>
+                          onChange={(v) =>
                             updateSection(secIdx, {
-                              collapsible: e.target.checked,
-                              collapsed_by_default: e.target.checked
+                              collapsible: v,
+                              collapsed_by_default: v
                                 ? sec.collapsed_by_default
                                 : false,
                             })
                           }
-                          className="h-4 w-4 accent-[#c6f19d]"
-                        />
-                        <span>Collapsible</span>
-                      </label>
-                      <label className="flex items-center gap-2 text-[13px]">
-                        <input
-                          type="checkbox"
-                          disabled={!sec.collapsible}
+                        >
+                          Collapsible
+                        </CheckboxRow>
+                        <CheckboxRow
                           checked={sec.collapsed_by_default}
-                          onChange={(e) =>
-                            updateSection(secIdx, {
-                              collapsed_by_default: e.target.checked,
-                            })
+                          disabled={!sec.collapsible}
+                          onChange={(v) =>
+                            updateSection(secIdx, { collapsed_by_default: v })
                           }
-                          className="h-4 w-4 accent-[#c6f19d]"
-                        />
-                        <span
-                          style={{
-                            color: sec.collapsible
-                              ? "var(--p-ink)"
-                              : "var(--p-muted)",
-                          }}
                         >
                           Collapsed by default
-                        </span>
-                      </label>
-                    </div>
-                    <div className="flex items-center gap-1 pb-0.5">
-                      <button
-                        type="button"
-                        disabled={secIdx === 0}
-                        onClick={() => moveSection(secIdx, -1)}
-                        aria-label={`Move category ${sec.name} up`}
-                        title="Move category up"
-                        className="pg-icon-btn disabled:opacity-35"
-                      >
-                        <ArrowUp className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={secIdx === sections.length - 1}
-                        onClick={() => moveSection(secIdx, 1)}
-                        aria-label={`Move category ${sec.name} down`}
-                        title="Move category down"
-                        className="pg-icon-btn disabled:opacity-35"
-                      >
-                        <ArrowDown className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => removeSection(secIdx)}
-                        aria-label={`Remove category ${sec.name}`}
-                        title="Delete category"
-                        className="pg-icon-btn"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+                        </CheckboxRow>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={secIdx === 0}
+                          onClick={() => moveSection(secIdx, -1)}
+                          aria-label={`Move category ${secLabel} up`}
+                          className="pg-icon-btn disabled:opacity-35"
+                        >
+                          <ArrowUp className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={secIdx === sections.length - 1}
+                          onClick={() => moveSection(secIdx, 1)}
+                          aria-label={`Move category ${secLabel} down`}
+                          className="pg-icon-btn disabled:opacity-35"
+                        >
+                          <ArrowDown className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeSection(secIdx)}
+                          aria-label={`Remove category ${secLabel}`}
+                          className="pg-icon-btn"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
                     </div>
                   </div>
 
-                  {/* Assigned monitors in this category */}
-                  <div className="space-y-2">
+                  <div className="border-t" style={lineBorder}>
                     {sec.monitors.length === 0 ? (
-                      <p
-                        className="rounded-[4px] border border-dashed px-3 py-3 text-[13px]"
-                        style={{
-                          borderColor: "var(--p-line)",
-                          color: "var(--p-muted)",
-                        }}
-                      >
+                      <p className="px-4 py-4 text-[14px]" style={muted}>
                         No monitors in this category yet. Add one below.
                       </p>
                     ) : (
-                      sec.monitors.map((entry, monIdx) => {
-                        const m = monitorById[entry.monitor_id];
-                        return (
-                          <div
-                            key={entry.monitor_id}
-                            className="flex flex-wrap items-center justify-between gap-2.5 rounded-[4px] border px-3 py-2.5"
-                            style={{
-                              borderColor: "var(--p-line)",
-                              backgroundColor: "var(--p-surface)",
-                            }}
-                          >
-                            <div className="min-w-[180px] flex-1">
-                              <div className="flex items-center gap-2">
-                                <span
-                                  className="h-2 w-2 rounded-full"
-                                  style={{
-                                    backgroundColor:
-                                      m?.status === "up"
-                                        ? "var(--st-up)"
-                                        : m?.status === "down"
-                                          ? "var(--st-down)"
-                                          : m?.status === "degraded"
-                                            ? "var(--st-warn)"
-                                            : "var(--p-muted)",
-                                  }}
-                                />
-                                <span className="text-[14px] font-medium">
-                                  {m?.name ?? entry.monitor_id}
-                                </span>
-                                {m && (
-                                  <span className="pg-chip font-mono text-[11px] uppercase">
-                                    {m.monitor_type}
+                      <>
+                        <div
+                          aria-hidden="true"
+                          className="hidden gap-3 px-4 pt-3 text-[13px] md:grid md:grid-cols-[minmax(0,1fr)_220px_160px_132px]"
+                          style={muted}
+                        >
+                          <span>Monitor</span>
+                          <span>Public name</span>
+                          <span>{sections.length > 1 ? "Category" : ""}</span>
+                          <span className="text-right">Order</span>
+                        </div>
+                        <ul>
+                          {sec.monitors.map((entry, monIdx) => {
+                            const m = monitorById[entry.monitor_id];
+                            const name = m?.name ?? entry.monitor_id;
+                            return (
+                              <li
+                                key={entry.monitor_id}
+                                className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-t px-4 py-3 first:border-t-0 md:grid-cols-[minmax(0,1fr)_220px_160px_132px] md:gap-3"
+                                style={lineBorder}
+                              >
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <span
+                                    aria-hidden="true"
+                                    className="h-2 w-2 shrink-0 rounded-full"
+                                    style={{
+                                      backgroundColor: statusDotColor(m?.status),
+                                    }}
+                                  />
+                                  <span className="min-w-0 truncate text-[14px] font-medium">
+                                    {name}
                                   </span>
+                                  {m && (
+                                    <span className="pg-chip hidden sm:inline-flex">
+                                      {m.monitor_type}
+                                    </span>
+                                  )}
+                                </div>
+                                <input
+                                  type="text"
+                                  aria-label={`Public name for ${name}`}
+                                  value={entry.display_name}
+                                  onChange={(e) =>
+                                    updateMonitorDisplayName(
+                                      secIdx,
+                                      monIdx,
+                                      e.target.value,
+                                    )
+                                  }
+                                  placeholder={name}
+                                  className="pg-input col-span-2 min-h-[40px] py-2 text-[14px] md:col-span-1"
+                                />
+                                {sections.length > 1 ? (
+                                  <select
+                                    aria-label={`Category for ${name}`}
+                                    value={secIdx}
+                                    onChange={(e) =>
+                                      moveMonitorToSection(
+                                        secIdx,
+                                        monIdx,
+                                        Number(e.target.value),
+                                      )
+                                    }
+                                    className="pg-select col-span-2 min-h-[40px] py-2 text-[14px] md:col-span-1"
+                                  >
+                                    {sections.map((targetSec, tIdx) => (
+                                      <option key={targetSec.key} value={tIdx}>
+                                        {targetSec.name || `Category ${tIdx + 1}`}
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : (
+                                  <span className="hidden md:block" />
                                 )}
-                              </div>
-                            </div>
-
-                            <input
-                              type="text"
-                              aria-label={`Public display name for ${m?.name ?? entry.monitor_id}`}
-                              value={entry.display_name}
-                              onChange={(e) =>
-                                updateMonitorDisplayName(
-                                  secIdx,
-                                  monIdx,
-                                  e.target.value,
-                                )
-                              }
-                              placeholder="Public name override (optional)"
-                              className="pg-input h-9 w-full sm:w-[220px] text-[13px]"
-                            />
-
-                            {sections.length > 1 && (
-                              <select
-                                aria-label={`Move ${m?.name ?? "monitor"} to category`}
-                                value={secIdx}
-                                onChange={(e) =>
-                                  moveMonitorToSection(
-                                    secIdx,
-                                    monIdx,
-                                    Number(e.target.value),
-                                  )
-                                }
-                                className="pg-input h-9 w-[150px] text-[13px]"
-                              >
-                                {sections.map((targetSec, tIdx) => (
-                                  <option key={targetSec.key} value={tIdx}>
-                                    {targetSec.name || `Category ${tIdx + 1}`}
-                                  </option>
-                                ))}
-                              </select>
-                            )}
-
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                disabled={monIdx === 0}
-                                onClick={() =>
-                                  moveMonitorInSection(secIdx, monIdx, -1)
-                                }
-                                aria-label="Move monitor up"
-                                className="pg-icon-btn h-8 w-8 disabled:opacity-35"
-                              >
-                                <ArrowUp className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={monIdx === sec.monitors.length - 1}
-                                onClick={() =>
-                                  moveMonitorInSection(secIdx, monIdx, 1)
-                                }
-                                aria-label="Move monitor down"
-                                className="pg-icon-btn h-8 w-8 disabled:opacity-35"
-                              >
-                                <ArrowDown className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  removeMonitorFromSection(secIdx, monIdx)
-                                }
-                                aria-label={`Remove ${m?.name ?? "monitor"} from status page`}
-                                className="pg-icon-btn h-8 w-8"
-                              >
-                                <X className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })
+                                <div className="col-start-2 row-start-1 flex items-center gap-1 md:col-start-auto md:row-start-auto md:justify-end">
+                                  <button
+                                    type="button"
+                                    disabled={monIdx === 0}
+                                    onClick={() =>
+                                      moveMonitorInSection(secIdx, monIdx, -1)
+                                    }
+                                    aria-label={`Move ${name} up`}
+                                    className="pg-icon-btn disabled:opacity-35"
+                                  >
+                                    <ArrowUp className="h-4 w-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={monIdx === sec.monitors.length - 1}
+                                    onClick={() =>
+                                      moveMonitorInSection(secIdx, monIdx, 1)
+                                    }
+                                    aria-label={`Move ${name} down`}
+                                    className="pg-icon-btn disabled:opacity-35"
+                                  >
+                                    <ArrowDown className="h-4 w-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      removeMonitorFromSection(secIdx, monIdx)
+                                    }
+                                    aria-label={`Remove ${name} from this page`}
+                                    className="pg-icon-btn"
+                                  >
+                                    <X className="h-4 w-4" />
+                                  </button>
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </>
                     )}
                   </div>
 
-                  {/* Add monitor picker for this category */}
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <div
+                    className="flex flex-col gap-2 border-t px-4 py-3 sm:flex-row sm:items-center"
+                    style={lineBorder}
+                  >
+                    <label
+                      htmlFor={`sec-add-${sec.key}`}
+                      className="shrink-0 text-[13px] font-medium"
+                      style={muted}
+                    >
+                      Add monitor
+                    </label>
                     <select
-                      aria-label={`Add monitor to ${sec.name}`}
+                      id={`sec-add-${sec.key}`}
                       value=""
                       onChange={(e) =>
                         addMonitorToSection(secIdx, e.target.value)
                       }
                       disabled={unplacedMonitors.length === 0}
-                      className="pg-input h-9 max-w-[320px] text-[13px]"
+                      className="pg-select min-h-[40px] py-2 text-[14px] sm:max-w-[320px]"
                     >
                       <option value="">
                         {unplacedMonitors.length === 0
-                          ? "All organization monitors are placed"
-                          : `+ Add monitor to "${sec.name}" (${unplacedMonitors.length} available)`}
+                          ? "Every monitor is placed"
+                          : `Choose a monitor (${unplacedMonitors.length} available)`}
                       </option>
                       {unplacedMonitors.map((m) => (
                         <option key={m.id} value={m.id}>
@@ -1378,803 +1905,1098 @@ export function StatusPagesPage() {
                       <button
                         type="button"
                         onClick={() => addAllUnplacedToSection(secIdx)}
-                        className="pg-btn pg-btn--secondary pg-btn--compact"
+                        className="pg-btn pg-btn--secondary pg-btn--compact self-start sm:self-auto"
                       >
                         Add all remaining ({unplacedMonitors.length})
                       </button>
                     )}
                   </div>
-                </div>
-              ))}
+                </li>
+              );
+            })}
+          </ol>
 
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={addSection}
-                  className="pg-btn pg-btn--secondary"
-                >
-                  <Plus className="h-4 w-4" />
-                  <span>Add category</span>
-                </button>
-
-                <button
-                  type="submit"
-                  disabled={structureSaving}
-                  className="pg-btn pg-btn--primary"
-                >
-                  <span>
-                    {structureSaving ? "Saving..." : "Save structure"}
-                  </span>
-                  <ArrowGlyph />
-                </button>
-              </div>
-
-              {structureErr && (
-                <p
-                  role="alert"
-                  className="text-[14px]"
-                  style={{ color: "var(--st-down)" }}
-                >
-                  {structureErr}
-                </p>
-              )}
-              {structureSaved && (
-                <p
-                  role="status"
-                  className="text-[14px]"
-                  style={{ color: "var(--st-up)" }}
-                >
-                  Status page categories and monitors saved.
-                </p>
-              )}
-            </div>
+          {sections.length === 0 && !structureErr && (
+            <p className="text-[14px]" style={muted}>
+              This page has no categories. Add one to start placing monitors.
+            </p>
           )}
-        </form>
+
+          <button
+            type="button"
+            onClick={addSection}
+            className="pg-btn pg-btn--secondary"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Add category</span>
+          </button>
+        </>
       )}
 
-      {/* Design, Themes, Domain & Password Customization Panel */}
-      {editingPage && (
-        <form onSubmit={handleSaveEdit} className="pg-panel space-y-6 p-6">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="text-[18px] font-medium">
-                Theme &amp; settings — &ldquo;{editingPage.title}&rdquo;
-              </h2>
-              <p
-                className="mt-1 text-[14px]"
-                style={{ color: "var(--p-muted)" }}
+      {stickyBar(
+        <>
+          <div className="min-w-0 flex-1 text-[14px]">
+            {structureErr ? (
+              <InlineError>{structureErr}</InlineError>
+            ) : structureDirty ? (
+              <span
+                className="inline-flex items-center gap-2"
+                style={{ color: "var(--st-warn)" }}
               >
-                Choose a page layout, color palette, uptime bar style, history
-                range, custom domain, and access controls.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setEditingPage(null)}
-              aria-label="Close customization panel"
-              className="pg-icon-btn"
-            >
-              <X className="h-4 w-4" />
-            </button>
+                <span
+                  aria-hidden="true"
+                  className="h-2 w-2 rounded-full"
+                  style={{ backgroundColor: "var(--st-warn)" }}
+                />
+                Unsaved changes
+              </span>
+            ) : structureSaved ? (
+              <span role="status" style={{ color: "var(--st-up)" }}>
+                Categories and monitors saved.
+              </span>
+            ) : (
+              <span style={muted}>No changes yet.</span>
+            )}
           </div>
-
-          {/* 1. Layout Theme Visual Picker */}
-          <div className="space-y-2">
-            <div className="pg-label">Page layout theme</div>
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-              {LAYOUT_THEMES.map((lt) => {
-                const active = editLayoutTheme === lt.id;
-                return (
-                  <button
-                    key={lt.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setEditLayoutTheme(lt.id)}
-                    className="rounded-[6px] border p-3.5 text-left transition"
-                    style={{
-                      borderColor: active
-                        ? "var(--p-accent)"
-                        : "var(--p-line)",
-                      backgroundColor: active
-                        ? "var(--p-active)"
-                        : "var(--p-bg)",
-                    }}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className="text-[14px] font-medium"
-                        style={{
-                          color: active ? "var(--p-accent)" : "var(--p-ink)",
-                        }}
-                      >
-                        {lt.label}
-                      </span>
-                      {active && (
-                        <span className="pg-chip font-mono text-[11px]">
-                          Active
-                        </span>
-                      )}
-                    </div>
-                    <p
-                      className="mt-1 text-[12px] leading-[1.45]"
-                      style={{ color: "var(--p-muted)" }}
-                    >
-                      {lt.summary}
-                    </p>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* 2. Color Palette Swatch Picker */}
-          <div className="space-y-2">
-            <div className="pg-label">Color palette</div>
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-              {COLOR_THEMES.map((ct) => {
-                const active = editTheme === ct.id;
-                return (
-                  <button
-                    key={ct.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setEditTheme(ct.id)}
-                    className="rounded-[6px] border p-3 text-left transition"
-                    style={{
-                      borderColor: active
-                        ? "var(--p-accent)"
-                        : "var(--p-line)",
-                      backgroundColor: active
-                        ? "var(--p-active)"
-                        : "var(--p-bg)",
-                    }}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className="text-[14px] font-medium"
-                        style={{
-                          color: active ? "var(--p-accent)" : "var(--p-ink)",
-                        }}
-                      >
-                        {ct.label}
-                      </span>
-                      <span className="flex items-center gap-1">
-                        <span
-                          className="h-3.5 w-3.5 rounded-[3px] border"
-                          style={{
-                            backgroundColor: ct.bg,
-                            borderColor: "var(--p-line-strong)",
-                          }}
-                        />
-                        <span
-                          className="h-3.5 w-3.5 rounded-[3px] border"
-                          style={{
-                            backgroundColor: ct.surface,
-                            borderColor: "var(--p-line-strong)",
-                          }}
-                        />
-                        <span
-                          className="h-3.5 w-3.5 rounded-[3px]"
-                          style={{ backgroundColor: ct.accent }}
-                        />
-                      </span>
-                    </div>
-                    <p
-                      className="mt-1 text-[12px] leading-[1.4]"
-                      style={{ color: "var(--p-muted)" }}
-                    >
-                      {ct.description}
-                    </p>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* 3. Uptime Bar Style Visual Picker */}
-          <div className="space-y-2">
-            <div className="pg-label">Uptime bar style</div>
-            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
-              {BAR_STYLES.map((bs) => {
-                const active = editBarStyle === bs.id;
-                return (
-                  <button
-                    key={bs.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setEditBarStyle(bs.id)}
-                    className="space-y-2 rounded-[6px] border p-3.5 text-left transition"
-                    style={{
-                      borderColor: active
-                        ? "var(--p-accent)"
-                        : "var(--p-line)",
-                      backgroundColor: active
-                        ? "var(--p-active)"
-                        : "var(--p-bg)",
-                    }}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span
-                        className="text-[14px] font-medium"
-                        style={{
-                          color: active ? "var(--p-accent)" : "var(--p-ink)",
-                        }}
-                      >
-                        {bs.label}
-                      </span>
-                    </div>
-                    <BarStylePreview style={bs.id} />
-                    <p
-                      className="text-[12px]"
-                      style={{ color: "var(--p-muted)" }}
-                    >
-                      {bs.summary}
-                    </p>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* 4. Details, History Range, Precision, Domain & Branding */}
-          <div
-            className="grid grid-cols-1 gap-4 border-t pt-5 md:grid-cols-3"
-            style={{ borderColor: "var(--p-line)" }}
+          <button
+            type="submit"
+            disabled={structureSaving || structureLoading}
+            className="pg-btn pg-btn--primary"
           >
-            <div>
-              <label htmlFor="ed-title" className="pg-label">
-                Title
-              </label>
-              <input
-                id="ed-title"
-                type="text"
-                required
-                value={editTitle}
-                onChange={(e) => setEditTitle(e.target.value)}
-                className="pg-input"
-              />
-            </div>
-            <div>
-              <label htmlFor="ed-domain" className="pg-label">
-                Custom domain
-              </label>
-              <input
-                id="ed-domain"
-                type="text"
-                value={editDomain}
-                onChange={(e) => setEditDomain(e.target.value.toLowerCase())}
-                placeholder="status.yourdomain.com"
-                className="pg-input font-mono"
-              />
-            </div>
-            <div>
-              <label htmlFor="ed-bar-days" className="pg-label">
-                Uptime bar range
-              </label>
-              <select
-                id="ed-bar-days"
-                value={editBarDays}
-                onChange={(e) => setEditBarDays(Number(e.target.value))}
-                className="pg-input"
-              >
-                <option value={30}>30 days</option>
-                <option value={60}>60 days</option>
-                <option value={90}>90 days</option>
-              </select>
-            </div>
+            <span>{structureSaving ? "Saving..." : "Save structure"}</span>
+            <ArrowGlyph />
+          </button>
+        </>,
+      )}
+    </form>
+  );
 
-            <div>
-              <label htmlFor="ed-precision" className="pg-label">
-                Uptime decimal precision
-              </label>
-              <select
-                id="ed-precision"
-                value={editPrecision}
-                onChange={(e) => setEditPrecision(Number(e.target.value))}
-                className="pg-input"
-              >
-                <option value={0}>0 (100%)</option>
-                <option value={1}>1 (100.0%)</option>
-                <option value={2}>2 (100.00%)</option>
-                <option value={3}>3 (100.000%)</option>
-                <option value={4}>4 (100.0000%)</option>
-                <option value={5}>5 (100.00000%)</option>
-                <option value={6}>6 (100.000000%)</option>
-              </select>
-            </div>
-            <div>
-              <label htmlFor="ed-accent" className="pg-label">
-                Accent color override hex (optional)
-              </label>
+  const accentPreview = /^#[0-9a-f]{3,8}$/i.test(editAccent.trim())
+    ? editAccent.trim()
+    : null;
+
+  const renderThemeEditor = (p: StatusPageItem) => (
+    <form
+      onSubmit={handleSaveEdit}
+      aria-label={`Theme and settings for /status/${p.slug}`}
+      className="space-y-6 px-4 pt-5 sm:px-6"
+    >
+      {panelHeader(
+        "Theme and settings",
+        <>
+          Look, details, branding and access for{" "}
+          <span className="font-mono text-[13px]">/status/{p.slug}</span>.
+        </>,
+        "Close theme and settings",
+        () => setEditingPage(null),
+      )}
+
+      <FormSection title="Appearance">
+        <AppearancePickers
+          idPrefix="ed"
+          layout={editLayoutTheme}
+          onLayout={setEditLayoutTheme}
+          palette={editTheme}
+          onPalette={setEditTheme}
+          barStyle={editBarStyle}
+          onBarStyle={setEditBarStyle}
+        />
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <RangeAndPrecisionFields
+            idPrefix="ed"
+            barDays={editBarDays}
+            onBarDays={setEditBarDays}
+            precision={editPrecision}
+            onPrecision={setEditPrecision}
+          />
+        </div>
+      </FormSection>
+
+      <FormSection title="Page details">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div>
+            <label htmlFor="ed-title" className="pg-label">
+              Title
+            </label>
+            <input
+              id="ed-title"
+              type="text"
+              required
+              value={editTitle}
+              onChange={(e) => setEditTitle(e.target.value)}
+              className="pg-input"
+            />
+          </div>
+          <div>
+            <label htmlFor="ed-domain" className="pg-label">
+              Custom domain
+            </label>
+            <input
+              id="ed-domain"
+              type="text"
+              value={editDomain}
+              onChange={(e) => setEditDomain(e.target.value.toLowerCase())}
+              placeholder="status.yourdomain.com"
+              className="pg-input font-mono"
+            />
+          </div>
+          <div className="md:col-span-2">
+            <label htmlFor="ed-desc" className="pg-label">
+              Description
+            </label>
+            <input
+              id="ed-desc"
+              type="text"
+              value={editDesc}
+              onChange={(e) => setEditDesc(e.target.value)}
+              className="pg-input"
+            />
+          </div>
+          <div className="md:col-span-2">
+            <label htmlFor="ed-footer" className="pg-label">
+              Footer text (optional)
+            </label>
+            <input
+              id="ed-footer"
+              type="text"
+              value={editFooter}
+              onChange={(e) => setEditFooter(e.target.value)}
+              placeholder="© 2026 Caloptreyx Infrastructure"
+              className="pg-input"
+            />
+          </div>
+        </div>
+      </FormSection>
+
+      <FormSection title="Branding">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          <div>
+            <label htmlFor="ed-accent" className="pg-label">
+              Accent color override (optional)
+            </label>
+            <div className="relative">
               <input
                 id="ed-accent"
                 type="text"
                 value={editAccent}
                 onChange={(e) => setEditAccent(e.target.value)}
                 placeholder="#c6f19d"
-                className="pg-input font-mono"
+                className="pg-input pr-10 font-mono"
               />
-            </div>
-            <div>
-              <label htmlFor="ed-logo" className="pg-label">
-                Logo image URL (optional)
-              </label>
-              <input
-                id="ed-logo"
-                type="url"
-                value={editLogo}
-                onChange={(e) => setEditLogo(e.target.value)}
-                placeholder="https://example.com/logo.svg"
-                className="pg-input"
-              />
-            </div>
-            <div>
-              <label htmlFor="ed-favicon" className="pg-label">
-                Custom favicon URL (optional)
-              </label>
-              <input
-                id="ed-favicon"
-                type="url"
-                value={editFavicon}
-                onChange={(e) => setEditFavicon(e.target.value)}
-                placeholder="https://example.com/favicon.png"
-                className="pg-input"
-              />
-            </div>
-            <div>
-              <label htmlFor="ed-footer" className="pg-label">
-                Footer text (optional)
-              </label>
-              <input
-                id="ed-footer"
-                type="text"
-                value={editFooter}
-                onChange={(e) => setEditFooter(e.target.value)}
-                placeholder="© 2026 Caloptreyx Infrastructure"
-                className="pg-input"
-              />
-            </div>
-            <div>
-              <label htmlFor="ed-password" className="pg-label">
-                {editingPage.password_protected
-                  ? "Replace access password"
-                  : "Set access password (Argon2id)"}
-              </label>
-              <input
-                id="ed-password"
-                type="password"
-                value={editPassword}
-                onChange={(e) => {
-                  setEditPassword(e.target.value);
-                  if (e.target.value) setEditClearPassword(false);
-                }}
-                placeholder={
-                  editingPage.password_protected
-                    ? "Leave blank to keep current"
-                    : "Min 4 characters"
-                }
-                className="pg-input"
-              />
-            </div>
-            <div className="md:col-span-3">
-              <label htmlFor="ed-desc" className="pg-label">
-                Description
-              </label>
-              <input
-                id="ed-desc"
-                type="text"
-                value={editDesc}
-                onChange={(e) => setEditDesc(e.target.value)}
-                className="pg-input"
-              />
-            </div>
-            <div className="md:col-span-3">
-              <label htmlFor="ed-css" className="pg-label">
-                Custom CSS (optional)
-              </label>
-              <textarea
-                id="ed-css"
-                rows={3}
-                value={editCss}
-                onChange={(e) => setEditCss(e.target.value)}
-                placeholder="header { border-bottom-width: 2px; }"
-                className="pg-input min-h-[90px] py-2.5 font-mono text-[13px]"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-6">
-            <label className="flex items-center gap-2.5 text-[14px]">
-              <input
-                type="checkbox"
-                checked={editSecCollapsible}
-                onChange={(e) => setEditSecCollapsible(e.target.checked)}
-                className="h-4 w-4 accent-[#c6f19d]"
-              />
-              <span style={{ color: "var(--p-muted)" }}>
-                New categories are collapsible by default
-              </span>
-            </label>
-            <label className="flex items-center gap-2.5 text-[14px]">
-              <input
-                type="checkbox"
-                checked={editSecCollapsed}
-                onChange={(e) => setEditSecCollapsed(e.target.checked)}
-                className="h-4 w-4 accent-[#c6f19d]"
-              />
-              <span style={{ color: "var(--p-muted)" }}>
-                Start new categories collapsed
-              </span>
-            </label>
-            <label className="flex items-center gap-2.5 text-[14px]">
-              <input
-                type="checkbox"
-                checked={editHidePowered}
-                onChange={(e) => setEditHidePowered(e.target.checked)}
-                className="h-4 w-4 accent-[#c6f19d]"
-              />
-              <span style={{ color: "var(--p-muted)" }}>
-                Hide &ldquo;Monitored with Uptime&rdquo; credit
-              </span>
-            </label>
-            {editingPage.password_protected && (
-              <label className="flex items-center gap-2.5 text-[14px]">
-                <input
-                  type="checkbox"
-                  checked={editClearPassword}
-                  onChange={(e) => {
-                    setEditClearPassword(e.target.checked);
-                    if (e.target.checked) setEditPassword("");
+              {accentPreview && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-3 top-1/2 h-5 w-5 -translate-y-1/2 rounded-[3px] border"
+                  style={{
+                    backgroundColor: accentPreview,
+                    borderColor: "var(--p-line-strong)",
                   }}
-                  className="h-4 w-4 accent-[#c6f19d]"
                 />
-                <span style={{ color: "var(--st-warn)" }}>
-                  Remove password protection
+              )}
+            </div>
+          </div>
+          <div>
+            <label htmlFor="ed-logo" className="pg-label">
+              Logo image URL (optional)
+            </label>
+            <input
+              id="ed-logo"
+              type="url"
+              value={editLogo}
+              onChange={(e) => setEditLogo(e.target.value)}
+              placeholder="https://example.com/logo.svg"
+              className="pg-input"
+            />
+          </div>
+          <div>
+            <label htmlFor="ed-favicon" className="pg-label">
+              Favicon URL (optional)
+            </label>
+            <input
+              id="ed-favicon"
+              type="url"
+              value={editFavicon}
+              onChange={(e) => setEditFavicon(e.target.value)}
+              placeholder="https://example.com/favicon.png"
+              className="pg-input"
+            />
+          </div>
+          <div className="md:col-span-3">
+            <label htmlFor="ed-css" className="pg-label">
+              Custom CSS (optional)
+            </label>
+            <textarea
+              id="ed-css"
+              rows={4}
+              value={editCss}
+              onChange={(e) => setEditCss(e.target.value)}
+              placeholder="header { border-bottom-width: 2px; }"
+              className="pg-textarea font-mono text-[13px]"
+            />
+          </div>
+        </div>
+        <CheckboxRow checked={editHidePowered} onChange={setEditHidePowered}>
+          Hide the &ldquo;Monitored with Uptime&rdquo; credit
+        </CheckboxRow>
+      </FormSection>
+
+      <FormSection
+        title="Category defaults"
+        description="Applied to categories you add from now on."
+      >
+        <div className="flex flex-wrap gap-x-6 gap-y-1">
+          <CheckboxRow
+            checked={editSecCollapsible}
+            onChange={setEditSecCollapsible}
+          >
+            New categories are collapsible
+          </CheckboxRow>
+          <CheckboxRow checked={editSecCollapsed} onChange={setEditSecCollapsed}>
+            Start new categories collapsed
+          </CheckboxRow>
+        </div>
+      </FormSection>
+
+      <FormSection
+        title="Access"
+        description={
+          p.password_protected
+            ? "Visitors need a password to see this page."
+            : "Anyone with the link can see this page."
+        }
+      >
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div>
+            <label htmlFor="ed-password" className="pg-label">
+              {p.password_protected
+                ? "Replace access password"
+                : "Set access password"}
+            </label>
+            <input
+              id="ed-password"
+              type="password"
+              value={editPassword}
+              onChange={(e) => {
+                setEditPassword(e.target.value);
+                if (e.target.value) setEditClearPassword(false);
+              }}
+              aria-describedby="ed-password-hint"
+              className="pg-input"
+            />
+            <p id="ed-password-hint" className="mt-1.5 text-[13px]" style={muted}>
+              {p.password_protected
+                ? "Leave blank to keep the current password."
+                : "At least 4 characters. Stored as an Argon2id hash."}
+            </p>
+          </div>
+        </div>
+        {p.password_protected && (
+          <CheckboxRow
+            checked={editClearPassword}
+            onChange={(v) => {
+              setEditClearPassword(v);
+              if (v) setEditPassword("");
+            }}
+            tone="var(--st-warn)"
+          >
+            Remove password protection
+          </CheckboxRow>
+        )}
+      </FormSection>
+
+      {stickyBar(
+        <>
+          <div className="min-w-0 flex-1 text-[14px]">
+            {editErr ? (
+              <InlineError>{editErr}</InlineError>
+            ) : editSaved ? (
+              <span role="status" style={{ color: "var(--st-up)" }}>
+                Theme and settings saved.
+              </span>
+            ) : null}
+          </div>
+          <button
+            type="submit"
+            disabled={editSaving}
+            className="pg-btn pg-btn--primary"
+          >
+            <span>{editSaving ? "Saving..." : "Save theme and settings"}</span>
+            <ArrowGlyph />
+          </button>
+        </>,
+      )}
+    </form>
+  );
+
+  const renderSubscribers = (p: StatusPageItem) => (
+    <section
+      aria-label={`Subscribers for /status/${p.slug}`}
+      className="space-y-4 px-4 py-5 sm:px-6"
+    >
+      {panelHeader(
+        subsLoading ? "Subscribers" : `Subscribers (${subs.length})`,
+        "Email and HMAC-signed webhook subscribers get incident updates, resolutions and maintenance notices.",
+        "Close subscribers",
+        () => setSubsPage(null),
+      )}
+      {subsLoading ? (
+        <div className="space-y-2" aria-busy="true">
+          <div className="pg-skeleton h-10 w-full" />
+          <div className="pg-skeleton h-10 w-full" />
+        </div>
+      ) : subsErr ? (
+        <InlineError>{subsErr}</InlineError>
+      ) : subs.length === 0 ? (
+        <div className="rounded-[6px] border" style={lineBorder}>
+          <EmptyState icon={Mail} title="No subscribers yet">
+            Visitors can subscribe by email or webhook from the public page.
+          </EmptyState>
+        </div>
+      ) : (
+        <ul className="rounded-[6px] border" style={lineBorder}>
+          {subs.map((s) => {
+            const target =
+              s.subscriber_type === "webhook"
+                ? s.webhook_url || "Webhook"
+                : s.email || "Email";
+            return (
+              <li
+                key={s.id}
+                className="flex items-center justify-between gap-3 border-t px-4 py-3 first:border-t-0"
+                style={lineBorder}
+              >
+                <div className="min-w-0">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="pg-chip">{s.subscriber_type}</span>
+                    <span className="truncate font-mono text-[14px]">
+                      {target}
+                    </span>
+                  </div>
+                  <div className="mt-1 text-[13px]" style={muted}>
+                    Subscribed {formatWhen(s.created_at)}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    askConfirm({
+                      title: "Remove subscriber?",
+                      body: (
+                        <>
+                          <span className="font-mono">{target}</span> stops
+                          getting updates from /status/{p.slug}.
+                        </>
+                      ),
+                      actionLabel: "Remove subscriber",
+                      run: () => handleDeleteSubscriber(s.id),
+                    })
+                  }
+                  aria-label={`Remove subscriber ${target}`}
+                  className="pg-icon-btn shrink-0"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+
+  const renderPageRow = (p: StatusPageItem) => {
+    const paletteMeta =
+      COLOR_THEMES.find((c) => c.id === p.theme) ?? COLOR_THEMES[0];
+    const layoutMeta =
+      LAYOUT_THEMES.find((l) => l.id === p.layout_theme) ?? LAYOUT_THEMES[0];
+    const barMeta =
+      BAR_STYLES.find((b) => b.id === p.bar_style) ?? BAR_STYLES[0];
+    const structureOpen = structurePage?.id === p.id;
+    const editorOpen = editingPage?.id === p.id;
+    const subsOpen = subsPage?.id === p.id;
+    const expanded = structureOpen || editorOpen || subsOpen;
+    const panelId = `sp-panel-${p.id}`;
+    const pathLabel = `/status/${p.slug}`;
+    const locked = p.password_protected;
+    const activeBtn = {
+      borderColor: "var(--p-accent)",
+      color: "var(--p-accent)",
+    };
+
+    return (
+      <li
+        key={p.id}
+        className="border-t first:border-t-0"
+        style={lineBorder}
+      >
+        <div
+          className="flex flex-col gap-4 p-4 sm:px-6 sm:py-5 xl:flex-row xl:items-center xl:justify-between"
+          style={
+            expanded ? { backgroundColor: "var(--p-hover)" } : undefined
+          }
+        >
+          <div className="min-w-0 flex-1 space-y-2">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+              <h3 className="text-[16px] font-medium leading-snug">
+                {p.title}
+              </h3>
+              <span
+                className="pg-chip"
+                style={p.published ? { color: "var(--p-ink)" } : undefined}
+              >
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{
+                    backgroundColor: p.published
+                      ? "var(--st-up)"
+                      : "var(--p-muted)",
+                  }}
+                />
+                {p.published ? "Published" : "Draft"}
+              </span>
+              {locked && (
+                <span className="pg-chip" style={{ color: "var(--st-warn)" }}>
+                  <Lock aria-hidden="true" className="h-3 w-3" />
+                  Password protected
                 </span>
-              </label>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <a
+                href={pathLabel}
+                target="_blank"
+                rel="noreferrer"
+                className="pg-link inline-flex min-w-0 items-center gap-1.5 break-all font-mono text-[13px]"
+              >
+                <span>{pathLabel}</span>
+                <ExternalLink aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                <span className="sr-only">(opens in a new tab)</span>
+              </a>
+              {p.custom_domain && (
+                <span
+                  className="inline-flex min-w-0 items-center gap-1.5 break-all font-mono text-[13px]"
+                  style={muted}
+                >
+                  <Globe aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                  <span className="sr-only">Custom domain:</span>
+                  {p.custom_domain}
+                </span>
+              )}
+            </div>
+            {p.description && (
+              <p className="line-clamp-2 text-[14px]" style={muted}>
+                {p.description}
+              </p>
             )}
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <span className="pg-chip">
+                <Layers aria-hidden="true" className="h-3 w-3" />
+                {layoutMeta.label} layout
+              </span>
+              <span className="pg-chip">
+                <span
+                  aria-hidden="true"
+                  className="h-2.5 w-2.5 rounded-[2px] border"
+                  style={{
+                    backgroundColor: paletteMeta.bg,
+                    borderColor: paletteMeta.accent,
+                  }}
+                />
+                {paletteMeta.label}
+              </span>
+              <span className="pg-chip tabular-nums">
+                {barMeta.label} · {p.bar_days ?? 90}d
+              </span>
+            </div>
           </div>
 
-          {editErr && (
-            <p
-              role="alert"
-              className="text-[14px]"
-              style={{ color: "var(--st-down)" }}
+          <div className="flex flex-wrap items-center gap-2 xl:shrink-0">
+            <Link
+              to={pathLabel}
+              className="pg-btn pg-btn--secondary pg-btn--compact max-sm:flex-1"
+              aria-label={`Open page ${pathLabel}`}
             >
-              {editErr}
+              Open page
+            </Link>
+            <button
+              type="button"
+              onClick={() => openStructure(p)}
+              aria-expanded={structureOpen}
+              aria-controls={structureOpen ? panelId : undefined}
+              aria-label={`Structure of ${pathLabel}`}
+              className="pg-btn pg-btn--secondary pg-btn--compact max-sm:flex-1"
+              style={structureOpen ? activeBtn : undefined}
+            >
+              <Layers aria-hidden="true" className="h-3.5 w-3.5" />
+              <span>Structure</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openEditor(p)}
+              aria-expanded={editorOpen}
+              aria-controls={editorOpen ? panelId : undefined}
+              aria-label={`Theme & settings of ${pathLabel}`}
+              className="pg-btn pg-btn--secondary pg-btn--compact max-sm:flex-1"
+              style={editorOpen ? activeBtn : undefined}
+            >
+              <Palette aria-hidden="true" className="h-3.5 w-3.5" />
+              <span>Theme &amp; settings</span>
+            </button>
+            <Menu
+              label={`More actions for ${pathLabel}`}
+              triggerLabel={`More actions for ${pathLabel}`}
+              triggerClassName="pg-icon-btn"
+              triggerStyle={subsOpen ? activeBtn : undefined}
+              align="end"
+              items={[
+                { heading: "Public endpoints" },
+                {
+                  label: "Badge SVG",
+                  icon: ImageIcon,
+                  href: `/status/${p.slug}/badge.svg`,
+                  disabled: locked,
+                  hint: locked ? "Protected" : undefined,
+                },
+                {
+                  label: "RSS feed",
+                  icon: Rss,
+                  href: `/status/${p.slug}/rss.xml`,
+                  disabled: locked,
+                  hint: locked ? "Protected" : undefined,
+                },
+                {
+                  label: "JSON summary",
+                  icon: Braces,
+                  href: `/status/${p.slug}/summary.json`,
+                  disabled: locked,
+                  hint: locked ? "Protected" : undefined,
+                },
+                { separator: true },
+                {
+                  label: subsOpen ? "Hide subscribers" : "Subscribers",
+                  icon: Mail,
+                  onSelect: () =>
+                    subsOpen ? setSubsPage(null) : openSubscribers(p),
+                },
+                { separator: true },
+                {
+                  label: "Delete status page",
+                  icon: Trash2,
+                  danger: true,
+                  onSelect: () =>
+                    askConfirm({
+                      title: "Delete status page?",
+                      body: (
+                        <>
+                          {p.title} at{" "}
+                          <span className="font-mono">{pathLabel}</span> stops
+                          being available to visitors. This cannot be undone.
+                        </>
+                      ),
+                      actionLabel: "Delete status page",
+                      run: () => handleDelete(p.id),
+                    }),
+                },
+              ]}
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </Menu>
+          </div>
+        </div>
+
+        {expanded && (
+          <div id={panelId} className="border-t" style={lineBorder}>
+            {structureOpen && renderStructureEditor(p)}
+            {editorOpen && renderThemeEditor(editingPage ?? p)}
+            {subsOpen && renderSubscribers(p)}
+          </div>
+        )}
+      </li>
+    );
+  };
+
+  const renderPagesTab = () => (
+    <div className="space-y-4">
+      {notice && (
+        <p
+          role="status"
+          className="flex items-center justify-between gap-3 text-[14px]"
+          style={{ color: "var(--st-up)" }}
+        >
+          <span>{notice}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            aria-label="Dismiss message"
+            className="pg-icon-btn"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </p>
+      )}
+
+      {createOpen && renderCreateForm()}
+
+      {!pagesLoaded ? (
+        <ListSkeleton />
+      ) : pagesErr && pages.length === 0 ? (
+        <div className="pg-panel flex flex-wrap items-center justify-between gap-3 p-5">
+          <InlineError>{pagesErr}</InlineError>
+          <button
+            type="button"
+            onClick={load}
+            className="pg-btn pg-btn--secondary pg-btn--compact"
+          >
+            <RotateCw aria-hidden="true" className="h-3.5 w-3.5" />
+            Try again
+          </button>
+        </div>
+      ) : pages.length === 0 ? (
+        !createOpen && (
+          <div className="pg-panel">
+            <EmptyState
+              icon={Globe}
+              title="No status pages yet"
+              action={
+                <button
+                  type="button"
+                  onClick={() => setCreateOpen(true)}
+                  className="pg-btn pg-btn--primary"
+                >
+                  <Plus aria-hidden="true" className="h-4 w-4" />
+                  New status page
+                </button>
+              }
+            >
+              A status page shows your customers live availability for the
+              monitors you choose, on its own URL or your domain.
+            </EmptyState>
+          </div>
+        )
+      ) : (
+        <>
+          {pagesErr && <InlineError>{pagesErr}</InlineError>}
+          <ul className="pg-panel overflow-clip" aria-label="Status pages">
+            {pages.map(renderPageRow)}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+
+  const renderMaintenanceTab = () => (
+    <div className="space-y-6">
+      <form
+        onSubmit={handleCreateMaintenance}
+        aria-labelledby="mw-form-title"
+        className="pg-panel space-y-5 p-4 sm:p-6"
+      >
+        <div>
+          <h2 id="mw-form-title" className="pg-section-title text-[18px]">
+            Schedule maintenance
+          </h2>
+          <p className="mt-1 text-[14px]" style={muted}>
+            Suppresses incidents and alerts for the selected monitors during
+            planned work, and announces the window on your status pages.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="md:col-span-2">
+            <label htmlFor="mw-title" className="pg-label">
+              Title
+            </label>
+            <input
+              id="mw-title"
+              type="text"
+              required
+              value={mwTitle}
+              onChange={(e) => setMwTitle(e.target.value)}
+              placeholder="Database primary kernel upgrade"
+              className="pg-input"
+            />
+          </div>
+          <div>
+            <label htmlFor="mw-start" className="pg-label">
+              Starts at
+            </label>
+            <input
+              id="mw-start"
+              type="datetime-local"
+              required
+              value={mwStart}
+              onChange={(e) => setMwStart(e.target.value)}
+              className="pg-input font-mono tabular-nums"
+            />
+          </div>
+          <div>
+            <label htmlFor="mw-end" className="pg-label">
+              Ends at
+            </label>
+            <input
+              id="mw-end"
+              type="datetime-local"
+              required
+              value={mwEnd}
+              onChange={(e) => setMwEnd(e.target.value)}
+              className="pg-input font-mono tabular-nums"
+            />
+          </div>
+          <div>
+            <label htmlFor="mw-page" className="pg-label">
+              Show on status page
+            </label>
+            <select
+              id="mw-page"
+              value={mwPageId}
+              onChange={(e) => setMwPageId(e.target.value)}
+              className="pg-select"
+            >
+              <option value="">All status pages</option>
+              {pages.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.title} (/status/{p.slug})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="mw-desc" className="pg-label">
+              Notes for visitors and subscribers (optional)
+            </label>
+            <input
+              id="mw-desc"
+              type="text"
+              value={mwDesc}
+              onChange={(e) => setMwDesc(e.target.value)}
+              placeholder="Expected 2-minute failover with zero data loss."
+              className="pg-input"
+            />
+          </div>
+        </div>
+
+        {monitors.length > 0 && (
+          <div>
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div id="mw-monitors-label" className="pg-label">
+                Affected monitors
+              </div>
+              <div className="flex items-center gap-3">
+                <span className="font-mono text-[13px] tabular-nums" style={muted}>
+                  {mwMonitors.length === 0
+                    ? "All monitors"
+                    : `${mwMonitors.length} of ${monitors.length}`}
+                </span>
+                {mwMonitors.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setMwMonitors([])}
+                    className="pg-link text-[13px]"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+            <p id="mw-monitors-hint" className="mb-2.5 text-[13px]" style={muted}>
+              Leave all unselected to suppress every monitor in the
+              organization.
             </p>
-          )}
-          {editSaved && (
-            <p
+            <div
+              role="group"
+              aria-labelledby="mw-monitors-label"
+              aria-describedby="mw-monitors-hint"
+              className="flex flex-wrap gap-2"
+            >
+              {monitors.map((m) => {
+                const active = mwMonitors.includes(m.id);
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => toggleMwMonitor(m.id)}
+                    className={`inline-flex min-h-[40px] items-center gap-2 rounded-[4px] border px-3 text-[14px] transition-colors ${
+                      active
+                        ? ""
+                        : "hover:border-[color:var(--p-muted)] hover:text-[color:var(--p-ink)]"
+                    }`}
+                    style={{
+                      borderColor: active
+                        ? "var(--st-info-line)"
+                        : "var(--p-line-strong)",
+                      backgroundColor: active
+                        ? "var(--st-info-bg)"
+                        : "var(--p-bg)",
+                      color: active ? "var(--st-info)" : "var(--p-muted)",
+                    }}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="h-2 w-2 rounded-full"
+                      style={{
+                        backgroundColor: active
+                          ? "var(--st-info)"
+                          : "var(--p-line-strong)",
+                      }}
+                    />
+                    {m.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        <CheckboxRow checked={mwNotify} onChange={setMwNotify}>
+          Email status page subscribers about this window
+        </CheckboxRow>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="submit"
+            disabled={mwSaving}
+            className="pg-btn pg-btn--primary"
+          >
+            <span>{mwSaving ? "Scheduling..." : "Schedule maintenance"}</span>
+            <ArrowGlyph />
+          </button>
+          {mwErr && <InlineError>{mwErr}</InlineError>}
+          {!mwErr && mwNotice && (
+            <span
               role="status"
               className="text-[14px]"
               style={{ color: "var(--st-up)" }}
             >
-              Theme and customization saved.
-            </p>
-          )}
-
-          <button type="submit" className="pg-btn pg-btn--primary">
-            <span>Save theme &amp; settings</span>
-            <ArrowGlyph />
-          </button>
-        </form>
-      )}
-
-      {/* Subscribers Viewer */}
-      {subsPage && (
-        <section className="pg-panel space-y-4 p-6">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="text-[17px] font-medium">
-                Subscribers — {subsPage.title} ({subs.length})
-              </h2>
-              <p className="mt-1 text-[14px]" style={{ color: "var(--p-muted)" }}>
-                Email and HMAC-signed webhook subscribers receive incident
-                open, update, resolution, and maintenance notifications.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setSubsPage(null)}
-              aria-label="Close subscribers panel"
-              className="pg-icon-btn"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-          {subs.length === 0 ? (
-            <p className="text-[14px]" style={{ color: "var(--p-muted)" }}>
-              No subscribers yet.
-            </p>
-          ) : (
-            <div
-              className="divide-y rounded-[6px] border"
-              style={{ borderColor: "var(--p-line)" }}
-            >
-              {subs.map((s) => {
-                const target =
-                  s.subscriber_type === "webhook"
-                    ? s.webhook_url || "Webhook"
-                    : s.email || "Email";
-                return (
-                  <div
-                    key={s.id}
-                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-                    style={{ borderColor: "var(--p-line)" }}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="pg-chip uppercase">
-                          {s.subscriber_type}
-                        </span>
-                        <span className="truncate font-mono text-[14px]">
-                          {target}
-                        </span>
-                      </div>
-                      <div
-                        className="mt-0.5 text-[12px]"
-                        style={{ color: "var(--p-muted)" }}
-                      >
-                        Subscribed {new Date(s.created_at).toLocaleString()}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteSubscriber(s.id)}
-                      aria-label={`Remove subscriber ${target}`}
-                      className="pg-icon-btn"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* Scheduled Maintenance Windows (Auto-Suppression) */}
-      <section className="pg-panel space-y-5 p-6">
-        <div className="flex items-center gap-2.5">
-          <CalendarClock
-            className="h-5 w-5"
-            style={{ color: "var(--st-info)" }}
-          />
-          <div>
-            <h2 className="text-[17px] font-medium">
-              Scheduled maintenance windows
-            </h2>
-            <p className="text-[14px]" style={{ color: "var(--p-muted)" }}>
-              Automatically suppresses false-positive incidents and alerts for
-              selected monitors (or the entire organization) during planned
-              work.
-            </p>
-          </div>
-        </div>
-
-        <form onSubmit={handleCreateMaintenance} className="space-y-4">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
-            <div className="lg:col-span-2">
-              <label htmlFor="mw-title" className="pg-label">
-                Maintenance title
-              </label>
-              <input
-                id="mw-title"
-                type="text"
-                required
-                value={mwTitle}
-                onChange={(e) => setMwTitle(e.target.value)}
-                placeholder="Database primary kernel upgrade"
-                className="pg-input"
-              />
-            </div>
-            <div>
-              <label htmlFor="mw-start" className="pg-label">
-                Starts at
-              </label>
-              <input
-                id="mw-start"
-                type="datetime-local"
-                required
-                value={mwStart}
-                onChange={(e) => setMwStart(e.target.value)}
-                className="pg-input font-mono text-[13px]"
-              />
-            </div>
-            <div>
-              <label htmlFor="mw-end" className="pg-label">
-                Ends at
-              </label>
-              <input
-                id="mw-end"
-                type="datetime-local"
-                required
-                value={mwEnd}
-                onChange={(e) => setMwEnd(e.target.value)}
-                className="pg-input font-mono text-[13px]"
-              />
-            </div>
-            <div className="lg:col-span-2">
-              <label htmlFor="mw-desc" className="pg-label">
-                Notes for status page &amp; subscribers (optional)
-              </label>
-              <input
-                id="mw-desc"
-                type="text"
-                value={mwDesc}
-                onChange={(e) => setMwDesc(e.target.value)}
-                placeholder="Expected 2-minute failover with zero data loss."
-                className="pg-input"
-              />
-            </div>
-            <div className="lg:col-span-2">
-              <label htmlFor="mw-page" className="pg-label">
-                Display on status page
-              </label>
-              <select
-                id="mw-page"
-                value={mwPageId}
-                onChange={(e) => setMwPageId(e.target.value)}
-                className="pg-input"
-              >
-                <option value="">All org status pages</option>
-                {pages.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.title} (/status/{p.slug})
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {monitors.length > 0 && (
-            <div>
-              <div className="pg-label">
-                Affected monitors (leave unselected to suppress all org
-                monitors)
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {monitors.map((m) => {
-                  const active = mwMonitors.includes(m.id);
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => toggleMwMonitor(m.id)}
-                      className="min-h-[36px] rounded-[4px] border px-3 text-[13px] font-medium transition"
-                      style={{
-                        borderColor: active
-                          ? "var(--st-info-line)"
-                          : "var(--p-line-strong)",
-                        backgroundColor: active
-                          ? "var(--st-info-bg)"
-                          : "var(--p-bg)",
-                        color: active ? "var(--st-info)" : "var(--p-muted)",
-                      }}
-                    >
-                      {m.name}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          <label className="flex items-center gap-2.5 text-[14px]">
-            <input
-              type="checkbox"
-              checked={mwNotify}
-              onChange={(e) => setMwNotify(e.target.checked)}
-              className="h-4 w-4 accent-[#c6f19d]"
-            />
-            <span style={{ color: "var(--p-muted)" }}>
-              Email status page subscribers about this maintenance window
+              {mwNotice}
             </span>
-          </label>
-
-          {mwErr && (
-            <p
-              role="alert"
-              className="text-[14px]"
-              style={{ color: "var(--st-down)" }}
-            >
-              {mwErr}
-            </p>
           )}
+        </div>
+      </form>
 
-          <button type="submit" className="pg-btn pg-btn--primary">
-            <span>Schedule maintenance</span>
-            <ArrowGlyph />
-          </button>
-        </form>
-
-        {maintenances.length > 0 && (
-          <div
-            className="divide-y rounded-[6px] border"
-            style={{ borderColor: "var(--p-line)" }}
-          >
-            {maintenances.map((mw) => {
-              const startMs = new Date(mw.starts_at).getTime();
-              const endMs = new Date(mw.ends_at).getTime();
-              const state =
-                nowMs >= startMs && nowMs <= endMs
-                  ? "active"
-                  : nowMs < startMs
-                    ? "upcoming"
-                    : "completed";
+      <section aria-labelledby="mw-list-title" className="pg-panel overflow-hidden">
+        <div
+          className="flex flex-wrap items-baseline justify-between gap-2 border-b px-4 py-4 sm:px-6"
+          style={lineBorder}
+        >
+          <h2 id="mw-list-title" className="pg-section-title text-[18px]">
+            Maintenance windows
+          </h2>
+          {mwLoaded && maintenances.length > 0 && (
+            <span className="font-mono text-[13px] tabular-nums" style={muted}>
+              {activeWindowCount} upcoming or active · {maintenances.length}{" "}
+              total
+            </span>
+          )}
+        </div>
+        {!mwLoaded ? (
+          <div className="space-y-3 p-5" aria-busy="true">
+            <div className="pg-skeleton h-4 w-56" />
+            <div className="pg-skeleton h-3.5 w-80 max-w-full" />
+            <div className="pg-skeleton h-4 w-48" />
+          </div>
+        ) : maintenances.length === 0 ? (
+          <EmptyState icon={CalendarClock} title="No maintenance windows">
+            Schedule one above to pause alerts during planned work and let
+            visitors know ahead of time.
+          </EmptyState>
+        ) : (
+          <ul>
+            {sortedWindows.map(({ mw, state }) => {
+              const page = mw.status_page_id
+                ? pageById[mw.status_page_id]
+                : undefined;
               return (
-                <div
+                <li
                   key={mw.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
-                  style={{ borderColor: "var(--p-line)" }}
+                  className="flex items-start justify-between gap-3 border-t px-4 py-4 first:border-t-0 sm:px-6"
+                  style={lineBorder}
                 >
-                  <div className="min-w-0">
+                  <div className="min-w-0 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[15px] font-medium">
-                        {mw.title}
-                      </span>
                       <span
-                        className="rounded-[4px] border px-2 py-0.5 font-mono text-[12px] capitalize"
+                        className="text-[15px] font-medium"
                         style={
-                          state === "active"
-                            ? {
-                                color: "var(--st-info)",
-                                borderColor: "var(--st-info-line)",
-                                backgroundColor: "var(--st-info-bg)",
-                              }
-                            : state === "upcoming"
-                              ? {
-                                  color: "var(--st-warn)",
-                                  borderColor: "var(--st-warn-line)",
-                                  backgroundColor: "var(--st-warn-bg)",
-                                }
-                              : {
-                                  color: "var(--p-muted)",
-                                  borderColor: "var(--p-line)",
-                                }
+                          state === "finished" ? muted : undefined
                         }
                       >
-                        {state}
+                        {mw.title}
                       </span>
+                      <WindowStatePill state={state} />
+                    </div>
+                    <div
+                      className="font-mono text-[13px] tabular-nums"
+                      style={muted}
+                    >
+                      {formatWhen(mw.starts_at)} to {formatWhen(mw.ends_at)}
+                    </div>
+                    {mw.description && (
+                      <p className="text-[14px]" style={muted}>
+                        {mw.description}
+                      </p>
+                    )}
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
                       <span className="pg-chip">
                         {mw.monitor_ids.length === 0
                           ? "All monitors"
                           : `${mw.monitor_ids.length} monitor${mw.monitor_ids.length === 1 ? "" : "s"}`}
                       </span>
-                    </div>
-                    {mw.description && (
-                      <p
-                        className="mt-1 text-[13px]"
-                        style={{ color: "var(--p-muted)" }}
-                      >
-                        {mw.description}
-                      </p>
-                    )}
-                    <div
-                      className="mt-1 font-mono text-[12px]"
-                      style={{ color: "var(--p-muted)" }}
-                    >
-                      {new Date(mw.starts_at).toLocaleString()} —{" "}
-                      {new Date(mw.ends_at).toLocaleString()}
+                      <span className="pg-chip">
+                        {mw.status_page_id
+                          ? page
+                            ? `/status/${page.slug}`
+                            : "One status page"
+                          : "All status pages"}
+                      </span>
                     </div>
                   </div>
                   <button
                     type="button"
-                    onClick={() => handleDeleteMaintenance(mw.id)}
+                    onClick={() =>
+                      askConfirm({
+                        title:
+                          state === "finished"
+                            ? "Delete maintenance window?"
+                            : "Cancel maintenance window?",
+                        body: (
+                          <>
+                            {mw.title} is removed from status pages
+                            {state === "finished"
+                              ? "."
+                              : " and its monitors are no longer suppressed."}
+                          </>
+                        ),
+                        actionLabel:
+                          state === "finished"
+                            ? "Delete window"
+                            : "Cancel and delete",
+                        run: () => handleDeleteMaintenance(mw.id),
+                      })
+                    }
                     aria-label={`Delete maintenance ${mw.title}`}
-                    className="pg-icon-btn"
+                    className="pg-icon-btn shrink-0"
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
-                </div>
+                </li>
               );
             })}
-          </div>
+          </ul>
         )}
       </section>
+    </div>
+  );
+
+  return (
+    <div className="pg-enter space-y-6">
+      <PageHeader
+        title="Status pages"
+        description="Public pages that show customers live availability, and maintenance windows that pause alerts during planned work."
+        actions={
+          tab === "pages" ? (
+            <button
+              ref={newPageBtnRef}
+              type="button"
+              onClick={() => {
+                closePanels();
+                if (createOpen) createTitleRef.current?.focus();
+                else setCreateOpen(true);
+              }}
+              aria-expanded={createOpen}
+              aria-controls="sp-create"
+              className="pg-btn pg-btn--primary"
+            >
+              <Plus aria-hidden="true" className="h-4 w-4" />
+              <span>New status page</span>
+            </button>
+          ) : undefined
+        }
+      />
+
+      <div
+        role="tablist"
+        aria-label="Status pages sections"
+        className="pg-segmented"
+        onKeyDown={onTabKey}
+      >
+        {(
+          [
+            ["pages", "Status pages", pagesLoaded ? pages.length : null],
+            [
+              "maintenance",
+              "Maintenance",
+              mwLoaded ? activeWindowCount : null,
+            ],
+          ] as const
+        ).map(([id, label, count]) => (
+          <button
+            key={id}
+            ref={(el) => {
+              tabRefs.current[id] = el;
+            }}
+            id={`sp-tab-${id}`}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            aria-controls={`sp-tabpanel-${id}`}
+            tabIndex={tab === id ? 0 : -1}
+            onClick={() => selectTab(id)}
+            className="pg-segmented__item"
+          >
+            {label}
+            {count !== null && count > 0 && (
+              <span
+                className="font-mono text-[12px] tabular-nums"
+                style={muted}
+              >
+                {count}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+
+      <div
+        id={`sp-tabpanel-${tab}`}
+        role="tabpanel"
+        aria-labelledby={`sp-tab-${tab}`}
+      >
+        {tab === "pages" ? renderPagesTab() : renderMaintenanceTab()}
+      </div>
+
+      <Dialog
+        open={!!confirmReq}
+        onClose={() => {
+          if (!confirmBusy) setConfirmReq(null);
+        }}
+        title={confirmReq?.title ?? ""}
+        description={confirmReq?.body}
+      >
+        {confirmErr && (
+          <div className="mb-4">
+            <InlineError>{confirmErr}</InlineError>
+          </div>
+        )}
+        <div className="flex flex-wrap justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => setConfirmReq(null)}
+            disabled={confirmBusy}
+            className="pg-btn pg-btn--secondary"
+          >
+            Keep it
+          </button>
+          <button
+            type="button"
+            onClick={runConfirm}
+            disabled={confirmBusy}
+            className="pg-btn pg-btn--danger"
+          >
+            {confirmBusy ? "Working..." : confirmReq?.actionLabel}
+          </button>
+        </div>
+      </Dialog>
     </div>
   );
 }

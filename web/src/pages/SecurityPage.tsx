@@ -2,14 +2,18 @@ import {
   Check,
   Copy,
   KeyRound,
+  MoreHorizontal,
   ShieldAlert,
   ShieldCheck,
-  Terminal,
   Trash2,
 } from "lucide-react";
 import QRCode from "qrcode";
-import { useEffect, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { ArrowGlyph } from "../components/BrandMark";
+import { Dialog } from "../components/Dialog";
+import { EmptyState } from "../components/EmptyState";
+import { Menu } from "../components/Menu";
+import { PageHeader } from "../components/PageHeader";
 import {
   type ApiTokenItem,
   type AuthMeResponse,
@@ -17,6 +21,85 @@ import {
   api,
 } from "../lib/api";
 import { authClient } from "../lib/auth-client";
+import { relativeTime } from "../lib/time";
+
+/** Copies `value`; shows "Copied" for a moment. With `text` it is a compact labelled button, otherwise an icon button. */
+function CopyButton({ value, label, text }: { value: string; label: string; text?: string }) {
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  const onClick = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setState("copied");
+    } catch {
+      setState("failed");
+    }
+    setTimeout(() => setState("idle"), 1800);
+  };
+  const Icon = state === "copied" ? Check : Copy;
+  const status = state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : null;
+  return (
+    <>
+      {text ? (
+        <button type="button" onClick={onClick} className="pg-btn pg-btn--secondary pg-btn--compact shrink-0">
+          <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{status ?? text}</span>
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={onClick}
+          aria-label={status ? `${status}: ${label}` : label}
+          title={label}
+          className="pg-icon-btn shrink-0"
+        >
+          <Icon className="h-4 w-4" style={state === "copied" ? { color: "var(--p-accent)" } : undefined} />
+        </button>
+      )}
+      <span className="sr-only" aria-live="polite">
+        {status ?? ""}
+      </span>
+    </>
+  );
+}
+
+function SecretRow({ id, label, value }: { id: string; label: string; value: string }) {
+  return (
+    <div>
+      <div id={id} className="pg-label">
+        {label}
+      </div>
+      <div
+        className="flex items-center gap-1 rounded-[4px] border pl-3"
+        style={{ borderColor: "var(--p-line)", backgroundColor: "var(--p-bg)" }}
+      >
+        <code
+          aria-labelledby={id}
+          className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap py-2.5 font-mono text-[13px]"
+          style={{ color: "var(--p-accent)" }}
+        >
+          {value}
+        </code>
+        <CopyButton value={value} label={`Copy ${label.toLowerCase()}`} />
+      </div>
+    </div>
+  );
+}
+
+function Notice({ tone, children }: { tone: "up" | "down"; children: ReactNode }) {
+  return (
+    <div
+      role={tone === "down" ? "alert" : "status"}
+      className="rounded-[4px] border px-4 py-3 text-[14px]"
+      style={{
+        color: `var(--st-${tone})`,
+        borderColor: `var(--st-${tone}-line)`,
+        backgroundColor: `var(--st-${tone}-bg)`,
+      }}
+    >
+      {children}
+    </div>
+  );
+}
 
 export function SecurityPage({
   me,
@@ -31,19 +114,27 @@ export function SecurityPage({
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [backupCodes, setBackupCodes] = useState<string[]>([]);
   const [verifyCode, setVerifyCode] = useState("");
+  const [disableOpen, setDisableOpen] = useState(false);
   const [disablePassword, setDisablePassword] = useState("");
   const [totpBusy, setTotpBusy] = useState(false);
   const [totpMsg, setTotpMsg] = useState<string | null>(null);
   const [totpErr, setTotpErr] = useState<string | null>(null);
+  const [disableErr, setDisableErr] = useState<string | null>(null);
 
-  // API Tokens state
-  const [tokens, setTokens] = useState<ApiTokenItem[]>([]);
+  // API tokens state
+  const [tokens, setTokens] = useState<ApiTokenItem[] | null>(null);
+  const [tokensErr, setTokensErr] = useState<string | null>(null);
+  const [tokenDialog, setTokenDialog] = useState(false);
   const [tokenName, setTokenName] = useState("");
   const [tokenRole, setTokenRole] = useState("admin");
   const [expiresDays, setExpiresDays] = useState("90");
+  const [creatingToken, setCreatingToken] = useState(false);
   const [createdToken, setCreatedToken] = useState<string | null>(null);
+  const [revealToken, setRevealToken] = useState<string | null>(null);
   const [tokenErr, setTokenErr] = useState<string | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [toRevoke, setToRevoke] = useState<ApiTokenItem | null>(null);
+  const [revoking, setRevoking] = useState(false);
+  const [revokeErr, setRevokeErr] = useState<string | null>(null);
 
   const isOrgAdmin =
     me.is_server_admin ||
@@ -52,18 +143,21 @@ export function SecurityPage({
 
   const loadTokens = () => {
     if (!isOrgAdmin) return;
-    api<ApiTokenItem[]>("/api/v1/tokens").then(setTokens).catch(() => {});
+    api<ApiTokenItem[]>("/api/v1/tokens")
+      .then((rows) => {
+        setTokens(rows);
+        setTokensErr(null);
+      })
+      .catch((err) => {
+        setTokens((prev) => prev ?? []);
+        setTokensErr(err instanceof Error ? err.message : "Could not load tokens");
+      });
   };
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reload when the workspace changes
   useEffect(loadTokens, [isOrgAdmin, me.active_organization_id]);
 
-  const copyText = (key: string, text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(null), 1800);
-  };
-
-  const handleStartEnable2FA = async (e: React.FormEvent) => {
+  const handleStartEnable2FA = async (e: FormEvent) => {
     e.preventDefault();
     setTotpErr(null);
     setTotpMsg(null);
@@ -73,7 +167,7 @@ export function SecurityPage({
         password: totpPassword,
       });
       if (res.error) {
-        setTotpErr(res.error.message || "Could not initialize 2FA");
+        setTotpErr(res.error.message || "Could not start two-factor setup");
         return;
       }
       const totpData = res.data && "totpURI" in res.data ? res.data : null;
@@ -81,6 +175,7 @@ export function SecurityPage({
       setTotpUri(uri);
       setBackupCodes(totpData?.backupCodes ?? []);
       if (uri) {
+        // QR needs fixed dark-on-white modules to scan reliably in every theme.
         const dataUrl = await QRCode.toDataURL(uri, {
           width: 220,
           margin: 1,
@@ -96,7 +191,7 @@ export function SecurityPage({
     }
   };
 
-  const handleVerifyEnable2FA = async (e: React.FormEvent) => {
+  const handleVerifyEnable2FA = async (e: FormEvent) => {
     e.preventDefault();
     setTotpErr(null);
     setTotpBusy(true);
@@ -108,7 +203,7 @@ export function SecurityPage({
         setTotpErr(res.error.message || "Invalid 6-digit code");
         return;
       }
-      setTotpMsg("Two-factor authentication is now enabled on your account.");
+      setTotpMsg("Two-factor authentication is on. Keep your backup codes somewhere safe.");
       setTotpUri(null);
       setQrDataUrl(null);
       setVerifyCode("");
@@ -120,9 +215,9 @@ export function SecurityPage({
     }
   };
 
-  const handleDisable2FA = async (e: React.FormEvent) => {
+  const handleDisable2FA = async (e: FormEvent) => {
     e.preventDefault();
-    setTotpErr(null);
+    setDisableErr(null);
     setTotpMsg(null);
     setTotpBusy(true);
     try {
@@ -130,23 +225,25 @@ export function SecurityPage({
         password: disablePassword,
       });
       if (res.error) {
-        setTotpErr(res.error.message || "Could not disable 2FA");
+        setDisableErr(res.error.message || "Could not disable 2FA");
         return;
       }
       setDisablePassword("");
       setBackupCodes([]);
-      setTotpMsg("Two-factor authentication disabled.");
+      setDisableOpen(false);
+      setTotpMsg("Two-factor authentication is off.");
       await onRefreshMe();
     } catch (err) {
-      setTotpErr(err instanceof Error ? err.message : "Failed to disable 2FA");
+      setDisableErr(err instanceof Error ? err.message : "Failed to disable 2FA");
     } finally {
       setTotpBusy(false);
     }
   };
 
-  const handleCreateToken = async (e: React.FormEvent) => {
+  const handleCreateToken = async (e: FormEvent) => {
     e.preventDefault();
     setTokenErr(null);
+    setCreatingToken(true);
     try {
       const res = await api<CreateApiTokenResponse>("/api/v1/tokens", {
         method: "POST",
@@ -157,26 +254,33 @@ export function SecurityPage({
         }),
       });
       setCreatedToken(res.raw_token);
+      setRevealToken(res.raw_token);
       setTokenName("");
       loadTokens();
     } catch (err) {
-      setTokenErr(
-        err instanceof Error ? err.message : "Failed to create API token",
-      );
+      setTokenErr(err instanceof Error ? err.message : "Failed to create API token");
+    } finally {
+      setCreatingToken(false);
     }
   };
 
-  const handleRevokeToken = async (id: string) => {
-    if (!confirm("Revoke this API token? Any CLI or CI job using it will fail."))
-      return;
-    await api(`/api/v1/tokens/${id}`, { method: "DELETE" });
-    loadTokens();
+  const handleRevokeToken = async () => {
+    if (!toRevoke) return;
+    setRevoking(true);
+    setRevokeErr(null);
+    try {
+      await api(`/api/v1/tokens/${toRevoke.id}`, { method: "DELETE" });
+      setToRevoke(null);
+      loadTokens();
+    } catch (err) {
+      setRevokeErr(err instanceof Error ? err.message : "Could not revoke the token");
+    } finally {
+      setRevoking(false);
+    }
   };
 
   const origin =
-    typeof window !== "undefined"
-      ? window.location.origin
-      : "https://uptime.example.com";
+    typeof window !== "undefined" ? window.location.origin : "https://uptime.example.com";
 
   const cliSnippet = `export UPTIME_URL="${origin}"
 export UPTIME_TOKEN="${createdToken ?? "pgk_your_api_token"}"
@@ -193,105 +297,58 @@ uptime apply --file uptime.json`;
       - targets: ["${origin.replace(/^https?:\/\//, "")}"]`;
 
   const secretMatch = totpUri?.match(/secret=([A-Z2-7]+)/i)?.[1] ?? null;
+  const enabled = !!me.user.twoFactorEnabled;
 
   return (
     <div className="pg-enter space-y-6">
-      <div>
-        <h1 className="text-[28px] leading-[1.1] sm:text-[34px]">
-          Security &amp; API access
-        </h1>
-        <p
-          className="mt-1.5 text-[15px]"
-          style={{ color: "var(--p-muted)" }}
-        >
-          Protect your account with TOTP two-factor authentication, issue API
-          tokens for declarative CLI/GitOps sync, and configure Prometheus
-          scraping.
-        </p>
-      </div>
+      <PageHeader
+        title="Security and API"
+        description="Protect your account with two-factor authentication, issue API tokens for CLI and CI sync, and point Prometheus at Uptime."
+      />
 
-      {/* Section 1: TOTP Two-Factor Authentication */}
-      <section className="pg-panel space-y-5 p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            {me.user.twoFactorEnabled ? (
-              <ShieldCheck
-                className="h-5 w-5"
-                style={{ color: "var(--st-up)" }}
-              />
+      {/* Two-factor authentication */}
+      <section aria-labelledby="tfa-title" className="pg-panel space-y-5 p-5 sm:p-6">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="flex items-start gap-3">
+            {enabled ? (
+              <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0" style={{ color: "var(--st-up)" }} aria-hidden="true" />
             ) : (
-              <ShieldAlert
-                className="h-5 w-5"
-                style={{ color: "var(--st-warn)" }}
-              />
+              <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0" style={{ color: "var(--st-warn)" }} aria-hidden="true" />
             )}
             <div>
-              <h2 className="text-[17px] font-medium">
-                Two-factor authentication (TOTP)
+              <h2 id="tfa-title" className="pg-section-title">
+                Two-factor authentication
               </h2>
-              <p className="text-[14px]" style={{ color: "var(--p-muted)" }}>
-                Works with 1Password, Bitwarden, Authy, and Google
-                Authenticator.
+              <p className="mt-1 text-[14px]" style={{ color: "var(--p-muted)" }}>
+                Time-based codes from 1Password, Bitwarden, Authy, Google Authenticator or any
+                TOTP app.
               </p>
             </div>
           </div>
-
           <span
-            className="rounded-[4px] border px-2.5 py-1 font-mono text-[13px]"
+            className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-[4px] border px-2.5 py-1 text-[13px] font-medium"
             style={
-              me.user.twoFactorEnabled
-                ? {
-                    color: "var(--st-up)",
-                    borderColor: "var(--st-up-line)",
-                    backgroundColor: "var(--st-up-bg)",
-                  }
-                : {
-                    color: "var(--st-warn)",
-                    borderColor: "var(--st-warn-line)",
-                    backgroundColor: "var(--st-warn-bg)",
-                  }
+              enabled
+                ? { color: "var(--st-up)", borderColor: "var(--st-up-line)", backgroundColor: "var(--st-up-bg)" }
+                : { color: "var(--st-warn)", borderColor: "var(--st-warn-line)", backgroundColor: "var(--st-warn-bg)" }
             }
           >
-            {me.user.twoFactorEnabled ? "Enabled" : "Not enabled"}
+            <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "currentColor" }} />
+            {enabled ? "On" : "Off"}
           </span>
         </div>
 
-        {totpMsg && (
-          <div
-            role="status"
-            className="rounded-[4px] border px-4 py-3 text-[14px]"
-            style={{
-              color: "var(--st-up)",
-              borderColor: "var(--st-up-line)",
-              backgroundColor: "var(--st-up-bg)",
-            }}
-          >
-            {totpMsg}
-          </div>
-        )}
+        {totpMsg && <Notice tone="up">{totpMsg}</Notice>}
+        {totpErr && <Notice tone="down">{totpErr}</Notice>}
 
-        {totpErr && (
-          <div
-            role="alert"
-            className="rounded-[4px] border px-4 py-3 text-[14px]"
-            style={{
-              color: "var(--st-down)",
-              borderColor: "var(--st-down-line)",
-              backgroundColor: "var(--st-down-bg)",
-            }}
-          >
-            {totpErr}
-          </div>
-        )}
-
-        {!me.user.twoFactorEnabled && !totpUri && (
+        {!enabled && !totpUri && (
           <form
             onSubmit={handleStartEnable2FA}
             className="flex flex-col gap-3 sm:flex-row sm:items-end"
           >
-            <div className="flex-1 max-w-sm">
+            <div className="w-full sm:max-w-sm">
               <label htmlFor="totp-enable-pw" className="pg-label">
-                Confirm account password
+                Confirm your password
               </label>
               <input
                 id="totp-enable-pw"
@@ -300,16 +357,11 @@ uptime apply --file uptime.json`;
                 autoComplete="current-password"
                 value={totpPassword}
                 onChange={(e) => setTotpPassword(e.target.value)}
-                placeholder="Enter your password"
                 className="pg-input"
               />
             </div>
-            <button
-              type="submit"
-              disabled={totpBusy}
-              className="pg-btn pg-btn--primary"
-            >
-              <span>{totpBusy ? "Generating..." : "Set up TOTP 2FA"}</span>
+            <button type="submit" disabled={totpBusy} className="pg-btn pg-btn--primary">
+              <span>{totpBusy ? "Generating..." : "Set up two-factor"}</span>
               {!totpBusy && <ArrowGlyph />}
             </button>
           </form>
@@ -317,85 +369,70 @@ uptime apply --file uptime.json`;
 
         {totpUri && (
           <div
-            className="grid grid-cols-1 gap-6 rounded-[6px] border p-5 md:grid-cols-[220px_1fr]"
-            style={{
-              borderColor: "var(--p-line)",
-              backgroundColor: "var(--p-bg)",
-            }}
+            className="grid grid-cols-1 gap-6 border-t pt-5 md:grid-cols-[220px_1fr]"
+            style={{ borderColor: "var(--p-line)" }}
           >
-            <div className="flex flex-col items-center justify-center gap-2">
-              {qrDataUrl && (
+            <div className="flex flex-col items-center gap-2">
+              {qrDataUrl ? (
                 <img
                   src={qrDataUrl}
-                  alt="Scan this QR code with your TOTP authenticator app"
+                  alt="QR code for your authenticator app"
                   className="h-[200px] w-[200px] rounded-[4px] bg-white p-2"
                 />
+              ) : (
+                <div className="pg-skeleton h-[200px] w-[200px]" />
               )}
-              <span
-                className="font-mono text-[12px]"
-                style={{ color: "var(--p-muted)" }}
-              >
-                Scan with authenticator
-              </span>
             </div>
 
-            <div className="space-y-4">
-              {secretMatch && (
-                <div>
-                  <div className="pg-label">Manual setup key</div>
-                  <div className="flex items-center gap-2">
-                    <code
-                      className="flex-1 overflow-x-auto rounded-[4px] border px-3 py-2 font-mono text-[13px]"
-                      style={{
-                        borderColor: "var(--p-line)",
-                        backgroundColor: "var(--p-surface)",
-                        color: "var(--p-accent)",
-                      }}
-                    >
-                      {secretMatch}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={() => copyText("secret", secretMatch)}
-                      aria-label="Copy TOTP secret"
-                      className="pg-btn pg-btn--secondary h-11 w-11 p-0"
-                    >
-                      {copiedKey === "secret" ? (
-                        <Check className="h-4 w-4" />
-                      ) : (
-                        <Copy className="h-4 w-4" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-              )}
+            <div className="space-y-5">
+              <ol className="space-y-1.5 text-[14px]" style={{ color: "var(--p-muted)" }}>
+                <li>
+                  <span className="font-medium" style={{ color: "var(--p-ink)" }}>1.</span> Scan the
+                  QR code with your authenticator app, or enter the key below.
+                </li>
+                <li>
+                  <span className="font-medium" style={{ color: "var(--p-ink)" }}>2.</span> Type the
+                  6-digit code it shows to turn two-factor on.
+                </li>
+              </ol>
+
+              {secretMatch && <SecretRow id="totp-secret" label="Setup key" value={secretMatch} />}
 
               <form
                 onSubmit={handleVerifyEnable2FA}
                 className="flex flex-col gap-3 sm:flex-row sm:items-end"
               >
-                <div className="flex-1 max-w-xs">
+                <div className="w-full sm:max-w-[220px]">
                   <label htmlFor="totp-verify-code" className="pg-label">
-                    Enter 6-digit verification code
+                    6-digit code
                   </label>
                   <input
                     id="totp-verify-code"
                     type="text"
                     required
                     inputMode="numeric"
+                    autoComplete="one-time-code"
                     value={verifyCode}
                     onChange={(e) => setVerifyCode(e.target.value)}
                     placeholder="123456"
                     className="pg-input font-mono tracking-[0.14em]"
                   />
                 </div>
-                <button
-                  type="submit"
-                  disabled={totpBusy}
-                  className="pg-btn pg-btn--primary"
-                >
-                  <span>{totpBusy ? "Verifying..." : "Verify & activate"}</span>
+                <button type="submit" disabled={totpBusy} className="pg-btn pg-btn--primary">
+                  <span>{totpBusy ? "Verifying..." : "Verify and turn on"}</span>
                   {!totpBusy && <ArrowGlyph />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTotpUri(null);
+                    setQrDataUrl(null);
+                    setVerifyCode("");
+                    setTotpErr(null);
+                  }}
+                  className="pg-btn pg-btn--secondary"
+                >
+                  Cancel
                 </button>
               </form>
             </div>
@@ -405,106 +442,245 @@ uptime apply --file uptime.json`;
         {backupCodes.length > 0 && (
           <div
             className="rounded-[6px] border p-4"
-            style={{
-              borderColor: "var(--st-warn-line)",
-              backgroundColor: "var(--st-warn-bg)",
-            }}
+            style={{ borderColor: "var(--st-warn-line)", backgroundColor: "var(--st-warn-bg)" }}
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div
-                className="text-[14px] font-medium"
-                style={{ color: "var(--st-warn)" }}
-              >
-                Save these single-use backup recovery codes now
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="text-[15px] font-medium" style={{ color: "var(--st-warn)" }}>
+                  Backup codes
+                </h3>
+                <p className="mt-0.5 text-[14px]" style={{ color: "var(--p-muted)" }}>
+                  Each code signs you in once if you lose your device. Save them now; Uptime
+                  does not show them again.
+                </p>
               </div>
-              <button
-                type="button"
-                onClick={() => copyText("backup", backupCodes.join("\n"))}
-                className="pg-btn pg-btn--secondary pg-btn--compact"
-              >
-                {copiedKey === "backup" ? (
-                  <Check className="h-3.5 w-3.5" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-                <span>
-                  {copiedKey === "backup" ? "Copied" : "Copy all codes"}
-                </span>
-              </button>
+              <CopyButton value={backupCodes.join("\n")} label="Copy all backup codes" text="Copy all" />
             </div>
-            <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-[13px] sm:grid-cols-5">
+            <ul className="mt-3 grid grid-cols-2 gap-2 font-mono text-[13px] tabular-nums sm:grid-cols-5">
               {backupCodes.map((code) => (
-                <code
+                <li
                   key={code}
                   className="rounded-[4px] border px-2.5 py-1.5 text-center"
-                  style={{
-                    borderColor: "var(--p-line)",
-                    backgroundColor: "var(--p-bg)",
-                  }}
+                  style={{ borderColor: "var(--p-line)", backgroundColor: "var(--p-bg)" }}
                 >
                   {code}
-                </code>
+                </li>
               ))}
-            </div>
+            </ul>
           </div>
         )}
 
-        {me.user.twoFactorEnabled && (
-          <form
-            onSubmit={handleDisable2FA}
-            className="flex flex-col gap-3 border-t pt-5 sm:flex-row sm:items-end"
+        {enabled && (
+          <div
+            className="flex flex-col gap-3 border-t pt-5 sm:flex-row sm:items-center sm:justify-between"
             style={{ borderColor: "var(--p-line)" }}
           >
-            <div className="flex-1 max-w-sm">
-              <label htmlFor="totp-disable-pw" className="pg-label">
-                Password to disable 2FA
-              </label>
-              <input
-                id="totp-disable-pw"
-                type="password"
-                required
-                autoComplete="current-password"
-                value={disablePassword}
-                onChange={(e) => setDisablePassword(e.target.value)}
-                placeholder="Confirm password"
-                className="pg-input"
-              />
-            </div>
+            <p className="text-[14px]" style={{ color: "var(--p-muted)" }}>
+              Sign-ins ask for a code from your authenticator app.
+            </p>
             <button
-              type="submit"
-              disabled={totpBusy}
-              className="pg-btn pg-btn--danger"
+              type="button"
+              onClick={() => {
+                setDisableErr(null);
+                setDisablePassword("");
+                setDisableOpen(true);
+              }}
+              className="pg-btn pg-btn--danger pg-btn--compact self-start sm:self-auto"
             >
-              Disable 2FA
+              Turn off two-factor
             </button>
-          </form>
+          </div>
         )}
       </section>
 
-      {/* Section 2: Organization API Tokens */}
+      {/* Organization API tokens */}
       {isOrgAdmin && (
-        <section className="pg-panel space-y-5 p-6">
-          <div className="flex items-center gap-2.5">
-            <KeyRound
-              className="h-5 w-5"
-              style={{ color: "var(--p-accent)" }}
-            />
-            <div>
-              <h2 className="text-[17px] font-medium">
-                Organization API tokens
-              </h2>
-              <p className="text-[14px]" style={{ color: "var(--p-muted)" }}>
-                Authenticate <code className="font-mono">uptime</code> CLI
-                config sync, CI/CD pipelines, and external automation.
-              </p>
+        <section aria-labelledby="tokens-title" className="pg-panel overflow-hidden">
+          <div className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-start sm:justify-between sm:px-6">
+            <div className="flex items-start gap-3">
+              <KeyRound className="mt-0.5 h-5 w-5 shrink-0" style={{ color: "var(--p-accent)" }} aria-hidden="true" />
+              <div>
+                <h2 id="tokens-title" className="pg-section-title">
+                  API tokens
+                </h2>
+                <p className="mt-1 text-[14px]" style={{ color: "var(--p-muted)" }}>
+                  Authenticate the <code className="font-mono text-[13px]">uptime</code> CLI, CI
+                  pipelines and other automation against this workspace.
+                </p>
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                setTokenErr(null);
+                setRevealToken(null);
+                setTokenDialog(true);
+              }}
+              className="pg-btn pg-btn--primary shrink-0"
+            >
+              <span>Create token</span>
+              <ArrowGlyph />
+            </button>
           </div>
 
-          <form
-            onSubmit={handleCreateToken}
-            className="grid grid-cols-1 gap-4 md:grid-cols-4 md:items-end"
+          {tokensErr && (
+            <p role="alert" className="px-5 pb-3 text-[14px] sm:px-6" style={{ color: "var(--st-down)" }}>
+              {tokensErr}
+            </p>
+          )}
+
+          {tokens === null ? (
+            <ul aria-busy="true" aria-label="Loading tokens">
+              {[0, 1].map((i) => (
+                <li key={i} className="space-y-2 border-t px-5 py-4 sm:px-6" style={{ borderColor: "var(--p-line)" }}>
+                  <div className="pg-skeleton h-4 w-48" />
+                  <div className="pg-skeleton h-3.5 w-72 max-w-full" />
+                </li>
+              ))}
+            </ul>
+          ) : tokens.length === 0 ? (
+            <div className="border-t p-4" style={{ borderColor: "var(--p-line)" }}>
+              <EmptyState icon={KeyRound} title="No API tokens">
+                Create a token to sync monitors from Git with the uptime CLI or call the API
+                from CI.
+              </EmptyState>
+            </div>
+          ) : (
+            <ul className="divide-y border-t" style={{ borderColor: "var(--p-line)" }}>
+              {tokens.map((t) => {
+                const expired = t.expires_at ? new Date(t.expires_at).getTime() < Date.now() : false;
+                return (
+                  <li
+                    key={t.id}
+                    className="flex items-start gap-3 px-5 py-4 sm:px-6"
+                    style={{ borderColor: "var(--p-line)" }}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[15px] font-medium">{t.name}</span>
+                        <span className="pg-chip" title="Token prefix">
+                          {t.token_prefix}...
+                        </span>
+                        <span className="pg-chip capitalize">{t.role}</span>
+                        {expired && (
+                          <span className="pg-chip" style={{ color: "var(--st-down)" }}>
+                            Expired
+                          </span>
+                        )}
+                      </div>
+                      <dl
+                        className="mt-1.5 flex flex-wrap gap-x-5 gap-y-1 text-[13px]"
+                        style={{ color: "var(--p-muted)" }}
+                      >
+                        <div className="flex gap-1">
+                          <dt>Created</dt>
+                          <dd title={new Date(t.created_at).toLocaleString()}>{relativeTime(t.created_at)}</dd>
+                        </div>
+                        <div className="flex gap-1">
+                          <dt>Last used</dt>
+                          <dd title={t.last_used_at ? new Date(t.last_used_at).toLocaleString() : undefined}>
+                            {t.last_used_at ? relativeTime(t.last_used_at) : "never"}
+                          </dd>
+                        </div>
+                        <div className="flex gap-1">
+                          <dt>{expired ? "Expired" : "Expires"}</dt>
+                          <dd>{t.expires_at ? new Date(t.expires_at).toLocaleDateString() : "never"}</dd>
+                        </div>
+                      </dl>
+                    </div>
+                    <Menu
+                      label={`Actions for token ${t.name}`}
+                      triggerLabel={`More actions for ${t.name}`}
+                      triggerClassName="pg-icon-btn"
+                      align="end"
+                      items={[
+                        {
+                          label: "Revoke token",
+                          icon: Trash2,
+                          danger: true,
+                          onSelect: () => {
+                            setRevokeErr(null);
+                            setToRevoke(t);
+                          },
+                        },
+                      ]}
+                    >
+                      <MoreHorizontal className="h-4 w-4" />
+                    </Menu>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
+
+      {/* Declarative CLI sync and Prometheus scraping */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <section aria-labelledby="cli-title" className="pg-panel flex min-w-0 flex-col gap-3 p-5 sm:p-6">
+          <div className="flex items-start justify-between gap-3">
+            <h2 id="cli-title" className="pg-section-title">
+              Sync config from the CLI
+            </h2>
+            <CopyButton value={cliSnippet} label="Copy CLI commands" text="Copy" />
+          </div>
+          <p className="text-[14px]" style={{ color: "var(--p-muted)" }}>
+            Keep monitors in Git and reconcile drift with{" "}
+            <code className="font-mono text-[13px]">uptime diff</code> and{" "}
+            <code className="font-mono text-[13px]">uptime apply</code>.
+          </p>
+          <pre
+            className="overflow-x-auto rounded-[4px] border p-3.5 font-mono text-[13px] leading-[1.55]"
+            style={{ borderColor: "var(--p-line)", backgroundColor: "var(--p-bg)", color: "var(--p-ink)" }}
           >
-            <div className="md:col-span-2">
+            {cliSnippet}
+          </pre>
+        </section>
+
+        <section aria-labelledby="prom-title" className="pg-panel flex min-w-0 flex-col gap-3 p-5 sm:p-6">
+          <div className="flex items-start justify-between gap-3">
+            <h2 id="prom-title" className="pg-section-title">
+              Prometheus scrape config
+            </h2>
+            <CopyButton value={promSnippet} label="Copy Prometheus config" text="Copy" />
+          </div>
+          <p className="text-[14px]" style={{ color: "var(--p-muted)" }}>
+            <code className="font-mono text-[13px]">/metrics</code> exposes monitor health,
+            per-region latency, 24h uptime ratios, probe health and open incidents. Protect it
+            with <code className="font-mono text-[13px]">METRICS_TOKEN</code> in production.
+          </p>
+          <pre
+            className="overflow-x-auto rounded-[4px] border p-3.5 font-mono text-[13px] leading-[1.55]"
+            style={{ borderColor: "var(--p-line)", backgroundColor: "var(--p-bg)", color: "var(--p-ink)" }}
+          >
+            {promSnippet}
+          </pre>
+        </section>
+      </div>
+
+      <Dialog
+        open={tokenDialog}
+        onClose={() => setTokenDialog(false)}
+        title={revealToken ? "Copy your new token" : "Create API token"}
+        description={
+          revealToken
+            ? "Uptime shows this token once. Store it in your secret manager before you close this."
+            : "Tokens act on this workspace with the role you choose."
+        }
+        width={revealToken ? 600 : undefined}
+      >
+        {revealToken ? (
+          <div className="space-y-4">
+            <SecretRow id="new-token" label="API token" value={revealToken} />
+            <div className="flex justify-end">
+              <button type="button" onClick={() => setTokenDialog(false)} className="pg-btn pg-btn--primary">
+                I saved the token
+              </button>
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={handleCreateToken} className="space-y-4">
+            <div>
               <label htmlFor="tok-name" className="pg-label">
                 Token name
               </label>
@@ -512,223 +688,127 @@ uptime apply --file uptime.json`;
                 id="tok-name"
                 type="text"
                 required
+                autoFocus
                 value={tokenName}
                 onChange={(e) => setTokenName(e.target.value)}
-                placeholder="GitHub Actions Config Sync"
+                placeholder="GitHub Actions config sync"
                 className="pg-input"
               />
             </div>
-            <div>
-              <label htmlFor="tok-role" className="pg-label">
-                Role scope
-              </label>
-              <select
-                id="tok-role"
-                value={tokenRole}
-                onChange={(e) => setTokenRole(e.target.value)}
-                className="pg-input"
-              >
-                <option value="admin">Admin (read &amp; write)</option>
-                <option value="member">Member (read-only)</option>
-              </select>
-            </div>
-            <div>
-              <label htmlFor="tok-exp" className="pg-label">
-                Expires (days, blank = never)
-              </label>
-              <input
-                id="tok-exp"
-                type="number"
-                min={1}
-                max={3650}
-                value={expiresDays}
-                onChange={(e) => setExpiresDays(e.target.value)}
-                placeholder="90"
-                className="pg-input font-mono"
-              />
-            </div>
-            <div className="md:col-span-4">
-              {tokenErr && (
-                <p
-                  role="alert"
-                  className="mb-3 text-[14px]"
-                  style={{ color: "var(--st-down)" }}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="tok-role" className="pg-label">
+                  Role
+                </label>
+                <select
+                  id="tok-role"
+                  value={tokenRole}
+                  onChange={(e) => setTokenRole(e.target.value)}
+                  className="pg-select"
                 >
-                  {tokenErr}
+                  <option value="admin">Admin (read and write)</option>
+                  <option value="member">Member (read-only)</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="tok-exp" className="pg-label">
+                  Expires after (days)
+                </label>
+                <input
+                  id="tok-exp"
+                  type="number"
+                  min={1}
+                  max={3650}
+                  inputMode="numeric"
+                  value={expiresDays}
+                  onChange={(e) => setExpiresDays(e.target.value)}
+                  aria-describedby="tok-exp-hint"
+                  className="pg-input font-mono tabular-nums"
+                />
+                <p id="tok-exp-hint" className="mt-1.5 text-[13px]" style={{ color: "var(--p-muted)" }}>
+                  Leave empty for a token that never expires.
                 </p>
-              )}
-              <button type="submit" className="pg-btn pg-btn--primary">
-                <span>Generate API token</span>
-                <ArrowGlyph />
+              </div>
+            </div>
+            {tokenErr && (
+              <p role="alert" className="text-[14px]" style={{ color: "var(--st-down)" }}>
+                {tokenErr}
+              </p>
+            )}
+            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <button type="button" onClick={() => setTokenDialog(false)} className="pg-btn pg-btn--secondary">
+                Cancel
+              </button>
+              <button type="submit" disabled={creatingToken} className="pg-btn pg-btn--primary">
+                {creatingToken ? "Creating..." : "Create token"}
               </button>
             </div>
           </form>
+        )}
+      </Dialog>
 
-          {createdToken && (
-            <div
-              className="rounded-[6px] border p-4"
-              style={{
-                borderColor: "var(--st-up-line)",
-                backgroundColor: "var(--st-up-bg)",
-              }}
-            >
-              <div
-                className="text-[14px] font-medium"
-                style={{ color: "var(--st-up)" }}
-              >
-                Copy your API token now — it will not be shown again
-              </div>
-              <div className="mt-2.5 flex items-center gap-2">
-                <code
-                  className="flex-1 overflow-x-auto rounded-[4px] border px-3 py-2.5 font-mono text-[13px]"
-                  style={{
-                    borderColor: "var(--p-line)",
-                    backgroundColor: "var(--p-bg)",
-                    color: "var(--p-accent)",
-                  }}
-                >
-                  {createdToken}
-                </code>
-                <button
-                  type="button"
-                  onClick={() => copyText("new-token", createdToken)}
-                  aria-label="Copy new API token"
-                  className="pg-btn pg-btn--secondary h-11 w-11 p-0"
-                >
-                  {copiedKey === "new-token" ? (
-                    <Check className="h-4 w-4" />
-                  ) : (
-                    <Copy className="h-4 w-4" />
-                  )}
-                </button>
-              </div>
-            </div>
+      <Dialog
+        open={toRevoke !== null}
+        onClose={() => setToRevoke(null)}
+        title="Revoke token"
+        description={
+          toRevoke
+            ? `Any CLI run or CI job that uses ${toRevoke.name} starts failing right away.`
+            : undefined
+        }
+      >
+        {revokeErr && (
+          <p role="alert" className="mb-3 text-[14px]" style={{ color: "var(--st-down)" }}>
+            {revokeErr}
+          </p>
+        )}
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <button type="button" onClick={() => setToRevoke(null)} className="pg-btn pg-btn--secondary">
+            Cancel
+          </button>
+          <button type="button" onClick={handleRevokeToken} disabled={revoking} className="pg-btn pg-btn--danger">
+            {revoking ? "Revoking..." : "Revoke token"}
+          </button>
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={disableOpen}
+        onClose={() => setDisableOpen(false)}
+        title="Turn off two-factor"
+        description="Sign-ins will only need your password. Your backup codes stop working."
+      >
+        <form onSubmit={handleDisable2FA} className="space-y-4">
+          <div>
+            <label htmlFor="totp-disable-pw" className="pg-label">
+              Confirm your password
+            </label>
+            <input
+              id="totp-disable-pw"
+              type="password"
+              required
+              autoFocus
+              autoComplete="current-password"
+              value={disablePassword}
+              onChange={(e) => setDisablePassword(e.target.value)}
+              className="pg-input"
+            />
+          </div>
+          {disableErr && (
+            <p role="alert" className="text-[14px]" style={{ color: "var(--st-down)" }}>
+              {disableErr}
+            </p>
           )}
-
-          {tokens.length > 0 && (
-            <div
-              className="divide-y rounded-[6px] border"
-              style={{ borderColor: "var(--p-line)" }}
-            >
-              {tokens.map((t) => (
-                <div
-                  key={t.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
-                  style={{ borderColor: "var(--p-line)" }}
-                >
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[15px] font-medium">{t.name}</span>
-                      <span className="pg-chip">{t.token_prefix}...</span>
-                      <span className="pg-chip capitalize">{t.role}</span>
-                    </div>
-                    <div
-                      className="mt-1 font-mono text-[12px]"
-                      style={{ color: "var(--p-muted)" }}
-                    >
-                      Created {new Date(t.created_at).toLocaleDateString()}
-                      {t.last_used_at
-                        ? ` · Last used ${new Date(t.last_used_at).toLocaleString()}`
-                        : " · Never used"}
-                      {t.expires_at
-                        ? ` · Expires ${new Date(t.expires_at).toLocaleDateString()}`
-                        : ""}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleRevokeToken(t.id)}
-                    aria-label={`Revoke token ${t.name}`}
-                    className="pg-btn pg-btn--danger pg-btn--compact"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>Revoke</span>
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* Section 3: Declarative CLI Sync & Prometheus Scraping */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <section className="pg-panel space-y-3 p-6">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Terminal
-                className="h-4 w-4"
-                style={{ color: "var(--p-accent)" }}
-              />
-              <h2 className="text-[16px] font-medium">
-                Declarative CLI config sync
-              </h2>
-            </div>
-            <button
-              type="button"
-              onClick={() => copyText("cli", cliSnippet)}
-              className="pg-btn pg-btn--secondary pg-btn--compact"
-            >
-              {copiedKey === "cli" ? (
-                <Check className="h-3.5 w-3.5" />
-              ) : (
-                <Copy className="h-3.5 w-3.5" />
-              )}
-              <span>{copiedKey === "cli" ? "Copied" : "Copy"}</span>
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+            <button type="button" onClick={() => setDisableOpen(false)} className="pg-btn pg-btn--secondary">
+              Cancel
+            </button>
+            <button type="submit" disabled={totpBusy} className="pg-btn pg-btn--danger">
+              {totpBusy ? "Turning off..." : "Turn off two-factor"}
             </button>
           </div>
-          <p className="text-[14px]" style={{ color: "var(--p-muted)" }}>
-            Version-control your monitors in Git and reconcile drift with{" "}
-            <code className="font-mono">uptime diff</code> and{" "}
-            <code className="font-mono">uptime apply</code>.
-          </p>
-          <pre
-            className="overflow-x-auto rounded-[4px] border p-3.5 font-mono text-[13px] leading-[1.55]"
-            style={{
-              borderColor: "var(--p-line)",
-              backgroundColor: "var(--p-bg)",
-              color: "var(--p-accent)",
-            }}
-          >
-            {cliSnippet}
-          </pre>
-        </section>
-
-        <section className="pg-panel space-y-3 p-6">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-[16px] font-medium">
-              Prometheus <code className="font-mono">/metrics</code> scrape
-            </h2>
-            <button
-              type="button"
-              onClick={() => copyText("prom", promSnippet)}
-              className="pg-btn pg-btn--secondary pg-btn--compact"
-            >
-              {copiedKey === "prom" ? (
-                <Check className="h-3.5 w-3.5" />
-              ) : (
-                <Copy className="h-3.5 w-3.5" />
-              )}
-              <span>{copiedKey === "prom" ? "Copied" : "Copy"}</span>
-            </button>
-          </div>
-          <p className="text-[14px]" style={{ color: "var(--p-muted)" }}>
-            Exposes monitor health, per-region latency, 24h uptime ratios, probe
-            fleet health, and open incidents. Protect with{" "}
-            <code className="font-mono">METRICS_TOKEN</code> in production.
-          </p>
-          <pre
-            className="overflow-x-auto rounded-[4px] border p-3.5 font-mono text-[13px] leading-[1.55]"
-            style={{
-              borderColor: "var(--p-line)",
-              backgroundColor: "var(--p-bg)",
-              color: "var(--p-ink)",
-            }}
-          >
-            {promSnippet}
-          </pre>
-        </section>
-      </div>
+        </form>
+      </Dialog>
     </div>
   );
 }

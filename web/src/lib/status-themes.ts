@@ -24,13 +24,13 @@ export interface BarStyleOption {
 export const COLOR_THEMES: ColorThemeOption[] = [
   {
     id: "forest",
-    label: "Forest Dark",
+    label: "Forest",
     mode: "dark",
     bg: "#0f1f10",
     surface: "#162a17",
     ink: "#ffffff",
     accent: "#c6f19d",
-    description: "Deep forest canvas with pale lime telemetry",
+    description: "Deep green ground with a pale lime accent",
   },
   {
     id: "dark",
@@ -40,57 +40,57 @@ export const COLOR_THEMES: ColorThemeOption[] = [
     surface: "#13181c",
     ink: "#f4f7f9",
     accent: "#34d399",
-    description: "Charcoal neutral ground with emerald signals",
+    description: "Neutral charcoal with emerald status colors",
   },
   {
     id: "slate",
-    label: "Midnight Slate",
+    label: "Midnight slate",
     mode: "dark",
     bg: "#0d1520",
     surface: "#142030",
     ink: "#f0f6fc",
     accent: "#38bdf8",
-    description: "Deep maritime slate with sky blue highlights",
+    description: "Navy slate with a sky blue accent",
   },
   {
     id: "terminal",
-    label: "CRT Amber",
+    label: "Amber terminal",
     mode: "dark",
     bg: "#0e0d0a",
     surface: "#171510",
     ink: "#f7f3e8",
     accent: "#f3c969",
-    description: "Warm instrument ink with amber phosphor accents",
+    description: "Warm near-black with an amber accent",
   },
   {
     id: "light",
-    label: "Paper Light",
+    label: "Paper light",
     mode: "light",
     bg: "#f6f8f5",
     surface: "#ffffff",
     ink: "#0f1f10",
     accent: "#1f5c2e",
-    description: "Warm off-white editorial surface with deep forest ink",
+    description: "Soft off-white with deep forest ink",
   },
   {
     id: "minimal-light",
-    label: "Pure White",
+    label: "Pure white",
     mode: "light",
     bg: "#ffffff",
     surface: "#f7f9f8",
     ink: "#11181c",
     accent: "#0f766e",
-    description: "Crisp white canvas with clean teal status tones",
+    description: "Crisp white with teal status colors",
   },
   {
     id: "system",
-    label: "System Auto",
+    label: "Match system",
     mode: "system",
     bg: "#0f1f10",
     surface: "#f6f8f5",
     ink: "#ffffff",
     accent: "#c6f19d",
-    description: "Follows each visitor's OS light or dark preference",
+    description: "Follows each visitor's light or dark preference",
   },
 ];
 
@@ -98,42 +98,40 @@ export const LAYOUT_THEMES: LayoutThemeOption[] = [
   {
     id: "classic",
     label: "Classic",
-    summary: "Editorial cards per category with full uptime history bars",
+    summary: "A card per section with full uptime history under every component",
   },
   {
     id: "signal",
     label: "Signal",
-    summary:
-      "Compact operational hierarchy with section rollups and collapsible rows",
+    summary: "Dense rows with section rollups; sections collapse to their status",
   },
   {
     id: "flat",
     label: "Flat",
-    summary: "Minimal border-ruled layout with crisp 1px dividers and no cards",
+    summary: "No cards: sections separated by thin rules and plenty of space",
   },
   {
     id: "spark",
     label: "Spark",
-    summary:
-      "Incident-first dashboard with live KPI summary strip and 2-column grid",
+    summary: "Key numbers up top, then components in a two-column grid",
   },
 ];
 
 export const BAR_STYLES: BarStyleOption[] = [
   {
     id: "bars",
-    label: "Classic Bars",
-    summary: "Distinct vertical bars per day",
+    label: "Bars",
+    summary: "One rounded bar per day",
   },
   {
     id: "signal",
-    label: "Signal Ribbon",
-    summary: "Connected seamless segments for matching status runs",
+    label: "Ribbon",
+    summary: "One continuous strip; days with the same status merge",
   },
   {
     id: "blocks",
-    label: "Compact Blocks",
-    summary: "Sharp-cornered dense telemetry blocks",
+    label: "Blocks",
+    summary: "Small square blocks for a denser history",
   },
 ];
 

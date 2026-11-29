@@ -1,7 +1,9 @@
-import { AlertTriangle } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Activity, AlertTriangle, CircleCheck, RotateCw } from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowGlyph } from "../components/BrandMark";
+import { EmptyState } from "../components/EmptyState";
+import { PageHeader } from "../components/PageHeader";
 import { StatusBadge } from "../components/StatusBadge";
 import {
   type IncidentItem,
@@ -10,12 +12,37 @@ import {
   api,
 } from "../lib/api";
 import { getMonitorTypeMeta } from "../lib/monitor-types";
+import { relativeTime } from "../lib/time";
+
+const LIST_LIMIT = 8;
+
+/** Down first, then degraded, pending, up; paused last. */
+const STATUS_RANK: Record<string, number> = {
+  down: 0,
+  degraded: 1,
+  pending: 2,
+  maintenance: 3,
+  up: 4,
+};
+
+function rank(m: MonitorItem) {
+  return m.paused ? 9 : (STATUS_RANK[m.status] ?? 5);
+}
+
+function plural(n: number, word: string) {
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
+}
 
 export function OverviewPage({ liveTick }: { liveTick: number }) {
   const [stats, setStats] = useState<OverviewStats | null>(null);
   const [monitors, setMonitors] = useState<MonitorItem[]>([]);
   const [incidents, setIncidents] = useState<IncidentItem[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
 
+  const retry = useCallback(() => setRetryTick((n) => n + 1), []);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: liveTick and retryTick drive refreshes
   useEffect(() => {
     Promise.all([
       api<OverviewStats>("/api/v1/overview"),
@@ -26,350 +53,443 @@ export function OverviewPage({ liveTick }: { liveTick: number }) {
         setStats(s);
         setMonitors(m);
         setIncidents(inc.filter((i) => !i.resolved_at).slice(0, 5));
+        setLoadError(null);
       })
-      .catch(() => {});
-  }, [liveTick]);
+      .catch((err: unknown) => {
+        setLoadError(err instanceof Error ? err.message : "Could not load the overview");
+      });
+  }, [liveTick, retryTick]);
 
+  const loading = stats === null && loadError === null;
   const downCount = stats?.down_monitors ?? 0;
   const degradedCount = stats?.degraded_monitors ?? 0;
+  const tone =
+    downCount > 0 ? "var(--st-down)" : degradedCount > 0 ? "var(--st-warn)" : "var(--st-up)";
   const healthSummary =
     downCount > 0
-      ? `${downCount} monitor${downCount === 1 ? "" : "s"} reporting down`
+      ? `${plural(downCount, "monitor")} reporting down`
       : degradedCount > 0
-        ? `${degradedCount} monitor${degradedCount === 1 ? "" : "s"} degraded`
+        ? `${plural(degradedCount, "monitor")} degraded`
         : stats && stats.total_monitors > 0
-          ? `All ${stats.up_monitors} active monitor${stats.up_monitors === 1 ? "" : "s"} operational`
+          ? `All ${plural(stats.up_monitors, "active monitor")} operational`
           : "Ready for your first monitor";
 
+  const attentionMonitors = monitors
+    .filter((m) => !m.paused && (m.status === "down" || m.status === "degraded"))
+    .sort((a, b) => rank(a) - rank(b));
+  const sortedMonitors = [...monitors].sort((a, b) => rank(a) - rank(b));
+  const fresh = stats !== null && monitors.length === 0;
+
+  const addMonitor = (
+    <Link to="/monitors/new" className="pg-btn pg-btn--primary">
+      <span>Add monitor</span>
+      <ArrowGlyph />
+    </Link>
+  );
+
   return (
-    <div className="pg-enter space-y-7">
-      {/* Page header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div
-            className="mb-1.5 flex items-center gap-2 font-mono text-[13px]"
-            style={{
-              color:
-                downCount > 0
-                  ? "var(--st-down)"
-                  : degradedCount > 0
-                    ? "var(--st-warn)"
-                    : "var(--p-accent)",
-            }}
-          >
-            <span
-              className="h-2 w-2 rounded-full"
-              style={{
-                backgroundColor:
-                  downCount > 0
-                    ? "var(--st-down)"
-                    : degradedCount > 0
-                      ? "var(--st-warn)"
-                      : "var(--p-accent)",
-              }}
-              aria-hidden="true"
-            />
-            {healthSummary}
+    <div className="pg-enter space-y-6">
+      <PageHeader
+        eyebrow={
+          loading ? (
+            <div className="pg-skeleton h-4 w-48" />
+          ) : (
+            <p
+              className="flex items-center gap-2 font-mono text-[13px]"
+              style={{ color: loadError ? "var(--p-muted)" : tone }}
+              aria-live="polite"
+            >
+              <span
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{ backgroundColor: loadError ? "var(--p-muted)" : tone }}
+                aria-hidden="true"
+              />
+              {loadError ? "Status unavailable" : healthSummary}
+            </p>
+          )
+        }
+        title="Overview"
+        actions={addMonitor}
+      />
+
+      {loadError && stats === null ? (
+        <div
+          role="alert"
+          className="pg-panel flex flex-col items-start gap-4 p-6 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div>
+            <h2 className="pg-section-title">We could not load your workspace</h2>
+            <p className="mt-1 text-[14px]" style={{ color: "var(--p-muted)" }}>
+              {loadError}. Check that the server is reachable, then try again.
+            </p>
           </div>
-          <h1 className="text-[28px] leading-[1.1] sm:text-[34px]">Overview</h1>
+          <button type="button" onClick={retry} className="pg-btn pg-btn--secondary">
+            <RotateCw className="h-4 w-4" />
+            <span>Try again</span>
+          </button>
         </div>
-        <Link to="/monitors/new" className="pg-btn pg-btn--primary">
-          <span>Add monitor</span>
-          <ArrowGlyph />
+      ) : (
+        <>
+          <KpiStrip stats={stats} loading={loading} />
+
+          {fresh ? (
+            <section className="pg-panel" aria-label="Get started">
+              <EmptyState
+                icon={Activity}
+                title="No monitors yet"
+                action={
+                  <Link to="/monitors/new" className="pg-btn pg-btn--secondary">
+                    <span>Create your first monitor</span>
+                    <ArrowGlyph />
+                  </Link>
+                }
+              >
+                Pick one of 17 check types: HTTP, keyword and JSON assertions, multi-step
+                synthetics, TCP, DNS, gRPC, TLS and domain expiry, game servers or a heartbeat
+                for cron jobs. Probes start checking as soon as you save.
+              </EmptyState>
+            </section>
+          ) : (
+            <>
+              <AttentionPanel
+                loading={loading}
+                incidents={incidents}
+                monitors={attentionMonitors}
+              />
+              <MonitorList loading={loading} monitors={sortedMonitors} />
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function KpiCell({
+  label,
+  value,
+  unit,
+  foot,
+  loading,
+}: {
+  label: string;
+  value: ReactNode;
+  unit?: ReactNode;
+  foot: ReactNode;
+  loading: boolean;
+}) {
+  return (
+    <div className="p-5" style={{ backgroundColor: "var(--p-surface)" }}>
+      <div className="text-[13px] font-medium" style={{ color: "var(--p-muted)" }}>
+        {label}
+      </div>
+      {loading ? (
+        <>
+          <div className="pg-skeleton mt-3 h-8 w-24" />
+          <div className="pg-skeleton mt-3 h-4 w-32" />
+        </>
+      ) : (
+        <>
+          <div className="mt-2.5 flex items-baseline gap-2 font-mono tabular-nums">
+            <span className="text-[30px] font-medium leading-none tracking-[-0.03em]">
+              {value}
+            </span>
+            {unit && (
+              <span className="text-[14px]" style={{ color: "var(--p-muted)" }}>
+                {unit}
+              </span>
+            )}
+          </div>
+          <div className="mt-3 text-[13px]" style={{ color: "var(--p-muted)" }}>
+            {foot}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function KpiStrip({ stats, loading }: { stats: OverviewStats | null; loading: boolean }) {
+  const down = stats?.down_monitors ?? 0;
+  const degraded = stats?.degraded_monitors ?? 0;
+  const openIncidents = stats?.open_incidents ?? 0;
+  return (
+    <section
+      aria-label="Workspace summary"
+      className="pg-panel grid grid-cols-1 gap-px overflow-hidden sm:grid-cols-2 lg:grid-cols-4"
+      style={{ backgroundColor: "var(--p-line)" }}
+    >
+      <KpiCell
+        loading={loading}
+        label="Monitors online"
+        value={stats?.up_monitors ?? 0}
+        unit={`of ${stats?.total_monitors ?? 0}`}
+        foot={
+          <span className="flex flex-wrap gap-x-3 gap-y-1 font-mono tabular-nums">
+            <span style={{ color: degraded > 0 ? "var(--st-warn)" : undefined }}>
+              {degraded} degraded
+            </span>
+            <span style={{ color: down > 0 ? "var(--st-down)" : undefined }}>{down} down</span>
+            {(stats?.paused_monitors ?? 0) > 0 && <span>{stats?.paused_monitors} paused</span>}
+          </span>
+        }
+      />
+      <KpiCell
+        loading={loading}
+        label="Uptime, last 24 hours"
+        value={
+          stats?.overall_uptime_24h != null ? `${stats.overall_uptime_24h.toFixed(2)}%` : "n/a"
+        }
+        foot="Across every active monitor"
+      />
+      <KpiCell
+        loading={loading}
+        label="Average latency, 24 hours"
+        value={stats?.avg_latency_24h != null ? Math.round(stats.avg_latency_24h) : "n/a"}
+        unit={stats?.avg_latency_24h != null ? "ms" : undefined}
+        foot="Across all active regions"
+      />
+      <KpiCell
+        loading={loading}
+        label="Probes connected"
+        value={stats?.online_workers ?? 0}
+        unit={`of ${stats?.total_workers ?? 0}`}
+        foot={
+          <Link
+            to="/incidents"
+            className="font-mono tabular-nums no-underline hover:underline"
+            style={{ color: openIncidents > 0 ? "var(--st-down)" : "var(--p-muted)" }}
+          >
+            {plural(openIncidents, "open incident")}
+          </Link>
+        }
+      />
+    </section>
+  );
+}
+
+function AttentionPanel({
+  loading,
+  incidents,
+  monitors,
+}: {
+  loading: boolean;
+  incidents: IncidentItem[];
+  monitors: MonitorItem[];
+}) {
+  if (loading) {
+    return (
+      <section className="pg-panel p-5" aria-busy="true" aria-label="Needs attention">
+        <div className="pg-skeleton h-5 w-40" />
+        <div className="pg-skeleton mt-4 h-4 w-full max-w-md" />
+        <div className="pg-skeleton mt-3 h-4 w-full max-w-sm" />
+      </section>
+    );
+  }
+
+  const count = incidents.length + monitors.length;
+  if (count === 0) {
+    return (
+      <section
+        aria-label="Needs attention"
+        className="pg-panel flex items-center gap-3 px-5 py-4"
+      >
+        <CircleCheck className="h-5 w-5 shrink-0" style={{ color: "var(--st-up)" }} />
+        <p className="text-[15px]">
+          Nothing needs attention.{" "}
+          <span style={{ color: "var(--p-muted)" }}>
+            No open incidents and no monitor is down or degraded.
+          </span>
+        </p>
+      </section>
+    );
+  }
+
+  return (
+    <section
+      aria-labelledby="attention-heading"
+      className="overflow-hidden rounded-[var(--r-lg)] border"
+      style={{ borderColor: "var(--st-down-line)", backgroundColor: "var(--p-surface)" }}
+    >
+      <div
+        className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-3.5"
+        style={{ borderColor: "var(--st-down-line)", backgroundColor: "var(--st-down-bg)" }}
+      >
+        <h2
+          id="attention-heading"
+          className="pg-section-title flex items-center gap-2"
+          style={{ color: "var(--st-down)" }}
+        >
+          <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+          Needs attention
+          <span className="font-mono text-[13px] tabular-nums">({count})</span>
+        </h2>
+        <Link to="/incidents" className="pg-link text-[14px]">
+          <span>View all incidents</span>
+          <ArrowGlyph size={14} />
         </Link>
       </div>
 
-      {/* Unified hairline-divided KPI ledger */}
-      <section
-        aria-label="Workspace telemetry summary"
-        className="pg-panel grid grid-cols-1 overflow-hidden sm:grid-cols-2 lg:grid-cols-4"
-      >
-        <div
-          className="border-b p-5 sm:border-r lg:border-b-0"
-          style={{ borderColor: "var(--p-line)" }}
-        >
-          <div
-            className="text-[13px] font-medium"
-            style={{ color: "var(--p-muted)" }}
-          >
-            Monitors online
-          </div>
-          <div className="mt-2.5 flex items-baseline gap-2 font-mono tabular-nums">
-            <span className="text-[32px] font-medium leading-none tracking-[-0.03em]">
-              {stats?.up_monitors ?? 0}
-            </span>
-            <span
-              className="text-[14px]"
-              style={{ color: "var(--p-muted)" }}
+      <ul className="divide-y" style={{ borderColor: "var(--p-line)" }}>
+        {incidents.map((inc) => (
+          <li key={inc.id} style={{ borderColor: "var(--p-line)" }}>
+            <Link
+              to="/incidents"
+              className="pg-row-link flex-col gap-1 px-5 py-3.5 no-underline sm:flex-row sm:items-center sm:justify-between sm:gap-4"
             >
-              / {stats?.total_monitors ?? 0}
-            </span>
-          </div>
-          <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1 font-mono text-[13px]">
-            <span style={{ color: "var(--st-warn)" }}>
-              {degradedCount} degraded
-            </span>
-            <span style={{ color: "var(--st-down)" }}>{downCount} down</span>
-          </div>
-        </div>
-
-        <div
-          className="border-b p-5 lg:border-b-0 lg:border-r"
-          style={{ borderColor: "var(--p-line)" }}
-        >
-          <div
-            className="text-[13px] font-medium"
-            style={{ color: "var(--p-muted)" }}
-          >
-            24h global uptime
-          </div>
-          <div className="mt-2.5 font-mono text-[32px] font-medium leading-none tracking-[-0.03em] tabular-nums">
-            {stats?.overall_uptime_24h != null
-              ? `${stats.overall_uptime_24h.toFixed(2)}%`
-              : "—"}
-          </div>
-          <div
-            className="mt-3 text-[13px]"
-            style={{ color: "var(--p-muted)" }}
-          >
-            TimescaleDB rolling aggregate
-          </div>
-        </div>
-
-        <div
-          className="border-b p-5 sm:border-b-0 sm:border-r"
-          style={{ borderColor: "var(--p-line)" }}
-        >
-          <div
-            className="text-[13px] font-medium"
-            style={{ color: "var(--p-muted)" }}
-          >
-            Average latency (24h)
-          </div>
-          <div className="mt-2.5 font-mono text-[32px] font-medium leading-none tracking-[-0.03em] tabular-nums">
-            {stats?.avg_latency_24h != null
-              ? `${Math.round(stats.avg_latency_24h)} ms`
-              : "—"}
-          </div>
-          <div
-            className="mt-3 text-[13px]"
-            style={{ color: "var(--p-muted)" }}
-          >
-            Across all active regions
-          </div>
-        </div>
-
-        <div className="p-5">
-          <div
-            className="text-[13px] font-medium"
-            style={{ color: "var(--p-muted)" }}
-          >
-            Probe fleet
-          </div>
-          <div className="mt-2.5 flex items-baseline gap-2 font-mono tabular-nums">
-            <span className="text-[32px] font-medium leading-none tracking-[-0.03em]">
-              {stats?.online_workers ?? 0}
-            </span>
-            <span
-              className="text-[14px]"
-              style={{ color: "var(--p-muted)" }}
-            >
-              / {stats?.total_workers ?? 0} connected
-            </span>
-          </div>
-          <div
-            className="mt-3 font-mono text-[13px]"
-            style={{
-              color:
-                (stats?.open_incidents ?? 0) > 0
-                  ? "var(--st-down)"
-                  : "var(--p-muted)",
-            }}
-          >
-            {stats?.open_incidents ?? 0} open incident
-            {(stats?.open_incidents ?? 0) === 1 ? "" : "s"}
-          </div>
-        </div>
-      </section>
-
-      {/* Active Incidents Alert Strip */}
-      {incidents.length > 0 && (
-        <section
-          aria-labelledby="active-incidents-heading"
-          className="overflow-hidden rounded-[8px] border"
-          style={{
-            borderColor: "var(--st-down-line)",
-            backgroundColor: "var(--st-down-bg)",
-          }}
-        >
-          <div
-            className="flex items-center justify-between border-b px-5 py-3.5"
-            style={{ borderColor: "var(--st-down-line)" }}
-          >
-            <h2
-              id="active-incidents-heading"
-              className="flex items-center gap-2 text-[15px] font-medium"
-              style={{ color: "var(--st-down)" }}
-            >
-              <AlertTriangle className="h-4 w-4" />
-              Active incidents ({incidents.length})
-            </h2>
-            <Link to="/incidents" className="pg-link text-[13px]">
-              <span>View all incidents</span>
-              <ArrowGlyph size={14} />
-            </Link>
-          </div>
-          <div
-            className="divide-y"
-            style={{ borderColor: "var(--st-down-line)" }}
-          >
-            {incidents.map((inc) => (
-              <Link
-                key={inc.id}
-                to="/incidents"
-                className="pg-row-link items-center justify-between gap-4 px-5 py-3.5 no-underline"
-              >
-                <div className="min-w-0">
-                  <div
-                    className="truncate text-[15px] font-medium"
-                    style={{ color: "var(--p-ink)" }}
-                  >
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="pg-chip">Incident</span>
+                  <span className="text-[15px] font-medium" style={{ color: "var(--p-ink)" }}>
                     {inc.title}
-                  </div>
-                  {inc.cause && (
-                    <div
-                      className="mt-0.5 truncate text-[13px]"
-                      style={{ color: "var(--p-muted)" }}
-                    >
-                      {inc.cause}
-                    </div>
-                  )}
+                  </span>
                 </div>
+                {inc.cause && (
+                  <p
+                    className="mt-1 line-clamp-2 text-[14px] sm:truncate"
+                    style={{ color: "var(--p-muted)" }}
+                  >
+                    {inc.cause}
+                  </p>
+                )}
+              </div>
+              <div
+                className="flex shrink-0 items-center gap-3 font-mono text-[13px]"
+                style={{ color: "var(--p-muted)" }}
+              >
+                <span>Opened {relativeTime(inc.started_at)}</span>
                 <span
-                  className="shrink-0 rounded-[4px] border px-2.5 py-1 font-mono text-[12px] capitalize"
-                  style={{
-                    color: "var(--st-down)",
-                    borderColor: "var(--st-down-line)",
-                  }}
+                  className="rounded-[var(--r-sm)] border px-2 py-0.5 capitalize"
+                  style={{ color: "var(--st-down)", borderColor: "var(--st-down-line)" }}
                 >
                   {inc.status}
                 </span>
-              </Link>
-            ))}
-          </div>
-        </section>
-      )}
+              </div>
+            </Link>
+          </li>
+        ))}
+        {monitors.map((m) => (
+          <li key={m.id} style={{ borderColor: "var(--p-line)" }}>
+            <Link
+              to={`/monitors/${m.id}`}
+              className="pg-row-link items-center justify-between gap-4 px-5 py-3.5 no-underline"
+            >
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="pg-chip">{getMonitorTypeMeta(m.monitor_type).shortCode}</span>
+                  <span className="text-[15px] font-medium" style={{ color: "var(--p-ink)" }}>
+                    {m.name}
+                  </span>
+                </div>
+                <p className="mt-1 font-mono text-[13px]" style={{ color: "var(--p-muted)" }}>
+                  Changed {relativeTime(m.status_since)},{" "}
+                  {m.uptime_24h != null ? `${m.uptime_24h.toFixed(2)}%` : "n/a"} up in 24h
+                </p>
+              </div>
+              <StatusBadge status={m.status} paused={m.paused} />
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
 
-      {/* Monitor Ledger */}
-      <section aria-labelledby="monitors-ledger-heading" className="pg-panel overflow-hidden">
-        <div
-          className="flex items-center justify-between border-b px-5 py-4"
-          style={{ borderColor: "var(--p-line)" }}
-        >
-          <h2
-            id="monitors-ledger-heading"
-            className="text-[17px] font-medium"
-          >
+function MonitorList({ loading, monitors }: { loading: boolean; monitors: MonitorItem[] }) {
+  const shown = monitors.slice(0, LIST_LIMIT);
+  return (
+    <section aria-labelledby="overview-monitors-heading" className="pg-panel overflow-hidden">
+      <div
+        className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-4"
+        style={{ borderColor: "var(--p-line)" }}
+      >
+        <div>
+          <h2 id="overview-monitors-heading" className="pg-section-title">
             Monitors
           </h2>
-          <Link to="/monitors" className="pg-link text-[13px]">
-            <span>Manage all</span>
-            <ArrowGlyph size={14} />
-          </Link>
-        </div>
-
-        {monitors.length === 0 ? (
-          <div className="px-6 py-12 text-center">
-            <p
-              className="mx-auto max-w-[46ch] text-[15px]"
-              style={{ color: "var(--p-muted)" }}
-            >
-              No monitors configured yet. Add an HTTP, multi-step synthetic,
-              game server, gRPC, DNS, TLS, RDAP, or heartbeat check to begin.
+          {!loading && (
+            <p className="mt-0.5 text-[13px]" style={{ color: "var(--p-muted)" }}>
+              {monitors.length > LIST_LIMIT
+                ? `${LIST_LIMIT} of ${monitors.length}, most urgent first`
+                : "Most urgent first"}
             </p>
-            <Link to="/monitors/new" className="pg-btn pg-btn--primary mt-5">
-              <span>Add first monitor</span>
-              <ArrowGlyph />
-            </Link>
-          </div>
-        ) : (
-          <>
+          )}
+        </div>
+        <Link to="/monitors" className="pg-link text-[14px]">
+          <span>View all monitors</span>
+          <ArrowGlyph size={14} />
+        </Link>
+      </div>
+
+      <div
+        className="hidden grid-cols-[minmax(0,1fr)_88px_100px_92px_128px] items-center gap-4 border-b px-5 py-2.5 text-[13px] font-medium md:grid"
+        style={{ borderColor: "var(--p-line)", color: "var(--p-muted)" }}
+        aria-hidden="true"
+      >
+        <span>Name</span>
+        <span>Type</span>
+        <span className="text-right">24h uptime</span>
+        <span className="text-right">Latency</span>
+        <span className="text-right">Status</span>
+      </div>
+
+      {loading ? (
+        <div className="divide-y" style={{ borderColor: "var(--p-line)" }} aria-busy="true">
+          {Array.from({ length: 5 }, (_, i) => (
             <div
-              className="hidden grid-cols-[minmax(0,1fr)_110px_100px_130px] items-center gap-4 border-b px-5 py-2.5 text-[13px] font-medium md:grid"
-              style={{
-                borderColor: "var(--p-line)",
-                color: "var(--p-muted)",
-              }}
-            >
-              <span>Target</span>
-              <span className="text-right">24h uptime</span>
-              <span className="text-right">Latency</span>
-              <span className="text-right">Status</span>
-            </div>
-            <div
-              className="divide-y"
+              // biome-ignore lint/suspicious/noArrayIndexKey: static skeleton rows
+              key={i}
+              className="flex items-center justify-between gap-4 px-5 py-4"
               style={{ borderColor: "var(--p-line)" }}
             >
-              {monitors.slice(0, 10).map((m) => {
-                const meta = getMonitorTypeMeta(m.monitor_type);
-                return (
-                  <Link
-                    key={m.id}
-                    to={`/monitors/${m.id}`}
-                    className="pg-row-link flex-col gap-3 px-5 py-3.5 no-underline md:grid md:grid-cols-[minmax(0,1fr)_110px_100px_130px] md:items-center md:gap-4"
-                    style={{ borderColor: "var(--p-line)" }}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <span
-                          className="truncate text-[15px] font-medium"
-                          style={{ color: "var(--p-ink)" }}
-                        >
-                          {m.name}
-                        </span>
-                        <span className="pg-chip">{meta.shortCode}</span>
-                      </div>
-                      <div
-                        className="mt-0.5 font-mono text-[12px]"
-                        style={{ color: "var(--p-muted)" }}
-                      >
-                        Every {m.interval_secs}s · Quorum {m.quorum_min_regions}{" "}
-                        region{m.quorum_min_regions === 1 ? "" : "s"}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-4 md:contents">
-                      <div className="font-mono text-[14px] tabular-nums md:text-right">
-                        <span style={{ color: "var(--p-ink)" }}>
-                          {m.uptime_24h != null
-                            ? `${m.uptime_24h.toFixed(2)}%`
-                            : "—"}
-                        </span>
-                        <span
-                          className="ml-1.5 text-[12px] md:hidden"
-                          style={{ color: "var(--p-muted)" }}
-                        >
-                          24h
-                        </span>
-                      </div>
-                      <div className="font-mono text-[14px] tabular-nums md:text-right">
-                        <span style={{ color: "var(--p-ink)" }}>
-                          {m.avg_latency_24h != null
-                            ? `${Math.round(m.avg_latency_24h)} ms`
-                            : "—"}
-                        </span>
-                      </div>
-                      <div className="md:flex md:justify-end">
-                        <StatusBadge status={m.status} paused={m.paused} />
-                      </div>
-                    </div>
-                  </Link>
-                );
-              })}
+              <div className="pg-skeleton h-4 w-40" />
+              <div className="pg-skeleton h-6 w-24" />
             </div>
-          </>
-        )}
-      </section>
-    </div>
+          ))}
+        </div>
+      ) : (
+        <ul className="divide-y" style={{ borderColor: "var(--p-line)" }}>
+          {shown.map((m) => {
+            const meta = getMonitorTypeMeta(m.monitor_type);
+            return (
+              <li key={m.id} style={{ borderColor: "var(--p-line)" }}>
+                <Link
+                  to={`/monitors/${m.id}`}
+                  className="pg-row-link flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-3 no-underline md:grid md:grid-cols-[minmax(0,1fr)_88px_100px_92px_128px]"
+                >
+                  <span
+                    className="min-w-0 truncate text-[15px] font-medium"
+                    style={{ color: "var(--p-ink)" }}
+                  >
+                    {m.name}
+                  </span>
+                  <span className="hidden md:block">
+                    <span className="pg-chip" title={meta.label}>
+                      {meta.shortCode}
+                    </span>
+                  </span>
+                  <span className="order-last flex w-full items-center gap-4 font-mono text-[13px] tabular-nums md:contents md:text-[14px]">
+                    <span className="md:hidden" style={{ color: "var(--p-muted)" }}>
+                      {meta.shortCode}
+                    </span>
+                    <span className="md:text-right" style={{ color: "var(--p-ink)" }}>
+                      {m.uptime_24h != null ? `${m.uptime_24h.toFixed(2)}%` : "n/a"}
+                      <span className="sr-only"> uptime in 24 hours</span>
+                    </span>
+                    <span className="md:text-right" style={{ color: "var(--p-ink)" }}>
+                      {m.avg_latency_24h != null ? `${Math.round(m.avg_latency_24h)} ms` : "n/a"}
+                      <span className="sr-only"> average latency</span>
+                    </span>
+                  </span>
+                  <span className="md:flex md:justify-end">
+                    <StatusBadge status={m.status} paused={m.paused} />
+                  </span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
   );
 }
