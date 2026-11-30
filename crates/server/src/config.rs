@@ -1,3 +1,4 @@
+use rand::Rng;
 use std::env;
 
 #[derive(Debug, Clone)]
@@ -158,7 +159,17 @@ impl AppConfig {
                     .ok()
                     .filter(|s| !s.trim().is_empty())
             })
-            .unwrap_or_else(|| format!("uptime-status-access-{}", database_url.len()));
+            .unwrap_or_else(|| {
+                // A secret derived from public values would let anyone forge unlock cookies for
+                // password-protected status pages.
+                tracing::warn!(
+                    "neither STATUS_PAGE_ACCESS_SECRET nor BETTER_AUTH_SECRET is set; using a random \
+                     per-process secret, so unlocked status pages ask for their password again after a restart"
+                );
+                let mut bytes = [0u8; 32];
+                rand::rng().fill(&mut bytes);
+                hex::encode(bytes)
+            });
 
         let smtp = match (
             env::var("SMTP_HOST").ok().filter(|s| !s.trim().is_empty()),

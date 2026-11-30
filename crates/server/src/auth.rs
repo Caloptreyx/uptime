@@ -36,6 +36,14 @@ impl OrgRole {
             Self::Member
         }
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Member => "member",
+            Self::Admin => "admin",
+            Self::Owner => "owner",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,9 +94,9 @@ struct ApiTokenLookupRow {
     org_id: String,
     user_id: String,
     role: String,
+    member_role: Option<String>,
     user_email: String,
     user_name: String,
-    user_role: Option<String>,
     user_banned: Option<bool>,
     org_name: String,
     org_slug: String,
@@ -139,8 +147,10 @@ impl AuthContext {
         }
         match self.org_role(org_id) {
             Some(role) if role >= min_role => Ok(()),
-            Some(_) => Err(ApiError::Forbidden(format!(
-                "organization role {min_role:?} or higher required"
+            Some(role) => Err(ApiError::Forbidden(format!(
+                "this action requires the {} role or higher in this organization (your role: {})",
+                min_role.as_str(),
+                role.as_str()
             ))),
             None => Err(ApiError::Forbidden(
                 "you are not a member of this organization".into(),
@@ -158,15 +168,16 @@ async fn authenticate_api_token(state: &AppState, raw_token: &str) -> Result<Aut
             t.org_id,
             t.user_id,
             t.role,
+            m.role AS member_role,
             u.email AS user_email,
             u.name AS user_name,
-            u.role AS user_role,
             u.banned AS user_banned,
             o.name AS org_name,
             o.slug AS org_slug
         FROM api_tokens t
         JOIN "user" u ON u.id = t.user_id
         JOIN "organization" o ON o.id = t.org_id
+        LEFT JOIN "member" m ON m."organizationId" = t.org_id AND m."userId" = t.user_id
         WHERE t.token_hash = $1
           AND (t.expires_at IS NULL OR t.expires_at > NOW())
         "#,
@@ -185,6 +196,14 @@ async fn authenticate_api_token(state: &AppState, raw_token: &str) -> Result<Aut
     if row.user_banned.unwrap_or(false) {
         return Err(ApiError::Forbidden("account suspended".into()));
     }
+    // A token never outlives or outranks its creator's membership: removing someone from the
+    // organization disables their tokens, and demoting them caps what their tokens can do.
+    let Some(member_role) = row.member_role.as_deref() else {
+        return Err(ApiError::Forbidden(
+            "the user who created this API token is no longer a member of the organization".into(),
+        ));
+    };
+    let effective_role = OrgRole::parse(&row.role).min(OrgRole::parse(member_role));
 
     // Update last_used_at in background so auth path stays non-blocking
     let pool = state.pool.clone();
@@ -201,7 +220,9 @@ async fn authenticate_api_token(state: &AppState, raw_token: &str) -> Result<Aut
             id: row.user_id,
             email: row.user_email,
             name: row.user_name,
-            role: row.user_role.unwrap_or_else(|| "user".into()),
+            // Tokens are scoped to one organization and its role; they never carry the
+            // creator's instance-wide server admin authority.
+            role: "user".into(),
             banned: false,
             two_factor_enabled: false,
         },
@@ -211,7 +232,7 @@ async fn authenticate_api_token(state: &AppState, raw_token: &str) -> Result<Aut
         },
         memberships: vec![OrgMembership {
             organization_id: row.org_id,
-            role: row.role,
+            role: effective_role.as_str().into(),
             name: row.org_name,
             slug: row.org_slug,
         }],

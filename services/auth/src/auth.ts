@@ -1,4 +1,5 @@
 import { betterAuth } from "better-auth";
+import { APIError } from "better-auth/api";
 import {
   admin,
   genericOAuth,
@@ -68,9 +69,13 @@ for (const candidate of parsedBaseURLs) {
 
 export const trustedOrigins = configuredOrigins;
 
-const secret =
-  process.env.BETTER_AUTH_SECRET ||
-  "change_me_to_a_long_random_32_byte_secret_string";
+const PLACEHOLDER_SECRET = "change_me_to_a_long_random_32_byte_secret_string";
+const secret = process.env.BETTER_AUTH_SECRET || PLACEHOLDER_SECRET;
+if (secret === PLACEHOLDER_SECRET) {
+  console.warn(
+    "[uptime-auth] BETTER_AUTH_SECRET is unset or still the example value; set a long random secret before exposing this instance.",
+  );
+}
 
 export interface PublicAuthProvider {
   id: string;
@@ -186,6 +191,9 @@ if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
 
 export const enabledAuthProviders = publicProviders;
 
+/** `DISABLE_SIGNUP=true`: only the first account and people with a pending invitation can register. */
+export const inviteOnlySignup = process.env.DISABLE_SIGNUP === "true";
+
 const plugins = [
   admin({
     defaultRole: "user",
@@ -195,6 +203,10 @@ const plugins = [
     allowUserToCreateOrganization: true,
     creatorRole: "owner",
     membershipLimit: 500,
+    // Monitors, status pages, tokens and incidents reference organizations without foreign
+    // keys, so deleting one through the raw API would leave its monitors running and its
+    // status pages public. Keep deletion off until a cleanup flow exists.
+    disableOrganizationDeletion: true,
   }),
   twoFactor({
     issuer: process.env.TWO_FACTOR_ISSUER || process.env.TOTP_ISSUER || "Uptime",
@@ -237,6 +249,23 @@ export const auth = betterAuth({
                 role: "admin",
               },
             };
+          }
+          if (inviteOnlySignup) {
+            // Invite-only instances still let invited people create their account, so the
+            // invitation link a workspace admin shares keeps working.
+            const { rows: invites } = await pool.query(
+              `SELECT 1 FROM "invitation"
+               WHERE lower(email) = lower($1) AND status = 'pending' AND "expiresAt" > NOW()
+               LIMIT 1`,
+              [user.email],
+            );
+            if (invites.length === 0) {
+              throw new APIError("FORBIDDEN", {
+                message:
+                  "Sign-ups on this instance are invitation-only. Ask a workspace admin to invite this email address.",
+                code: "SIGNUP_INVITE_ONLY",
+              });
+            }
           }
           return { data: user };
         },

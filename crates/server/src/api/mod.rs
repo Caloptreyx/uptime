@@ -214,7 +214,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/channels",
             get(channels::list_channels).post(channels::create_channel),
         )
-        .route("/api/v1/channels/{id}", delete(channels::delete_channel))
+        .route(
+            "/api/v1/channels/{id}",
+            patch(channels::update_channel).delete(channels::delete_channel),
+        )
         .route("/api/v1/channels/{id}/test", post(channels::test_channel))
         .route(
             "/api/v1/integrations/alertmanager",

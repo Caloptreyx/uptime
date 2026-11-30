@@ -31,7 +31,7 @@ pub async fn check_grpc(cfg: &GrpcConfig, timeout: Duration) -> SingleCheckOutco
         Err(e) => {
             return SingleCheckOutcome::down(
                 start.elapsed().as_secs_f32() * 1000.0,
-                format!("gRPC connect failed: {e}"),
+                format!("gRPC connect failed: {}", crate::checks::error_chain(&e)),
             );
         }
     };

@@ -6,6 +6,7 @@ import {
   Globe,
   MoreHorizontal,
   Pause,
+  Pencil,
   Play,
   RefreshCw,
   RotateCw,
@@ -42,6 +43,13 @@ const CATEGORIES = [
   ["Game Servers", "Game servers"],
   ["Security & Push", "Security & push"],
 ] as const;
+
+/** Friendly names for the importer's `format_detected` ids. */
+const IMPORT_FORMAT_NAMES: Record<string, string> = {
+  uptime_kuma: "Uptime Kuma",
+  uptimekit: "UptimeKit",
+  uptime: "Uptime JSON",
+};
 
 /** Tag colors are stored with the tag, so they stay literal values. */
 const TAG_SWATCHES = [
@@ -130,46 +138,67 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
   };
 
   const assignGroup = async (monitorId: string, groupId: string) => {
-    await api(`/api/v1/monitors/${monitorId}`, {
-      method: "PATCH",
-      body: JSON.stringify(groupId ? { group_id: groupId } : { clear_group: true }),
-    });
-    load();
+    try {
+      await api(`/api/v1/monitors/${monitorId}`, {
+        method: "PATCH",
+        body: JSON.stringify(groupId ? { group_id: groupId } : { clear_group: true }),
+      });
+      load();
+    } catch (err) {
+      announce(err instanceof Error ? err.message : "Could not move the monitor.");
+    }
   };
 
   const handleCreateGroup = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newGroupName.trim()) return;
-    await api("/api/v1/groups", {
-      method: "POST",
-      body: JSON.stringify({ name: newGroupName.trim(), parent_id: newGroupParent || null }),
-    });
-    setNewGroupName("");
-    setNewGroupParent("");
-    load();
+    try {
+      await api("/api/v1/groups", {
+        method: "POST",
+        body: JSON.stringify({ name: newGroupName.trim(), parent_id: newGroupParent || null }),
+      });
+      setNewGroupName("");
+      setNewGroupParent("");
+      load();
+    } catch (err) {
+      announce(err instanceof Error ? err.message : "Could not create the group.");
+    }
   };
 
   const confirmDeleteGroup = async () => {
     if (!groupToDelete) return;
-    await api(`/api/v1/groups/${groupToDelete.id}`, { method: "DELETE" });
-    setGroupToDelete(null);
-    load();
+    try {
+      await api(`/api/v1/groups/${groupToDelete.id}`, { method: "DELETE" });
+      load();
+    } catch (err) {
+      announce(err instanceof Error ? err.message : "Could not delete the group.");
+    } finally {
+      setGroupToDelete(null);
+    }
   };
 
   const handleCreateTag = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTagName.trim()) return;
-    await api("/api/v1/tags", {
-      method: "POST",
-      body: JSON.stringify({ name: newTagName.trim().toLowerCase(), color: newTagColor }),
-    });
-    setNewTagName("");
-    load();
+    try {
+      await api("/api/v1/tags", {
+        method: "POST",
+        body: JSON.stringify({ name: newTagName.trim().toLowerCase(), color: newTagColor }),
+      });
+      setNewTagName("");
+      load();
+    } catch (err) {
+      announce(err instanceof Error ? err.message : "Could not create the tag.");
+    }
   };
 
   const handleDeleteTag = async (id: string) => {
-    await api(`/api/v1/tags/${id}`, { method: "DELETE" });
-    load();
+    try {
+      await api(`/api/v1/tags/${id}`, { method: "DELETE" });
+      load();
+    } catch (err) {
+      announce(err instanceof Error ? err.message : "Could not delete the tag.");
+    }
   };
 
   const handleExportJson = async () => {
@@ -267,8 +296,9 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
   const rowMenu = (m: MonitorItem): MenuEntry[] => {
     const items: MenuEntry[] = [
       { label: "Open details", icon: ExternalLink, to: `/monitors/${m.id}` },
+      { label: "Edit monitor", icon: Pencil, to: `/monitors/${m.id}/edit` },
     ];
-    if (m.monitor_type !== "heartbeat") {
+    if (m.monitor_type !== "heartbeat" && !m.paused) {
       items.push({ label: "Check now", icon: RefreshCw, onSelect: () => triggerNow(m) });
     }
     items.push({
@@ -743,8 +773,8 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
               <div className="flex flex-wrap items-center justify-between gap-2 text-[14px]">
                 <span style={{ color: "var(--p-accent)" }}>
                   {importPreview.dry_run
-                    ? `Preview (${importPreview.format_detected}): ${importPreview.monitors.length} ready to import`
-                    : `Imported ${importPreview.imported_count} monitors (${importPreview.format_detected})`}
+                    ? `Preview (${IMPORT_FORMAT_NAMES[importPreview.format_detected] ?? importPreview.format_detected}): ${importPreview.monitors.length} ready to import`
+                    : `Imported ${importPreview.imported_count} monitors (${IMPORT_FORMAT_NAMES[importPreview.format_detected] ?? importPreview.format_detected})`}
                 </span>
                 {importPreview.skipped.length > 0 && (
                   <span className="font-mono text-[13px]" style={{ color: "var(--st-warn)" }}>

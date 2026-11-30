@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { FileQuestion } from "lucide-react";
+import { Suspense, lazy, useCallback, useEffect, useState } from "react";
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { AppShell } from "./components/AppShell";
 import { BrandMark } from "./components/BrandMark";
+import { EmptyState } from "./components/EmptyState";
 import {
   type AuthMeResponse,
   type PublicStatusLockedPayload,
@@ -10,24 +12,100 @@ import {
   setApiOrganizationId,
 } from "./lib/api";
 import { authClient } from "./lib/auth-client";
-import { AdminPage } from "./pages/AdminPage";
-import { AuthPage } from "./pages/AuthPage";
-import { IncidentsPage } from "./pages/IncidentsPage";
-import { IntegrationsPage } from "./pages/IntegrationsPage";
-import { MonitorDetailPage } from "./pages/MonitorDetailPage";
-import { MonitorsPage } from "./pages/MonitorsPage";
-import { NewMonitorPage } from "./pages/NewMonitorPage";
-import { OrganizationPage } from "./pages/OrganizationPage";
-import { OverviewPage } from "./pages/OverviewPage";
-import { PublicStatusPage } from "./pages/PublicStatusPage";
-import { SecurityPage } from "./pages/SecurityPage";
-import { StatusPagesPage } from "./pages/StatusPagesPage";
-import { WorkersPage } from "./pages/WorkersPage";
+
+// Route-level code splitting: the public status page and the sign-in screen never download the
+// dashboard (charts, editors), and each dashboard view loads on first visit.
+const PublicStatusPage = lazy(() =>
+  import("./pages/PublicStatusPage").then((m) => ({ default: m.PublicStatusPage })),
+);
+const AuthPage = lazy(() => import("./pages/AuthPage").then((m) => ({ default: m.AuthPage })));
+const OverviewPage = lazy(() =>
+  import("./pages/OverviewPage").then((m) => ({ default: m.OverviewPage })),
+);
+const MonitorsPage = lazy(() =>
+  import("./pages/MonitorsPage").then((m) => ({ default: m.MonitorsPage })),
+);
+const NewMonitorPage = lazy(() =>
+  import("./pages/NewMonitorPage").then((m) => ({ default: m.NewMonitorPage })),
+);
+const MonitorDetailPage = lazy(() =>
+  import("./pages/MonitorDetailPage").then((m) => ({ default: m.MonitorDetailPage })),
+);
+const IncidentsPage = lazy(() =>
+  import("./pages/IncidentsPage").then((m) => ({ default: m.IncidentsPage })),
+);
+const StatusPagesPage = lazy(() =>
+  import("./pages/StatusPagesPage").then((m) => ({ default: m.StatusPagesPage })),
+);
+const WorkersPage = lazy(() =>
+  import("./pages/WorkersPage").then((m) => ({ default: m.WorkersPage })),
+);
+const IntegrationsPage = lazy(() =>
+  import("./pages/IntegrationsPage").then((m) => ({ default: m.IntegrationsPage })),
+);
+const OrganizationPage = lazy(() =>
+  import("./pages/OrganizationPage").then((m) => ({ default: m.OrganizationPage })),
+);
+const SecurityPage = lazy(() =>
+  import("./pages/SecurityPage").then((m) => ({ default: m.SecurityPage })),
+);
+const AdminPage = lazy(() => import("./pages/AdminPage").then((m) => ({ default: m.AdminPage })));
+
+function FullScreenLoading() {
+  return (
+    <div
+      className="flex min-h-dvh items-center justify-center gap-3 text-[14px]"
+      role="status"
+      style={{ backgroundColor: "var(--p-bg)", color: "var(--p-muted)" }}
+    >
+      <BrandMark size={22} />
+      <span>Loading Uptime</span>
+    </div>
+  );
+}
+
+/** Unbranded blank ground while a public status page's code loads (it is a customer's page). */
+function PublicLoading() {
+  return <div className="min-h-dvh" style={{ backgroundColor: "var(--p-bg)" }} />;
+}
+
+/** Placeholder while a dashboard view's code loads: shaped like a page header. */
+function ViewLoading() {
+  return (
+    <div className="space-y-6" role="status" aria-label="Loading page">
+      <div className="space-y-3">
+        <div className="pg-skeleton h-8 w-56" />
+        <div className="pg-skeleton h-4 w-80 max-w-full" />
+      </div>
+      <div className="pg-skeleton h-40 w-full" />
+    </div>
+  );
+}
+
+function NotFoundView() {
+  const location = useLocation();
+  return (
+    <section className="pg-panel">
+      <EmptyState
+        icon={FileQuestion}
+        title="Page not found"
+        action={
+          <Link to="/" className="pg-btn pg-btn--secondary">
+            Go to overview
+          </Link>
+        }
+      >
+        Nothing lives at <code className="font-mono">{location.pathname}</code>. It may have been
+        moved or deleted.
+      </EmptyState>
+    </section>
+  );
+}
 
 function ProtectedApp() {
+  const location = useLocation();
   const [me, setMe] = useState<AuthMeResponse | null>(null);
-  const [customDomainStatus, setCustomDomainStatus] =
-    useState<PublicStatusPayload | null>(null);
+  const [customDomainStatus, setCustomDomainStatus] = useState<PublicStatusPayload | null>(null);
   const [customDomainLocked, setCustomDomainLocked] =
     useState<PublicStatusLockedPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -51,18 +129,16 @@ function ProtectedApp() {
   useEffect(() => {
     let cancelled = false;
     async function boot() {
-      // Check if the current Host matches a published custom-domain status page
-      if (
-        typeof window !== "undefined" &&
-        !window.location.pathname.startsWith("/status/") &&
-        !window.location.pathname.startsWith("/login") &&
-        !window.location.pathname.startsWith("/register")
-      ) {
+      // A custom status-page domain serves its page at every path except the auth screens.
+      const path = window.location.pathname;
+      if (!path.startsWith("/login") && !path.startsWith("/register")) {
         try {
           const hostRes = await fetch("/api/v1/public/status-by-host", {
             credentials: "include",
           });
-          if (hostRes.ok) {
+          // 200: this Host is a published page; 401: it is password protected;
+          // 204 (404 on older servers): not a custom domain, continue to the dashboard.
+          if (hostRes.status === 200) {
             const payload = (await hostRes.json()) as PublicStatusPayload;
             if (!cancelled) {
               setCustomDomainStatus(payload);
@@ -78,7 +154,7 @@ function ProtectedApp() {
             }
           }
         } catch {
-          // Not a custom-domain status page; continue to normal app auth
+          // Network error: fall through to normal app auth.
         }
       }
       if (!cancelled) {
@@ -112,113 +188,113 @@ function ProtectedApp() {
     setLiveTick((t) => t + 1);
   };
 
-  if (loading) {
-    return (
-      <div
-        className="flex min-h-dvh items-center justify-center gap-3 text-[14px]"
-        role="status"
-        style={{ backgroundColor: "var(--p-bg)", color: "var(--p-muted)" }}
-      >
-        <BrandMark size={22} />
-        <span>Loading Uptime</span>
-      </div>
-    );
-  }
+  if (loading) return <FullScreenLoading />;
 
   if (customDomainStatus || customDomainLocked) {
     return (
-      <PublicStatusPage
-        initialData={customDomainStatus ?? undefined}
-        initialLocked={customDomainLocked ?? undefined}
-      />
+      <Suspense fallback={<PublicLoading />}>
+        <PublicStatusPage
+          initialData={customDomainStatus ?? undefined}
+          initialLocked={customDomainLocked ?? undefined}
+        />
+      </Suspense>
     );
   }
 
+  // Workspace-scoped views need an active organization; a user without one (signed up but not
+  // invited yet) is sent to /organization, which offers to create or join a workspace.
+  const inWorkspace = (view: React.ReactNode) =>
+    me?.active_organization_id ? view : <Navigate to="/organization" replace />;
+
   return (
-    <Routes>
-      <Route path="/status/:slug" element={<PublicStatusPage />} />
-      <Route
-        path="/login"
-        element={<AuthPage mode="login" onSuccess={loadMe} />}
-      />
-      <Route
-        path="/register"
-        element={<AuthPage mode="register" onSuccess={loadMe} />}
-      />
-      <Route
-        path="/*"
-        element={
-          me ? (
-            <AppShell
-              me={me}
-              liveConnected={liveConnected}
-              liveTick={liveTick}
-              onRefreshMe={loadMe}
-              onSwitchOrg={handleSwitchOrg}
-            >
-              <Routes>
-                <Route
-                  path="/"
-                  element={<OverviewPage liveTick={liveTick} />}
-                />
-                <Route
-                  path="/monitors"
-                  element={<MonitorsPage liveTick={liveTick} />}
-                />
-                <Route path="/monitors/new" element={<NewMonitorPage />} />
-                <Route
-                  path="/monitors/:id"
-                  element={<MonitorDetailPage liveTick={liveTick} />}
-                />
-                <Route
-                  path="/incidents"
-                  element={<IncidentsPage liveTick={liveTick} />}
-                />
-                <Route path="/status-pages" element={<StatusPagesPage />} />
-                <Route
-                  path="/workers"
-                  element={
-                    <WorkersPage
-                      isServerAdmin={me.is_server_admin}
-                      liveTick={liveTick}
+    <Suspense fallback={<FullScreenLoading />}>
+      <Routes>
+        <Route path="/login" element={<AuthPage mode="login" onSuccess={loadMe} />} />
+        <Route path="/register" element={<AuthPage mode="register" onSuccess={loadMe} />} />
+        <Route
+          path="/*"
+          element={
+            me ? (
+              <AppShell
+                me={me}
+                liveConnected={liveConnected}
+                liveTick={liveTick}
+                onRefreshMe={loadMe}
+                onSwitchOrg={handleSwitchOrg}
+              >
+                <Suspense fallback={<ViewLoading />}>
+                  <Routes>
+                    <Route path="/" element={inWorkspace(<OverviewPage liveTick={liveTick} />)} />
+                    <Route
+                      path="/monitors"
+                      element={inWorkspace(<MonitorsPage liveTick={liveTick} />)}
                     />
-                  }
-                />
-                <Route path="/integrations" element={<IntegrationsPage />} />
-                <Route
-                  path="/organization"
-                  element={<OrganizationPage me={me} />}
-                />
-                <Route
-                  path="/security"
-                  element={<SecurityPage me={me} onRefreshMe={loadMe} />}
-                />
-                <Route
-                  path="/admin"
-                  element={
-                    me.is_server_admin ? (
-                      <AdminPage currentUserId={me.user.id} />
-                    ) : (
-                      <Navigate to="/" replace />
-                    )
-                  }
-                />
-                <Route path="*" element={<Navigate to="/" replace />} />
-              </Routes>
-            </AppShell>
-          ) : (
-            <Navigate to="/login" replace />
-          )
-        }
-      />
-    </Routes>
+                    <Route path="/monitors/new" element={inWorkspace(<NewMonitorPage />)} />
+                    <Route path="/monitors/:id/edit" element={inWorkspace(<NewMonitorPage />)} />
+                    <Route
+                      path="/monitors/:id"
+                      element={inWorkspace(<MonitorDetailPage liveTick={liveTick} />)}
+                    />
+                    <Route
+                      path="/incidents"
+                      element={inWorkspace(<IncidentsPage liveTick={liveTick} />)}
+                    />
+                    <Route path="/status-pages" element={inWorkspace(<StatusPagesPage />)} />
+                    <Route
+                      path="/workers"
+                      element={inWorkspace(
+                        <WorkersPage isServerAdmin={me.is_server_admin} liveTick={liveTick} />,
+                      )}
+                    />
+                    <Route path="/integrations" element={inWorkspace(<IntegrationsPage />)} />
+                    <Route path="/organization" element={<OrganizationPage me={me} />} />
+                    <Route
+                      path="/security"
+                      element={<SecurityPage me={me} onRefreshMe={loadMe} />}
+                    />
+                    <Route
+                      path="/admin"
+                      element={
+                        me.is_server_admin ? (
+                          <AdminPage currentUserId={me.user.id} />
+                        ) : (
+                          <Navigate to="/" replace />
+                        )
+                      }
+                    />
+                    <Route path="*" element={<NotFoundView />} />
+                  </Routes>
+                </Suspense>
+              </AppShell>
+            ) : (
+              <Navigate
+                to="/login"
+                replace
+                state={{ from: location.pathname + location.search + location.hash }}
+              />
+            )
+          }
+        />
+      </Routes>
+    </Suspense>
   );
 }
 
 export function App() {
   return (
     <BrowserRouter>
-      <ProtectedApp />
+      <Routes>
+        {/* Public status pages render without the dashboard session check. */}
+        <Route
+          path="/status/:slug"
+          element={
+            <Suspense fallback={<PublicLoading />}>
+              <PublicStatusPage />
+            </Suspense>
+          }
+        />
+        <Route path="*" element={<ProtectedApp />} />
+      </Routes>
     </BrowserRouter>
   );
 }

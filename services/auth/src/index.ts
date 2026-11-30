@@ -2,7 +2,13 @@ import { serve } from "@hono/node-server";
 import { getMigrations } from "better-auth/db/migration";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
-import { auth, enabledAuthProviders, pool, trustedOrigins } from "./auth.js";
+import {
+  auth,
+  enabledAuthProviders,
+  inviteOnlySignup,
+  pool,
+  trustedOrigins,
+} from "./auth.js";
 
 const app = new Hono();
 
@@ -32,6 +38,7 @@ app.get("/api/auth/providers", (c) => {
   return c.json({
     passwordEnabled: process.env.DISABLE_PASSWORD_AUTH !== "true",
     twoFactorEnabled: true,
+    inviteOnly: inviteOnlySignup,
     providers: enabledAuthProviders,
   });
 });
@@ -65,6 +72,18 @@ app.get("/internal/session", async (c) => {
     twoFactorEnabled?: boolean;
   };
 
+  // The session keeps its active organization after the user leaves or is removed from it;
+  // fall back to a workspace they still belong to instead of failing every request with 403.
+  const sessionActiveOrgId =
+    "activeOrganizationId" in session.session
+      ? session.session.activeOrganizationId
+      : null;
+  const activeOrganizationId =
+    memberships.find((m) => m.organizationId === sessionActiveOrgId)
+      ?.organizationId ??
+    memberships[0]?.organizationId ??
+    null;
+
   return c.json({
     authenticated: true,
     user: {
@@ -77,11 +96,7 @@ app.get("/internal/session", async (c) => {
     },
     session: {
       id: session.session.id,
-      activeOrganizationId:
-        (session.session as { activeOrganizationId?: string | null })
-          .activeOrganizationId ??
-        memberships[0]?.organizationId ??
-        null,
+      activeOrganizationId,
     },
     memberships,
   });

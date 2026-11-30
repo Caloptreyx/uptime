@@ -65,6 +65,7 @@ export function AppShell({
 
   // Live counts for the nav (open incidents, down monitors); refreshed on every live event.
   useEffect(() => {
+    if (!me.active_organization_id) return;
     let cancelled = false;
     const t = setTimeout(() => {
       api<OverviewStats>("/api/v1/overview")
@@ -223,7 +224,7 @@ export function AppShell({
             <>
               <span className="min-w-0 flex-1 text-left">
                 <span className="block truncate text-[14px] font-medium leading-tight">
-                  {activeOrg?.name ?? "No organization"}
+                  {activeOrg?.name ?? "No workspace"}
                 </span>
                 <span className="block truncate text-[13px] capitalize leading-tight" style={{ color: "var(--p-muted)" }}>
                   {roleLabel}

@@ -63,12 +63,17 @@ pub async fn check_synthetic(cfg: &HttpSyntheticConfig, timeout: Duration) -> Si
                     "name": step.name,
                     "ok": false,
                     "latency_ms": step_ms,
-                    "error": e.to_string(),
+                    "error": crate::checks::error_chain(&e),
                 }));
                 return fail_synthetic(
                     total_start,
                     step_reports,
-                    format!("step {} ('{}') request failed: {e}", idx + 1, step.name),
+                    format!(
+                        "step {} ('{}') request failed: {}",
+                        idx + 1,
+                        step.name,
+                        crate::checks::error_chain(&e)
+                    ),
                 );
             }
         };

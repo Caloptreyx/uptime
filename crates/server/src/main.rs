@@ -128,7 +128,13 @@ async fn main() -> anyhow::Result<()> {
             HeaderName::from_static("x-organization-id"),
         ]);
 
-    let mut app = api::build_router(state)
+    let mut router = api::build_router(state.clone());
+    if config.web_dist_dir.is_some() {
+        // `/` and `/status/{slug}` get the status page's title, description and og tags
+        // injected into index.html, since crawlers and link unfurlers do not run JavaScript.
+        router = router.merge(api::status_pages::spa_html_routes(state));
+    }
+    let mut app = router
         .layer(cors)
         .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http());

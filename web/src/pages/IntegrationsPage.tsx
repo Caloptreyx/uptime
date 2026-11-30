@@ -1,5 +1,6 @@
 import {
   Bell,
+  BellOff,
   Check,
   Copy,
   MoreHorizontal,
@@ -56,7 +57,7 @@ function maskUrl(raw: string) {
 /** What a channel delivers to: shown text (masked when it is a secret URL) and the full copy value. */
 function channelTarget(ch: ChannelItem): { shown: string; copy?: string } | null {
   const c = ch.config as Record<string, string | undefined>;
-  const url = c.webhook_url ?? c.url ?? c.apprise_url;
+  const url = c.webhook_url ?? c.url ?? c.server_url ?? c.apprise_url;
   if (url) return { shown: maskUrl(url), copy: url };
   if (ch.channel_type === "telegram" && c.chat_id) return { shown: `Chat ${c.chat_id}` };
   if (ch.channel_type === "ntfy" && c.topic) {
@@ -159,9 +160,13 @@ export function IntegrationsPage() {
   const [chatId, setChatId] = useState("");
   const [ntfyTopic, setNtfyTopic] = useState("");
   const [ntfyServer, setNtfyServer] = useState("https://ntfy.sh");
+  const [ntfyToken, setNtfyToken] = useState("");
   const [appriseUrl, setAppriseUrl] = useState("");
   const [appriseTargets, setAppriseTargets] = useState("");
   const [smtpHost, setSmtpHost] = useState("");
+  const [smtpPort, setSmtpPort] = useState(587);
+  const [smtpUser, setSmtpUser] = useState("");
+  const [smtpPassword, setSmtpPassword] = useState("");
   const [smtpFrom, setSmtpFrom] = useState("");
   const [smtpTo, setSmtpTo] = useState("");
   const [channelError, setChannelError] = useState<string | null>(null);
@@ -216,16 +221,22 @@ export function IntegrationsPage() {
     } else if (type === "telegram") {
       config = { bot_token: botToken.trim(), chat_id: chatId.trim() };
     } else if (type === "ntfy") {
-      config = { server_url: ntfyServer.trim(), topic: ntfyTopic.trim() };
+      config = {
+        server_url: ntfyServer.trim() || undefined,
+        topic: ntfyTopic.trim(),
+        token: ntfyToken.trim() || undefined,
+      };
     } else if (type === "apprise") {
       config = {
-        apprise_url: appriseUrl.trim(),
+        server_url: appriseUrl.trim(),
         urls: appriseTargets.trim() || undefined,
       };
     } else if (type === "smtp") {
       config = {
         host: smtpHost.trim(),
-        port: 587,
+        port: Number(smtpPort),
+        username: smtpUser.trim() || undefined,
+        password: smtpPassword || undefined,
         from: smtpFrom.trim(),
         to: smtpTo.trim(),
       };
@@ -240,8 +251,14 @@ export function IntegrationsPage() {
       setName("");
       setWebhookUrl("");
       setSecret("");
+      setBotToken("");
+      setChatId("");
+      setNtfyTopic("");
+      setNtfyToken("");
       setAppriseUrl("");
       setAppriseTargets("");
+      setSmtpUser("");
+      setSmtpPassword("");
       setChannelFormOpen(false);
       load();
     } catch (err) {
@@ -288,6 +305,28 @@ export function IntegrationsPage() {
         ...s,
         [id]: {
           text: err instanceof Error ? err.message : "Test delivery failed",
+          ok: false,
+        },
+      }));
+    }
+  };
+
+  const toggleChannel = async (ch: ChannelItem) => {
+    try {
+      await api(`/api/v1/channels/${ch.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ enabled: !ch.enabled }),
+      });
+      setTestState((s) => ({
+        ...s,
+        [ch.id]: { text: ch.enabled ? "Channel disabled." : "Channel enabled.", ok: true },
+      }));
+      load();
+    } catch (err) {
+      setTestState((s) => ({
+        ...s,
+        [ch.id]: {
+          text: err instanceof Error ? err.message : "Could not update the channel",
           ok: false,
         },
       }));
@@ -545,12 +584,26 @@ export function IntegrationsPage() {
                       className="pg-input font-mono"
                     />
                   </div>
+                  <div className="md:col-span-2">
+                    <label htmlFor="ch-ntfy-token" className="pg-label">
+                      Access token (optional)
+                    </label>
+                    <input
+                      id="ch-ntfy-token"
+                      type="password"
+                      autoComplete="off"
+                      value={ntfyToken}
+                      onChange={(e) => setNtfyToken(e.target.value)}
+                      placeholder="tk_..."
+                      className="pg-input font-mono"
+                    />
+                  </div>
                 </>
               )}
 
               {type === "smtp" && (
                 <>
-                  <div className="md:col-span-2">
+                  <div>
                     <label htmlFor="ch-smtp-host" className="pg-label">
                       SMTP host
                     </label>
@@ -561,12 +614,53 @@ export function IntegrationsPage() {
                       value={smtpHost}
                       onChange={(e) => setSmtpHost(e.target.value)}
                       placeholder="smtp.mailgun.org"
+                      className="pg-input font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="ch-smtp-port" className="pg-label">
+                      Port
+                    </label>
+                    <input
+                      id="ch-smtp-port"
+                      type="number"
+                      required
+                      min={1}
+                      max={65535}
+                      value={smtpPort}
+                      onChange={(e) => setSmtpPort(Number(e.target.value))}
                       aria-describedby="ch-smtp-hint"
                       className="pg-input font-mono"
                     />
                     <p id="ch-smtp-hint" className="mt-1.5 text-[13px]" style={{ color: "var(--p-muted)" }}>
-                      Uptime connects on port 587.
+                      465 uses implicit TLS. Other ports upgrade with STARTTLS.
                     </p>
+                  </div>
+                  <div>
+                    <label htmlFor="ch-smtp-user" className="pg-label">
+                      Username (optional)
+                    </label>
+                    <input
+                      id="ch-smtp-user"
+                      type="text"
+                      autoComplete="off"
+                      value={smtpUser}
+                      onChange={(e) => setSmtpUser(e.target.value)}
+                      className="pg-input font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="ch-smtp-password" className="pg-label">
+                      Password (optional)
+                    </label>
+                    <input
+                      id="ch-smtp-password"
+                      type="password"
+                      autoComplete="new-password"
+                      value={smtpPassword}
+                      onChange={(e) => setSmtpPassword(e.target.value)}
+                      className="pg-input font-mono"
+                    />
                   </div>
                   <div>
                     <label htmlFor="ch-smtp-from" className="pg-label">
@@ -685,6 +779,11 @@ export function IntegrationsPage() {
                         triggerClassName="pg-icon-btn"
                         align="end"
                         items={[
+                          {
+                            label: ch.enabled ? "Disable channel" : "Enable channel",
+                            icon: ch.enabled ? BellOff : Bell,
+                            onSelect: () => toggleChannel(ch),
+                          },
                           {
                             label: "Delete channel",
                             icon: Trash2,

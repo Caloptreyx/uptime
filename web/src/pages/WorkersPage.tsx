@@ -383,13 +383,17 @@ export function WorkersPage({
                 type="text"
                 required
                 value={region}
-                onChange={(e) => setRegion(e.target.value)}
+                onChange={(e) => setRegion(e.target.value.toLowerCase().replace(/\s+/g, "-"))}
+                pattern="[a-z0-9._\-]+"
+                maxLength={48}
+                title="Lowercase letters, digits, hyphens, underscores or dots, e.g. eu-central"
                 placeholder="eu-central"
                 aria-describedby="probe-region-hint"
                 className="pg-input font-mono"
               />
               <p id="probe-region-hint" className="mt-1.5 text-[13px]" style={{ color: "var(--p-muted)" }}>
-                Used for multi-region quorum, so probes in the same location share one.
+                Lowercase letters, digits and hyphens, e.g. eu-central. Used for multi-region
+                quorum, so probes in the same location share one.
               </p>
             </div>
 

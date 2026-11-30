@@ -30,7 +30,7 @@ pub async fn check_external_status(
         Err(e) => {
             return SingleCheckOutcome::down(
                 start.elapsed().as_secs_f32() * 1000.0,
-                format!("feed fetch failed: {e}"),
+                format!("feed fetch failed: {}", crate::checks::error_chain(&e)),
             );
         }
     };

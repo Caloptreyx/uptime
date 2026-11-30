@@ -53,6 +53,23 @@ impl SingleCheckOutcome {
     }
 }
 
+/// Renders an error with its `source()` chain. reqwest and tonic keep the useful part
+/// ("Connection refused", "certificate has expired") in the sources, behind a generic
+/// "error sending request" or "transport error" message.
+pub fn error_chain(err: &dyn std::error::Error) -> String {
+    let mut out = err.to_string();
+    let mut source = err.source();
+    while let Some(s) = source {
+        let text = s.to_string();
+        if !out.contains(&text) {
+            out.push_str(": ");
+            out.push_str(&text);
+        }
+        source = s.source();
+    }
+    out
+}
+
 pub async fn execute_with_retries(assignment: &MonitorAssignment) -> CheckResultPayload {
     let timeout = Duration::from_millis(assignment.timeout_ms.clamp(500, 120_000));
     let attempts = assignment.retries.saturating_add(1).min(5);

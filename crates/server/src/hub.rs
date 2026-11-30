@@ -214,6 +214,37 @@ async fn handle_probe_socket(socket: WebSocket, state: AppState, worker: WorkerA
                     .await;
                 }
                 Ok(ProbeToServer::Results { batch_id, results }) => {
+                    // A worker deleted while connected keeps its socket open: stop taking its
+                    // results and close it (its token no longer authenticates a reconnect).
+                    let still_registered: bool =
+                        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workers WHERE id = $1)")
+                            .bind(worker.id)
+                            .fetch_one(&state.pool)
+                            .await
+                            .unwrap_or(true);
+                    if !still_registered {
+                        warn!(worker_id = %worker.id, "worker was deleted; closing probe connection");
+                        break;
+                    }
+                    // Org-scoped workers may only report results for their own org's monitors.
+                    let results: Vec<_> = match worker.org_id.as_deref() {
+                        Some(org_id) => {
+                            let ids: Vec<Uuid> = results.iter().map(|r| r.monitor_id).collect();
+                            let allowed: Vec<Uuid> = sqlx::query_scalar(
+                                "SELECT id FROM monitors WHERE id = ANY($1) AND org_id = $2",
+                            )
+                            .bind(&ids)
+                            .bind(org_id)
+                            .fetch_all(&state.pool)
+                            .await
+                            .unwrap_or_default();
+                            results
+                                .into_iter()
+                                .filter(|r| allowed.contains(&r.monitor_id))
+                                .collect()
+                        }
+                        None => results,
+                    };
                     let accepted = ingest_check_results(
                         &state.pool,
                         &state.http,

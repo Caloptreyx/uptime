@@ -141,9 +141,10 @@ pub async fn ingest_check_results(
     let mut accepted = 0usize;
 
     for res in results {
-        // 1. Insert into TimescaleDB hypertable first (append-only, no lock contention)
+        // 1. Insert into TimescaleDB hypertable first (append-only, no lock contention).
+        //    Results for paused or deleted monitors (in-flight checks, spooled batches) are dropped.
         let monitor_org: Option<String> =
-            sqlx::query_scalar("SELECT org_id FROM monitors WHERE id = $1")
+            sqlx::query_scalar("SELECT org_id FROM monitors WHERE id = $1 AND paused = FALSE")
                 .bind(res.monitor_id)
                 .fetch_optional(pool)
                 .await
@@ -229,7 +230,7 @@ pub async fn ingest_check_results(
 
         // 3. Update per-region state inside the locked transaction
         let is_down = res.status == CheckStatus::Down;
-        let _ = sqlx::query(
+        let region_updated = sqlx::query(
             r#"
             INSERT INTO monitor_region_state (
                 monitor_id, region, worker_id, status,
@@ -256,6 +257,7 @@ pub async fn ingest_check_results(
                     WHEN monitor_region_state.status <> EXCLUDED.status THEN EXCLUDED.last_checked_at
                     ELSE monitor_region_state.status_since
                 END
+            WHERE monitor_region_state.last_checked_at <= EXCLUDED.last_checked_at
             "#,
         )
         .bind(monitor.id)
@@ -268,7 +270,17 @@ pub async fn ingest_check_results(
         .bind(&res.metadata)
         .bind(res.checked_at)
         .execute(&mut *tx)
-        .await;
+        .await
+        .map(|r| r.rows_affected() > 0)
+        .unwrap_or(false);
+
+        if !region_updated {
+            // A late result (drained from a probe's disk spool, or a slow retry) that is older
+            // than the region's latest state stays in the history only, so it cannot roll the
+            // monitor back to a stale status or reopen a resolved incident.
+            let _ = tx.rollback().await;
+            continue;
+        }
 
         // 4. Automatic SSL certificate tracking + staged 30/14/7/1d alert detection
         let mut ssl_alert_to_send: Option<(i32, i32, Option<String>)> = None;
@@ -358,6 +370,12 @@ pub async fn ingest_check_results(
         };
 
         let old_status = CheckStatus::from_str_lossy(&monitor.status);
+        let alert_degraded = should_alert_degraded(
+            old_status,
+            &fresh_regions,
+            region,
+            monitor.confirm_failures.max(1) as i32,
+        );
 
         let _ = sqlx::query(
             r#"
@@ -383,6 +401,7 @@ pub async fn ingest_check_results(
             region,
             &failing_regions,
             res.error.as_deref(),
+            alert_degraded,
         )
         .await;
 
@@ -519,6 +538,7 @@ async fn apply_incident_state_tx(
     region: &str,
     failing_regions: &[String],
     error_detail: Option<&str>,
+    alert_degraded: bool,
 ) -> TransitionActions {
     let mut actions = TransitionActions::default();
 
@@ -662,7 +682,11 @@ async fn apply_incident_state_tx(
                 });
             }
         }
-        CheckStatus::Up if old_status == CheckStatus::Down => {
+        CheckStatus::Up => {
+            // Resolve on every healthy evaluation rather than only on a direct Down -> Up edge:
+            // a monitor can also recover through Degraded (one slow response after an outage) or
+            // leave a maintenance window as Up, and the open incident must not stay stuck.
+            // The partial index on open incidents keeps this a cheap no-op in the common case.
             let resolved_ids: Vec<(Uuid, String)> = sqlx::query_as(
                 r#"
                 UPDATE incidents
@@ -676,12 +700,16 @@ async fn apply_incident_state_tx(
             .await
             .unwrap_or_default();
 
+            if resolved_ids.is_empty() && old_status != CheckStatus::Down {
+                return actions;
+            }
+
             for (inc_id, title) in &resolved_ids {
                 let _ = sqlx::query(
                     "INSERT INTO incident_updates (incident_id, status, message) VALUES ($1, 'resolved', $2)",
                 )
                 .bind(inc_id)
-                .bind(format!("Service recovered cleanly in region `{region}`."))
+                .bind(format!("Service recovered, confirmed from {region}."))
                 .execute(&mut **tx)
                 .await;
 
@@ -718,7 +746,7 @@ async fn apply_incident_state_tx(
                 ),
             });
         }
-        CheckStatus::Degraded if old_status == CheckStatus::Up => {
+        CheckStatus::Degraded if alert_degraded => {
             let reason = error_detail.unwrap_or("Monitor entered degraded state");
             actions.alerts.push(AlertEvent {
                 monitor_id: Some(monitor.id),
@@ -735,6 +763,27 @@ async fn apply_incident_state_tx(
     }
 
     actions
+}
+
+/// Decides whether a transition into `Degraded` is worth a DEGRADED alert. A single failed
+/// check that has not reached `confirm_failures` yet stays silent (that is what the setting is
+/// for); a region that reports `degraded` itself (slow response, expiring certificate) or a
+/// region that just confirmed its failures without enough regions for a Down quorum does alert.
+fn should_alert_degraded(
+    old_status: CheckStatus,
+    regions: &[&RegionStateRow],
+    region: &str,
+    confirm_failures: i32,
+) -> bool {
+    match old_status {
+        CheckStatus::Up => regions.iter().any(|r| {
+            r.status == "degraded" || (r.status == "down" && r.consecutive_failures >= confirm_failures)
+        }),
+        CheckStatus::Degraded => regions.iter().any(|r| {
+            r.region == region && r.status == "down" && r.consecutive_failures == confirm_failures
+        }),
+        _ => false,
+    }
 }
 
 /// Background Dead-Man's Switch watcher for passive Heartbeat / Cron Push monitors.
@@ -817,40 +866,33 @@ pub async fn sync_maintenance_windows(
     .await?;
 
     for win in active {
-        let affected: Vec<(Uuid, String)> = if win.monitor_ids.is_empty() {
-            sqlx::query_as(
-                r#"
-                UPDATE monitors
-                SET status = 'maintenance', status_since = NOW(), updated_at = NOW()
+        // Report each monitor's real previous status in the SSE event (not a guessed `up`).
+        let affected: Vec<(Uuid, String)> = sqlx::query_as(
+            r#"
+            UPDATE monitors m
+            SET status = 'maintenance', status_since = NOW(), updated_at = NOW()
+            FROM (
+                SELECT id, status
+                FROM monitors
                 WHERE org_id = $1 AND paused = FALSE AND status <> 'maintenance'
-                RETURNING id, status
-                "#,
-            )
-            .bind(&win.org_id)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default()
-        } else {
-            sqlx::query_as(
-                r#"
-                UPDATE monitors
-                SET status = 'maintenance', status_since = NOW(), updated_at = NOW()
-                WHERE org_id = $1 AND id = ANY($2) AND paused = FALSE AND status <> 'maintenance'
-                RETURNING id, status
-                "#,
-            )
-            .bind(&win.org_id)
-            .bind(&win.monitor_ids)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default()
-        };
+                  AND (cardinality($2::uuid[]) = 0 OR id = ANY($2))
+                FOR UPDATE
+            ) prev
+            WHERE m.id = prev.id
+            RETURNING m.id, prev.status
+            "#,
+        )
+        .bind(&win.org_id)
+        .bind(&win.monitor_ids)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
 
-        for (mid, _) in affected {
+        for (mid, prev_status) in affected {
             let _ = events_tx.send(DashboardEvent::MonitorStatusChanged {
                 org_id: win.org_id.clone(),
                 monitor_id: mid,
-                old_status: CheckStatus::Up,
+                old_status: CheckStatus::from_str_lossy(&prev_status),
                 new_status: CheckStatus::Maintenance,
                 changed_at: now,
             });
@@ -1124,5 +1166,31 @@ mod tests {
         assert_eq!(ssl_alert_threshold(7), Some(7));
         assert_eq!(ssl_alert_threshold(1), Some(1));
         assert_eq!(ssl_alert_threshold(0), Some(0));
+    }
+
+    #[test]
+    fn degraded_alert_waits_for_confirmed_failures() {
+        let now = Utc::now();
+        let row = |region: &str, status: &str, failures: i32| RegionStateRow {
+            region: region.into(),
+            status: status.into(),
+            consecutive_failures: failures,
+            last_checked_at: now,
+        };
+        let first_failure = [row("eu", "down", 1)];
+        let refs: Vec<&RegionStateRow> = first_failure.iter().collect();
+        assert!(!should_alert_degraded(CheckStatus::Up, &refs, "eu", 2));
+
+        let slow = [row("eu", "degraded", 0)];
+        let refs: Vec<&RegionStateRow> = slow.iter().collect();
+        assert!(should_alert_degraded(CheckStatus::Up, &refs, "eu", 2));
+
+        // One region confirms its failures but the quorum needs two: alert once, on the crossing.
+        let partial = [row("eu", "down", 2), row("us", "up", 0)];
+        let refs: Vec<&RegionStateRow> = partial.iter().collect();
+        assert!(should_alert_degraded(CheckStatus::Degraded, &refs, "eu", 2));
+        let still_partial = [row("eu", "down", 3), row("us", "up", 0)];
+        let refs: Vec<&RegionStateRow> = still_partial.iter().collect();
+        assert!(!should_alert_degraded(CheckStatus::Degraded, &refs, "eu", 2));
     }
 }

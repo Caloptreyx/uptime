@@ -76,27 +76,50 @@ pub async fn create_api_token(
 ) -> ApiResult<Json<CreateApiTokenResponse>> {
     let org_id = auth.active_org_id()?;
     auth.require_org_role(&org_id, OrgRole::Admin)?;
+    // Tokens act as their creator's membership (see `authenticate_api_token`), so a server admin
+    // must join the organization before issuing one for it.
+    let Some(creator_role) = auth.org_role(&org_id) else {
+        return Err(ApiError::BadRequest(
+            "join this organization before creating an API token for it".into(),
+        ));
+    };
 
     let name = req.name.trim();
     if name.is_empty() {
         return Err(ApiError::BadRequest("token name is required".into()));
     }
     let role = match req.role.trim().to_lowercase().as_str() {
-        "member" | "read" => "member",
-        "owner" => {
-            auth.require_org_role(&org_id, OrgRole::Owner)?;
-            "owner"
+        "member" | "read" => OrgRole::Member,
+        "admin" => OrgRole::Admin,
+        "owner" => OrgRole::Owner,
+        other => {
+            return Err(ApiError::BadRequest(format!(
+                "unknown token role '{other}'; use member, admin or owner"
+            )));
         }
-        _ => "admin",
+    };
+    if role > creator_role {
+        return Err(ApiError::Forbidden(format!(
+            "you cannot create a token with a higher role than your own ({})",
+            creator_role.as_str()
+        )));
+    }
+    let role = role.as_str();
+
+    let expires_at = match req.expires_in_days {
+        None => None,
+        Some(days @ 1..=3650) => Some(Utc::now() + chrono::Duration::days(days)),
+        Some(_) => {
+            return Err(ApiError::BadRequest(
+                "expires_in_days must be between 1 and 3650, or omitted for a token that never expires"
+                    .into(),
+            ));
+        }
     };
 
     let raw_token = generate_token("pgk");
     let token_hash = hash_api_token(&raw_token);
     let token_prefix: String = raw_token.chars().take(12).collect();
-    let expires_at = req
-        .expires_in_days
-        .filter(|d| *d > 0)
-        .map(|d| Utc::now() + chrono::Duration::days(d));
 
     let token: ApiTokenDto = sqlx::query_as(
         r#"
@@ -436,13 +459,13 @@ pub async fn apply_config(
 }
 
 // ---------------------------------------------------------------------------
-// Uptime Kuma, UptimeKit & PulseGrid JSON Importer
+// Uptime Kuma, UptimeKit & native Uptime JSON Importer
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize)]
 pub struct ImportMonitorsRequest {
     #[serde(default = "default_import_format")]
-    pub format: String, // "auto" | "uptime_kuma" | "uptimekit" | "pulsegrid"
+    pub format: String, // "auto" | "uptime_kuma" | "uptimekit" | "uptime"
     pub payload: serde_json::Value,
     #[serde(default)]
     pub dry_run: bool,
@@ -578,27 +601,27 @@ fn detect_import_format(payload: &serde_json::Value) -> Result<String, String> {
     if let Some(arr) = payload.get("monitors").and_then(|v| v.as_array()) {
         if let Some(first) = arr.first() {
             if first.get("config").and_then(|c| c.get("type")).is_some() {
-                return Ok("pulsegrid".into());
+                return Ok("uptime".into());
             }
         }
         if payload.get("version").and_then(|v| v.as_u64()).is_some() {
-            return Ok("pulsegrid".into());
+            return Ok("uptime".into());
         }
         return Ok("uptimekit".into());
     }
     if let Some(arr) = payload.as_array() {
         if let Some(first) = arr.first() {
             if first.get("config").and_then(|c| c.get("type")).is_some() {
-                return Ok("pulsegrid".into());
+                return Ok("uptime".into());
             }
             if first.get("maxretries").is_some() || first.get("accepted_statuscodes").is_some() {
                 return Ok("uptime_kuma".into());
             }
             return Ok("uptimekit".into());
         }
-        return Ok("pulsegrid".into());
+        return Ok("uptime".into());
     }
-    Err("could not detect import format; expected Uptime Kuma, UptimeKit, or PulseGrid JSON".into())
+    Err("could not detect import format; expected Uptime Kuma, UptimeKit, or Uptime JSON".into())
 }
 
 fn parse_status_codes(val: Option<&serde_json::Value>) -> Vec<u16> {
@@ -665,6 +688,29 @@ fn extract_tags(val: Option<&serde_json::Value>) -> Vec<String> {
         .collect()
 }
 
+/// Kuma keeps HTTP basic auth in dedicated fields rather than in `headers`; carry it over as an
+/// `Authorization` header so imported checks keep authenticating.
+fn kuma_headers(item: &serde_json::Value) -> BTreeMap<String, String> {
+    use base64::Engine as _;
+
+    let mut headers = parse_headers_map(item.get("headers"));
+    let basic_user = item
+        .get("basic_auth_user")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    let is_basic = item.get("authMethod").and_then(|v| v.as_str()) == Some("basic");
+    let has_auth_header = headers.keys().any(|k| k.eq_ignore_ascii_case("authorization"));
+    if let (true, Some(user), false) = (is_basic, basic_user, has_auth_header) {
+        let pass = item
+            .get("basic_auth_pass")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"));
+        headers.insert("Authorization".into(), format!("Basic {encoded}"));
+    }
+    headers
+}
+
 fn convert_uptime_kuma_item(
     name: &str,
     item: &serde_json::Value,
@@ -679,10 +725,12 @@ fn convert_uptime_kuma_item(
         .and_then(|v| v.as_i64())
         .unwrap_or(60)
         .clamp(10, 86_400) as i32;
+    // Kuma stores the timeout in seconds, often as a float (e.g. 48 or 24.0).
     let timeout_ms = item
         .get("timeout")
-        .and_then(|v| v.as_i64())
-        .map(|s| (s * 1000).clamp(1000, 60_000) as i32)
+        .and_then(|v| v.as_f64())
+        .filter(|s| *s > 0.0)
+        .map(|s| ((s * 1000.0).round() as i64).clamp(1000, 60_000) as i32)
         .unwrap_or(10_000);
     let retries = item
         .get("maxretries")
@@ -709,7 +757,7 @@ fn convert_uptime_kuma_item(
                 .and_then(|v| v.as_str())
                 .unwrap_or("GET")
                 .to_uppercase(),
-            headers: parse_headers_map(item.get("headers")),
+            headers: kuma_headers(item),
             body: item
                 .get("body")
                 .and_then(|v| v.as_str())
@@ -903,6 +951,12 @@ fn convert_uptime_kuma_item(
                     expected_name: None,
                 })
             }
+        }
+        "group" => {
+            return Err(
+                "Uptime Kuma groups are folders, not checks; the monitors inside them import on their own"
+                    .into(),
+            );
         }
         other => return Err(format!("Uptime Kuma type '{other}' is not supported for import")),
     };
@@ -1131,6 +1185,38 @@ fn convert_uptimekit_item(
     })
 }
 
+/// Moves specs whose name is blank, already exists in the organization, or repeats an earlier
+/// entry of the same file into `skipped`, so importing a backup twice never creates duplicate
+/// monitors (which would also break `config/apply`, keyed by name).
+fn skip_duplicate_names(
+    specs: Vec<DeclarativeMonitorSpec>,
+    existing_names: &HashSet<String>,
+    skipped: &mut Vec<ImportSkippedItem>,
+) -> Vec<DeclarativeMonitorSpec> {
+    let mut seen = HashSet::new();
+    let mut kept = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let key = spec.name.trim().to_lowercase();
+        let reason = if key.is_empty() {
+            Some("monitor name is required")
+        } else if existing_names.contains(&key) {
+            Some("a monitor with this name already exists in this organization")
+        } else if !seen.insert(key) {
+            Some("another monitor in this file has the same name")
+        } else {
+            None
+        };
+        match reason {
+            Some(reason) => skipped.push(ImportSkippedItem {
+                name: spec.name,
+                reason: reason.into(),
+            }),
+            None => kept.push(spec),
+        }
+    }
+    kept
+}
+
 pub async fn import_monitors(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -1139,8 +1225,18 @@ pub async fn import_monitors(
     let org_id = auth.active_org_id()?;
     auth.require_org_role(&org_id, OrgRole::Admin)?;
 
-    let (format_detected, valid, skipped) =
+    let (format_detected, parsed, mut skipped) =
         parse_imported_monitors(&req.format, &req.payload).map_err(ApiError::BadRequest)?;
+
+    let existing_names: HashSet<String> =
+        sqlx::query_scalar::<_, String>("SELECT name FROM monitors WHERE org_id = $1")
+            .bind(&org_id)
+            .fetch_all(&state.pool)
+            .await?
+            .into_iter()
+            .map(|n| n.trim().to_lowercase())
+            .collect();
+    let valid = skip_duplicate_names(parsed, &existing_names, &mut skipped);
 
     let mut imported_count = 0usize;
     if !req.dry_run {
@@ -1266,5 +1362,59 @@ mod tests {
         assert_eq!(valid.len(), 2);
         assert!(matches!(valid[0].config, MonitorConfig::HttpKeyword(_)));
         assert!(matches!(valid[1].config, MonitorConfig::Dns(_)));
+    }
+
+    #[test]
+    fn kuma_import_keeps_float_timeouts_and_basic_auth() {
+        let kuma = serde_json::json!({
+            "monitorList": [
+                {
+                    "name": "Admin panel",
+                    "type": "http",
+                    "url": "https://admin.example.com",
+                    "timeout": 24.5,
+                    "maxretries": 0,
+                    "authMethod": "basic",
+                    "basic_auth_user": "ops",
+                    "basic_auth_pass": "s3cret"
+                },
+                { "name": "Production", "type": "group" }
+            ]
+        });
+
+        let (_, valid, skipped) = parse_imported_monitors("uptime_kuma", &kuma).unwrap();
+        assert_eq!(valid.len(), 1);
+        assert_eq!(valid[0].timeout_ms, 24_500);
+        let MonitorConfig::Http(http) = &valid[0].config else {
+            panic!("expected an HTTP monitor");
+        };
+        assert_eq!(
+            http.headers.get("Authorization").map(String::as_str),
+            Some("Basic b3BzOnMzY3JldA==")
+        );
+        assert_eq!(skipped.len(), 1);
+        assert!(skipped[0].reason.contains("groups are folders"));
+    }
+
+    #[test]
+    fn import_skips_existing_and_repeated_names() {
+        let doc = serde_json::json!({
+            "version": 1,
+            "monitors": [
+                { "name": "Docs", "config": { "type": "tcp", "host": "example.com", "port": 443 } },
+                { "name": "API", "config": { "type": "tcp", "host": "example.com", "port": 443 } },
+                { "name": "api ", "config": { "type": "tcp", "host": "example.com", "port": 80 } }
+            ]
+        });
+        let (fmt, parsed, mut skipped) = parse_imported_monitors("auto", &doc).unwrap();
+        assert_eq!(fmt, "uptime");
+
+        let existing: HashSet<String> = ["docs".to_string()].into_iter().collect();
+        let kept = skip_duplicate_names(parsed, &existing, &mut skipped);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].name, "API");
+        assert_eq!(skipped.len(), 2);
+        assert!(skipped[0].reason.contains("already exists"));
+        assert!(skipped[1].reason.contains("same name"));
     }
 }
