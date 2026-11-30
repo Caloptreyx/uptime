@@ -6,6 +6,7 @@ import {
   ChevronDown,
   CircleCheck,
   CircleX,
+  EyeOff,
   Image,
   Lock,
   Mail,
@@ -717,6 +718,19 @@ export function PublicStatusPage({
         } else if (!silent) {
           setErr("unauthorized");
         }
+      } else if (res.status === 404) {
+        // Unpublished pages: a signed-in member of the page's workspace gets a preview;
+        // everyone else (no session, other workspaces) gets the same not-found.
+        const preview = await fetch(`/api/v1/status-pages/preview/${encodeURIComponent(slug)}`, {
+          credentials: "include",
+        });
+        // Servers without the preview route answer with the SPA's HTML, so check the type.
+        if (preview.ok && preview.headers.get("content-type")?.includes("application/json")) {
+          setLocked(null);
+          setData((await preview.json()) as PublicStatusPayload);
+        } else if (!silent) {
+          setErr("not_found");
+        }
       } else if (!silent) {
         setErr("not_found");
       }
@@ -1329,17 +1343,19 @@ export function PublicStatusPage({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
-            onClick={jumpToSubscribe}
-            className="pg-btn pg-btn--primary min-w-0 flex-1 sm:flex-none"
-          >
-            <Bell className="h-4 w-4" aria-hidden="true" />
-            <span>
-              Subscribe<span className="hidden md:inline"> to updates</span>
-            </span>
-          </button>
-          {!data.password_protected && (
+          {!data.preview && (
+            <button
+              type="button"
+              onClick={jumpToSubscribe}
+              className="pg-btn pg-btn--primary min-w-0 flex-1 sm:flex-none"
+            >
+              <Bell className="h-4 w-4" aria-hidden="true" />
+              <span>
+                Subscribe<span className="hidden md:inline"> to updates</span>
+              </span>
+            </button>
+          )}
+          {!data.password_protected && !data.preview && (
             <Menu
               label="Feeds"
               items={feedItems}
@@ -2088,6 +2104,31 @@ export function PublicStatusPage({
         Skip to content
       </a>
 
+      {data.preview && (
+        <div
+          role="status"
+          className="border-b"
+          style={{
+            backgroundColor: "var(--st-warn-bg)",
+            borderColor: "var(--st-warn-line)",
+            color: "var(--p-ink)",
+          }}
+        >
+          <div
+            className={`mx-auto flex ${width} flex-wrap items-center gap-x-3 gap-y-1 px-5 py-2.5 text-[14px] sm:px-8`}
+          >
+            <span className="inline-flex items-center gap-2 font-medium" style={{ color: "var(--st-warn)" }}>
+              <EyeOff className="h-4 w-4" aria-hidden="true" />
+              Preview, not published
+            </span>
+            <span style={{ color: "var(--p-muted)" }}>
+              Only members of this workspace can see it. Visitors get a page-not-found error
+              until you publish it.
+            </span>
+          </div>
+        </div>
+      )}
+
       {header}
 
       <main
@@ -2101,7 +2142,7 @@ export function PublicStatusPage({
         {activeBlock}
         {sectionsBlock}
         {history}
-        {subscribe}
+        {!data.preview && subscribe}
       </main>
 
       {footer}

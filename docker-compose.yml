@@ -73,6 +73,9 @@ services:
       BOOTSTRAP_WORKER_REGION: ${BOOTSTRAP_WORKER_REGION:-local}
       BOOTSTRAP_WORKER_TOKEN: ${BOOTSTRAP_WORKER_TOKEN:-pgw_change_me_local_probe_token}
       METRICS_TOKEN: ${METRICS_TOKEN:-}
+      # Proxies whose X-Forwarded-For is believed. `private` fits a reverse proxy on the same
+      # host or Docker network (nginx, Caddy, Traefik); empty means "use the TCP peer address".
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-private}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_FROM: ${SMTP_FROM:-}

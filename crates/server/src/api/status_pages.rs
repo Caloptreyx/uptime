@@ -1,6 +1,7 @@
 use crate::AppState;
 use crate::api::monitors::{DailyUptimeBar, generate_token};
 use crate::auth::{AuthContext, OrgRole};
+use crate::client_ip::ClientIp;
 use crate::engine::sync_maintenance_windows;
 use crate::error::{ApiError, ApiResult};
 use crate::notify::{SubscriberNotice, notify_status_page_subscribers};
@@ -450,17 +451,6 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= x ^ y;
     }
     diff == 0
-}
-
-fn extract_client_key(headers: &HeaderMap) -> String {
-    let raw = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .or_else(|| headers.get("x-real-ip").and_then(|v| v.to_str().ok()))
-        .unwrap_or("direct")
-        .trim();
-    raw.chars().take(64).collect()
 }
 
 fn locked_response(page: &StatusPageRow) -> Response {
@@ -1865,6 +1855,41 @@ pub async fn get_public_status(
     Ok(Json(payload).into_response())
 }
 
+/// `GET /api/v1/status-pages/preview/{slug}`: the public payload of a page in an organization the
+/// caller belongs to, published or not, plus `preview: true` and `published`. It skips the
+/// password gate (members manage the page anyway). Non-members get the same 404 as a missing
+/// slug, so unpublished slugs do not leak.
+pub async fn preview_status_page(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(slug): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let page: StatusPageRow = sqlx::query_as(
+        r#"
+        SELECT id, org_id, slug, title, description, custom_domain, theme,
+               layout_theme, bar_style, bar_days,
+               sections_collapsible_default, sections_collapsed_default,
+               accent_color, logo_url, favicon_url, custom_css, footer_text, hide_powered_by,
+               published, password_hash, uptime_precision, created_at, updated_at
+        FROM status_pages
+        WHERE slug = $1
+        "#,
+    )
+    .bind(&slug)
+    .fetch_one(&state.pool)
+    .await?;
+    if auth.require_org_role(&page.org_id, OrgRole::Member).is_err() {
+        return Err(ApiError::NotFound("status page not found".into()));
+    }
+    let published = page.published;
+    let payload = hydrate_public_status(&state, page.into()).await?;
+    let mut value = serde_json::to_value(payload)
+        .map_err(|e| ApiError::Internal(format!("serialize preview: {e}")))?;
+    value["preview"] = serde_json::Value::Bool(true);
+    value["published"] = serde_json::Value::Bool(published);
+    Ok(Json(value))
+}
+
 /// Public machine-readable summary feed (`GET /status/{slug}/summary.json`) with CORS & 30s cache.
 /// Returns 404 when the status page is password-protected.
 pub async fn get_public_status_summary(
@@ -1912,7 +1937,7 @@ pub async fn get_public_status_summary_by_host(
 /// Verifies password against Argon2id hash with Postgres brute-force lockout and sets 24h signed cookie.
 pub async fn unlock_status_page(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    ClientIp(client_ip): ClientIp,
     Path(slug): Path<String>,
     Json(req): Json<UnlockStatusPageRequest>,
 ) -> ApiResult<Response> {
@@ -1921,7 +1946,15 @@ pub async fn unlock_status_page(
         return Ok(Json(serde_json::json!({ "unlocked": true })).into_response());
     };
 
-    let client_key = extract_client_key(&headers);
+    // Resolved through TRUSTED_PROXIES, so a forged X-Forwarded-For cannot reset the counter.
+    // IPv6 clients are keyed by their /64, which one host can otherwise rotate through freely.
+    let client_key = match client_ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+        }
+    };
     let now = Utc::now();
 
     let attempt_row: Option<(i32, Option<DateTime<Utc>>)> = sqlx::query_as(
@@ -2223,7 +2256,14 @@ pub async fn get_status_badge_svg(
             "operational" => ("all systems operational", "#c6f19d"),
             "degraded_performance" => ("degraded performance", "#f3c969"),
             "under_maintenance" => ("maintenance", "#7ec8e3"),
-            _ => ("major outage", "#f2726f"),
+            // Same split as the public page's headline: half or more of the components down is
+            // a major outage, fewer is partial.
+            _ if p.components.iter().filter(|c| c.status == "down").count() * 2
+                >= p.components.len() =>
+            {
+                ("major outage", "#f2726f")
+            }
+            _ => ("partial outage", "#f2726f"),
         },
         Err(_) => ("unknown", "#9aa39a"),
     };

@@ -1,8 +1,6 @@
 import {
   Bell,
   BellOff,
-  Check,
-  Copy,
   MoreHorizontal,
   Send,
   Trash2,
@@ -10,6 +8,7 @@ import {
 } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { ArrowGlyph } from "../components/BrandMark";
+import { CopyButton } from "../components/CopyButton";
 import { Dialog } from "../components/Dialog";
 import { EmptyState } from "../components/EmptyState";
 import { Menu } from "../components/Menu";
@@ -66,33 +65,6 @@ function channelTarget(ch: ChannelItem): { shown: string; copy?: string } | null
   }
   if (ch.channel_type === "smtp" && c.to) return { shown: `To ${c.to}` };
   return null;
-}
-
-function CopyButton({ value, label }: { value: string; label: string }) {
-  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
-  return (
-    <button
-      type="button"
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(value);
-          setState("copied");
-        } catch {
-          setState("failed");
-        }
-        setTimeout(() => setState("idle"), 1800);
-      }}
-      aria-label={state === "copied" ? `${label} copied` : state === "failed" ? `Copy failed, ${label}` : label}
-      title={state === "failed" ? "Copy failed. Select the text and copy it by hand." : label}
-      className="pg-icon-btn shrink-0"
-    >
-      {state === "copied" ? (
-        <Check className="h-4 w-4" style={{ color: "var(--p-accent)" }} />
-      ) : (
-        <Copy className="h-4 w-4" />
-      )}
-    </button>
-  );
 }
 
 function SecretField({ id, label, value }: { id: string; label: string; value: string }) {

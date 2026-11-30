@@ -3,7 +3,9 @@ import {
   ArrowUp,
   Braces,
   CalendarClock,
+  Code2,
   ExternalLink,
+  Eye,
   Globe,
   Image as ImageIcon,
   Layers,
@@ -26,6 +28,7 @@ import {
 } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ArrowGlyph } from "../components/BrandMark";
+import { CopyButton } from "../components/CopyButton";
 import { Dialog } from "../components/Dialog";
 import { EmptyState } from "../components/EmptyState";
 import { Menu } from "../components/Menu";
@@ -603,6 +606,34 @@ function InlineError({ children }: { children: ReactNode }) {
   );
 }
 
+/** A read-only snippet (code or URL) with a copy button. */
+function SnippetField({ id, label, value }: { id: string; label: string; value: string }) {
+  return (
+    <div>
+      <div id={id} className="pg-label">
+        {label}
+      </div>
+      <div
+        className="flex items-start gap-1 rounded-[4px] border pl-3"
+        style={{ ...lineBorder, backgroundColor: "var(--p-bg)" }}
+      >
+        <code
+          aria-labelledby={id}
+          className="min-w-0 flex-1 whitespace-pre-wrap break-all py-2.5 font-mono text-[13px] leading-relaxed"
+        >
+          {value}
+        </code>
+        <CopyButton value={value} label={`Copy ${label.toLowerCase()}`} />
+      </div>
+    </div>
+  );
+}
+
+/** Escapes text for a double-quoted HTML attribute. */
+function htmlAttr(s: string) {
+  return s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
 function CheckboxRow({
   checked,
   onChange,
@@ -786,6 +817,7 @@ export function StatusPagesPage() {
 
   // Subscribers panel state
   const [subsPage, setSubsPage] = useState<StatusPageItem | null>(null);
+  const [embedPage, setEmbedPage] = useState<StatusPageItem | null>(null);
   const [subs, setSubs] = useState<SubscriberItem[]>([]);
   const [subsLoading, setSubsLoading] = useState(false);
   const [subsErr, setSubsErr] = useState<string | null>(null);
@@ -941,6 +973,7 @@ export function StatusPagesPage() {
     setStructurePage(null);
     setEditingPage(null);
     setSubsPage(null);
+    setEmbedPage(null);
   };
 
   const openStructure = async (p: StatusPageItem) => {
@@ -950,6 +983,7 @@ export function StatusPagesPage() {
     }
     setEditingPage(null);
     setSubsPage(null);
+    setEmbedPage(null);
     setStructurePage(p);
     setStructureErr(null);
     setStructureSaved(false);
@@ -1194,6 +1228,7 @@ export function StatusPagesPage() {
     }
     setStructurePage(null);
     setSubsPage(null);
+    setEmbedPage(null);
     setEditingPage(p);
     setEditTitle(p.title);
     setEditDesc(p.description ?? "");
@@ -1267,6 +1302,7 @@ export function StatusPagesPage() {
   const openSubscribers = async (p: StatusPageItem) => {
     setStructurePage(null);
     setEditingPage(null);
+    setEmbedPage(null);
     setSubsPage(p);
     setSubs([]);
     setSubsErr(null);
@@ -2348,6 +2384,85 @@ export function StatusPagesPage() {
     </section>
   );
 
+  const openEmbed = (p: StatusPageItem) => {
+    setStructurePage(null);
+    setEditingPage(null);
+    setSubsPage(null);
+    setEmbedPage(embedPage?.id === p.id ? null : p);
+  };
+
+  const renderEmbed = (p: StatusPageItem) => {
+    // Visitors reach the page on its custom domain when one is set; the badge and RSS paths are
+    // served on every host, and summary.json also has a host-level route.
+    const base = p.custom_domain ? `https://${p.custom_domain}` : window.location.origin;
+    const pageUrl = p.custom_domain ? `${base}/` : `${base}/status/${p.slug}`;
+    const badgeUrl = `${base}/status/${p.slug}/badge.svg`;
+    const summaryUrl = p.custom_domain
+      ? `${base}/summary.json`
+      : `${base}/status/${p.slug}/summary.json`;
+    const rssUrl = `${base}/status/${p.slug}/rss.xml`;
+    const markdown = `[![${p.title.replace(/[[\]]/g, "")}](${badgeUrl})](${pageUrl})`;
+    const html = `<a href="${htmlAttr(pageUrl)}"><img src="${htmlAttr(badgeUrl)}" alt="${htmlAttr(p.title)}" /></a>`;
+    const unavailable = p.password_protected
+      ? "The badge, RSS feed and JSON summary are off while the page is password protected: they answer 404 until you remove the password."
+      : !p.published
+        ? "These links answer 404 until the page is published."
+        : null;
+    const idBase = `embed-${p.id}`;
+    return (
+      <section
+        aria-label={`Embed and feeds for /status/${p.slug}`}
+        className="space-y-4 px-4 py-5 sm:px-6"
+      >
+        {panelHeader(
+          "Embed and feeds",
+          <>
+            Put the live status badge in a README or help center, or read the page from tools.
+            {p.custom_domain && (
+              <>
+                {" "}
+                Links use the custom domain{" "}
+                <span className="font-mono">{p.custom_domain}</span>.
+              </>
+            )}
+          </>,
+          "Close embed and feeds",
+          () => setEmbedPage(null),
+        )}
+        {unavailable ? (
+          <p
+            className="rounded-[4px] border px-3 py-2.5 text-[14px]"
+            style={{
+              borderColor: "var(--st-warn-line)",
+              backgroundColor: "var(--st-warn-bg)",
+              color: "var(--p-ink)",
+            }}
+          >
+            {unavailable}
+          </p>
+        ) : (
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="pg-label mb-0">Preview</span>
+            <img
+              src={`/status/${p.slug}/badge.svg`}
+              alt={`Status badge for ${p.title}`}
+              className="h-5"
+            />
+          </div>
+        )}
+        <div className="grid gap-4 lg:grid-cols-2">
+          <SnippetField id={`${idBase}-md`} label="Markdown" value={markdown} />
+          <SnippetField id={`${idBase}-html`} label="HTML" value={html} />
+        </div>
+        <div className="grid gap-4 lg:grid-cols-3">
+          <SnippetField id={`${idBase}-badge`} label="Badge image URL" value={badgeUrl} />
+          <SnippetField id={`${idBase}-json`} label="JSON summary URL" value={summaryUrl} />
+          <SnippetField id={`${idBase}-rss`} label="RSS feed URL" value={rssUrl} />
+        </div>
+      </section>
+    );
+  };
+
   const renderPageRow = (p: StatusPageItem) => {
     const paletteMeta =
       COLOR_THEMES.find((c) => c.id === p.theme) ?? COLOR_THEMES[0];
@@ -2358,7 +2473,8 @@ export function StatusPagesPage() {
     const structureOpen = structurePage?.id === p.id;
     const editorOpen = editingPage?.id === p.id;
     const subsOpen = subsPage?.id === p.id;
-    const expanded = structureOpen || editorOpen || subsOpen;
+    const embedOpen = embedPage?.id === p.id;
+    const expanded = structureOpen || editorOpen || subsOpen || embedOpen;
     const panelId = `sp-panel-${p.id}`;
     const pathLabel = `/status/${p.slug}`;
     const locked = p.password_protected;
@@ -2462,9 +2578,16 @@ export function StatusPagesPage() {
             <Link
               to={pathLabel}
               className="pg-btn pg-btn--secondary pg-btn--compact max-sm:flex-1"
-              aria-label={`Open page ${pathLabel}`}
+              aria-label={p.published ? `Open page ${pathLabel}` : `Preview unpublished page ${pathLabel}`}
             >
-              Open page
+              {p.published ? (
+                "Open page"
+              ) : (
+                <>
+                  <Eye aria-hidden="true" className="h-3.5 w-3.5" />
+                  <span>Preview</span>
+                </>
+              )}
             </Link>
             <button
               type="button"
@@ -2494,10 +2617,15 @@ export function StatusPagesPage() {
               label={`More actions for ${pathLabel}`}
               triggerLabel={`More actions for ${pathLabel}`}
               triggerClassName="pg-icon-btn"
-              triggerStyle={subsOpen ? activeBtn : undefined}
+              triggerStyle={subsOpen || embedOpen ? activeBtn : undefined}
               align="end"
               items={[
                 { heading: "Public endpoints" },
+                {
+                  label: embedOpen ? "Hide embed and feeds" : "Embed badge and feeds",
+                  icon: Code2,
+                  onSelect: () => openEmbed(p),
+                },
                 {
                   label: "Badge SVG",
                   icon: ImageIcon,
@@ -2557,6 +2685,7 @@ export function StatusPagesPage() {
             {structureOpen && renderStructureEditor(p)}
             {editorOpen && renderThemeEditor(editingPage ?? p)}
             {subsOpen && renderSubscribers(p)}
+            {embedOpen && renderEmbed(p)}
           </div>
         )}
       </li>

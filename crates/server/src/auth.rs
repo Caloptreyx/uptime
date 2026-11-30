@@ -1,4 +1,5 @@
 use crate::AppState;
+use crate::client_ip::ClientIp;
 use crate::error::ApiError;
 use axum::body::Body;
 use axum::extract::{FromRequestParts, Request, State};
@@ -321,7 +322,11 @@ impl FromRequestParts<AppState> for AuthContext {
 
 /// Transparently reverse-proxies `/api/auth/*` to the Better Auth service so the browser
 /// communicates with a single origin and receives first-party HttpOnly session cookies.
-pub async fn proxy_better_auth(State(state): State<AppState>, req: Request) -> Response {
+pub async fn proxy_better_auth(
+    State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
+    req: Request,
+) -> Response {
     static PROXY_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     let client = PROXY_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
@@ -339,6 +344,8 @@ pub async fn proxy_better_auth(State(state): State<AppState>, req: Request) -> R
         .unwrap_or("/api/auth");
     let target_url = format!("{}{}", state.config.auth_service_url, path_and_query);
 
+    // Better Auth rate-limits sign-in by `X-Forwarded-For`. Send it exactly one address, the one
+    // resolved through TRUSTED_PROXIES (client_ip.rs), and drop whatever the client sent.
     let has_forwarded_host = req.headers().contains_key("x-forwarded-host");
     let mut builder = client.request(method, &target_url);
     for (name, value) in req.headers() {
@@ -348,8 +355,12 @@ pub async fn proxy_better_auth(State(state): State<AppState>, req: Request) -> R
             }
             continue;
         }
+        if name == "x-forwarded-for" || name == "x-real-ip" || name == "forwarded" {
+            continue;
+        }
         builder = builder.header(name, value);
     }
+    builder = builder.header("x-forwarded-for", client_ip.to_string());
 
     let body_bytes = match axum::body::to_bytes(req.into_body(), 2 * 1024 * 1024).await {
         Ok(b) => b,

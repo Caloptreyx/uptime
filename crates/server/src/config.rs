@@ -1,4 +1,5 @@
 use rand::Rng;
+use crate::client_ip::TrustedProxies;
 use std::env;
 
 #[derive(Debug, Clone)]
@@ -24,6 +25,8 @@ pub struct AppConfig {
     pub metrics_token: Option<String>,
     pub status_page_access_secret: String,
     pub smtp: Option<SmtpConfig>,
+    /// Proxies whose `X-Forwarded-For` / `X-Real-IP` are believed (`TRUSTED_PROXIES`).
+    pub trusted_proxies: TrustedProxies,
 }
 
 fn normalize_origin(url: &str) -> Option<String> {
@@ -147,6 +150,20 @@ impl AppConfig {
             .filter(|s| !s.trim().is_empty())
             .or_else(|| bootstrap_worker_token.as_ref().map(|_| "local".into()));
 
+        // No trusted proxies by default: the TCP peer is the client, so a forged header cannot
+        // move a request to another address.
+        let (trusted_proxies, invalid_proxies) =
+            TrustedProxies::parse(&env::var("TRUSTED_PROXIES").unwrap_or_default());
+        if !invalid_proxies.is_empty() {
+            tracing::warn!(entries = ?invalid_proxies, "ignoring invalid TRUSTED_PROXIES entries");
+        }
+        if trusted_proxies.is_empty() {
+            tracing::info!(
+                "TRUSTED_PROXIES is empty: client IPs come from the TCP peer; set it (e.g. `private`) \
+                 when running behind a reverse proxy such as Traefik"
+            );
+        }
+
         let metrics_token = env::var("METRICS_TOKEN")
             .ok()
             .filter(|s| !s.trim().is_empty());
@@ -210,6 +227,7 @@ impl AppConfig {
             metrics_token,
             status_page_access_secret,
             smtp,
+            trusted_proxies,
         }
     }
 }

@@ -119,6 +119,7 @@ function serverFieldError(raw: string, type: string): [string, string] | null {
     [/^hostname is required/i, "dns-host"],
     [/domain/i, "rdap-domain"],
     [/expected_interval_secs/i, "hb-interval"],
+    [/degraded_latency_ms/i, "http-degraded"],
     [/critical_days/i, type === "rdap" ? "rdap-crit" : "tls-crit"],
     [/monitor group/i, "mon-group"],
   ];
@@ -143,6 +144,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
   const [timeoutMs, setTimeoutMs] = useState(10000);
   const [quorumMin, setQuorumMin] = useState(1);
   const [confirmFailures, setConfirmFailures] = useState(2);
+  const [retries, setRetries] = useState(1);
   const [regionsCsv, setRegionsCsv] = useState("");
   const [tagsCsv, setTagsCsv] = useState("");
   const [groups, setGroups] = useState<MonitorGroupItem[]>([]);
@@ -167,6 +169,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
   );
   const [verifyTls, setVerifyTls] = useState(true);
   const [checkTlsDays, setCheckTlsDays] = useState("14");
+  const [degradedMs, setDegradedMs] = useState("");
   const [keyword, setKeyword] = useState("");
   const [keywordInvert, setKeywordInvert] = useState(false);
   const [jsonPath, setJsonPath] = useState("status");
@@ -223,6 +226,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
     setTimeoutMs(m.timeout_ms);
     setQuorumMin(m.quorum_min_regions);
     setConfirmFailures(m.confirm_failures);
+    setRetries(m.retries);
     setRegionsCsv(m.assigned_regions.join(", "));
     setTagsCsv(m.tags.join(", "));
     setGroupId(m.group_id ?? "");
@@ -236,6 +240,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
     }
     setVerifyTls(c.verify_tls !== false);
     setCheckTlsDays(typeof c.check_tls_expiry_days === "number" ? String(c.check_tls_expiry_days) : "");
+    setDegradedMs(typeof c.degraded_latency_ms === "number" ? String(c.degraded_latency_ms) : "");
     setKeyword(str(c.keyword));
     setKeywordInvert(c.invert === true);
     const firstAssertion = Array.isArray(c.assertions) ? (c.assertions[0] as Json | undefined) : undefined;
@@ -331,6 +336,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
       expected_status_codes: statuses.length ? statuses : [200],
       verify_tls: verifyTls,
       check_tls_expiry_days: checkTlsDays.trim() ? Number(checkTlsDays) : null,
+      degraded_latency_ms: degradedMs.trim() ? Number(degradedMs) : null,
     };
     const savedConfig = (saved?.monitor.config ?? {}) as Json;
 
@@ -469,6 +475,14 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
       if (selectedType === "http_json" && !jsonPath.trim()) {
         errs["json-path"] = "Enter a dot-path such as data.status.";
       }
+      if (degradedMs.trim()) {
+        const ms = Number(degradedMs);
+        if (!(Number.isInteger(ms) && ms >= 1 && ms <= 120000)) {
+          errs["http-degraded"] = "Use a whole number of milliseconds from 1 to 120000, or leave it blank.";
+        } else if (ms >= timeoutMs) {
+          errs["http-degraded"] = `Use less than the timeout (${timeoutMs} ms), or the check times out first.`;
+        }
+      }
     }
     if (selectedType === "http_synthetic") {
       steps.forEach((s, i) => {
@@ -514,6 +528,9 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
       errs["sched-interval"] = "Use 5 to 86400 seconds.";
     }
     if (!(timeoutMs >= 500 && timeoutMs <= 120000)) errs["sched-timeout"] = "Use 500 to 120000 ms.";
+    if (!(Number.isInteger(retries) && retries >= 0 && retries <= 5)) {
+      errs["sched-retries"] = "Use a whole number from 0 to 5.";
+    }
     if (regionList.some((r) => !REGION_RE.test(r))) {
       errs["sched-regions"] = "Region names use letters, digits, '-', '_' or '.'.";
     }
@@ -550,6 +567,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
       timeout_ms: Number(timeoutMs),
       quorum_min_regions: Number(quorumMin),
       confirm_failures: Number(confirmFailures),
+      retries: Number(retries),
       assigned_regions: regionList,
       tags,
       channel_ids: channelIds,
@@ -860,6 +878,25 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
                   onChange={setVerifyTls}
                   label="Verify TLS certificate"
                 />
+              </div>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                <Field
+                  id="http-degraded"
+                  label="Degraded above, ms"
+                  hint="Optional. Slower responses count as Degraded instead of Up."
+                  error={fieldErrors["http-degraded"]}
+                >
+                  <input
+                    {...a11y("http-degraded", true)}
+                    type="number"
+                    min={1}
+                    inputMode="numeric"
+                    value={degradedMs}
+                    onChange={(e) => setDegradedMs(e.target.value)}
+                    placeholder="800"
+                    className="pg-input font-mono"
+                  />
+                </Field>
               </div>
 
               {selectedType === "http_keyword" && (
@@ -1509,6 +1546,22 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
                 min={500}
                 value={timeoutMs}
                 onChange={(e) => setTimeoutMs(Number(e.target.value))}
+                className="pg-input font-mono"
+              />
+            </Field>
+            <Field
+              id="sched-retries"
+              label="Retries per check"
+              hint="Extra attempts before a check counts as failed. 0 to 5."
+              error={fieldErrors["sched-retries"]}
+            >
+              <input
+                {...a11y("sched-retries", true)}
+                type="number"
+                min={0}
+                max={5}
+                value={retries}
+                onChange={(e) => setRetries(Number(e.target.value))}
                 className="pg-input font-mono"
               />
             </Field>

@@ -311,9 +311,17 @@ export function MonitorDetailPage({ liveTick }: { liveTick: number }) {
               <StatusBadge status={m.status} paused={m.paused} />
             </span>
             <span className="font-mono text-[13px] tabular-nums">
-              Every {m.interval_secs}s, timeout {m.timeout_ms} ms, quorum{" "}
-              {m.quorum_min_regions} region{m.quorum_min_regions === 1 ? "" : "s"}, alert after{" "}
-              {m.confirm_failures} failure{m.confirm_failures === 1 ? "" : "s"}
+              Every {m.interval_secs}s, timeout {m.timeout_ms} ms
+              {m.monitor_type !== "heartbeat" && (
+                <>
+                  , {m.retries === 0 ? "no retries" : `${m.retries} ${m.retries === 1 ? "retry" : "retries"}`}
+                </>
+              )}
+              , quorum {m.quorum_min_regions} region{m.quorum_min_regions === 1 ? "" : "s"}, alert
+              after {m.confirm_failures} failure{m.confirm_failures === 1 ? "" : "s"}
+              {typeof m.config.degraded_latency_ms === "number" && (
+                <>, degraded above {m.config.degraded_latency_ms} ms</>
+              )}
             </span>
           </span>
         }
