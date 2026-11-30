@@ -375,6 +375,9 @@ export interface PublicSectionItem {
 export interface PublicStatusPayload {
   slug: string;
   title: string;
+  /** Set by the members-only preview endpoint for unpublished pages. */
+  preview?: boolean;
+  published?: boolean;
   description: string | null;
   custom_domain: string | null;
   theme: string;

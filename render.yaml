@@ -46,6 +46,9 @@ services:
         value: render
       - key: WEB_DIST_DIR
         value: /app/web
+      # Behind Render's load balancer: believe X-Forwarded-For when the peer is a private address.
+      - key: TRUSTED_PROXIES
+        value: private
 
   - type: worker
     name: uptime-probe

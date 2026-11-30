@@ -1,6 +1,4 @@
 import {
-  Check,
-  Copy,
   KeyRound,
   MoreHorizontal,
   ShieldAlert,
@@ -10,6 +8,7 @@ import {
 import QRCode from "qrcode";
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { ArrowGlyph } from "../components/BrandMark";
+import { CopyButton } from "../components/CopyButton";
 import { Dialog } from "../components/Dialog";
 import { EmptyState } from "../components/EmptyState";
 import { Menu } from "../components/Menu";
@@ -22,45 +21,6 @@ import {
 } from "../lib/api";
 import { authClient } from "../lib/auth-client";
 import { relativeTime } from "../lib/time";
-
-/** Copies `value`; shows "Copied" for a moment. With `text` it is a compact labelled button, otherwise an icon button. */
-function CopyButton({ value, label, text }: { value: string; label: string; text?: string }) {
-  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
-  const onClick = async () => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setState("copied");
-    } catch {
-      setState("failed");
-    }
-    setTimeout(() => setState("idle"), 1800);
-  };
-  const Icon = state === "copied" ? Check : Copy;
-  const status = state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : null;
-  return (
-    <>
-      {text ? (
-        <button type="button" onClick={onClick} className="pg-btn pg-btn--secondary pg-btn--compact shrink-0">
-          <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{status ?? text}</span>
-        </button>
-      ) : (
-        <button
-          type="button"
-          onClick={onClick}
-          aria-label={status ? `${status}: ${label}` : label}
-          title={label}
-          className="pg-icon-btn shrink-0"
-        >
-          <Icon className="h-4 w-4" style={state === "copied" ? { color: "var(--p-accent)" } : undefined} />
-        </button>
-      )}
-      <span className="sr-only" aria-live="polite">
-        {status ?? ""}
-      </span>
-    </>
-  );
-}
 
 function SecretRow({ id, label, value }: { id: string; label: string; value: string }) {
   return (

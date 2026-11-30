@@ -1,5 +1,6 @@
 mod api;
 mod auth;
+mod client_ip;
 mod config;
 mod engine;
 mod error;
@@ -149,6 +150,11 @@ async fn main() -> anyhow::Result<()> {
 
     let listener = tokio::net::TcpListener::bind(&config.server_bind).await?;
     info!(addr = %config.server_bind, "Uptime server ready");
-    axum::serve(listener, app).await?;
+    // Connection info gives handlers the TCP peer, the fallback client address (client_ip.rs).
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }

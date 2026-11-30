@@ -46,6 +46,8 @@ Uptime ships with a dedicated [`docker-compose.coolify.yml`](docker-compose.cool
 
 > **Custom Status Page Domains on Coolify**: Add additional domains (e.g. `https://status.yourdomain.com:4100`) to the `server` service in Coolify so Traefik provisions TLS and forwards `Host` / `X-Forwarded-Host` to Uptime, then set `status.yourdomain.com` in the Status Page's **Custom Domain** field.
 
+> **Client IPs behind Traefik**: `docker-compose.coolify.yml` sets `TRUSTED_PROXIES=private`, so the server believes `X-Forwarded-For` only from Traefik's private Docker address. Keep it: without it every visitor shares Traefik's IP for the status page password lockout and the sign-in rate limit. If you put a CDN in front (e.g. Cloudflare proxying), add its ranges too, e.g. `private,173.245.48.0/20,...`.
+
 ---
 
 ## Deploy with Docker Compose, Dokploy, or Portainer
@@ -121,6 +123,7 @@ Or deploy [`docker-compose.probe.yml`](docker-compose.probe.yml) on Coolify / Do
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM` | `server` | Optional instance-level SMTP for status page email subscribers |
 | `DISABLE_SIGNUP` | `auth` | `true` makes registration invite-only: only the first account and emails with a pending invitation can sign up |
 | `STATUS_PAGE_ACCESS_SECRET` | `server` | Optional key for password-protected status page unlock cookies (defaults to `BETTER_AUTH_SECRET`) |
+| `TRUSTED_PROXIES` | `server` | Reverse proxies (IPs/CIDRs, or `private`) whose `X-Forwarded-For` / `X-Real-IP` set the client IP for the status page lockout and sign-in rate limits. Unset: the TCP peer is used. The compose files default to `private` (Traefik/Coolify, nginx on the host) |
 
 See [`.env.example`](.env.example) for the complete list.
 

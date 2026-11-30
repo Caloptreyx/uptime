@@ -251,6 +251,10 @@ pub fn build_router(state: AppState) -> Router {
             patch(status_pages::update_status_page).delete(status_pages::delete_status_page),
         )
         .route(
+            "/api/v1/status-pages/preview/{slug}",
+            get(status_pages::preview_status_page),
+        )
+        .route(
             "/api/v1/status-pages/{id}/monitors",
             put(status_pages::update_status_page_monitors),
         )

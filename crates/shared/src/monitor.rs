@@ -607,6 +607,13 @@ fn validate_http(c: &HttpConfig) -> Result<(), ConfigValidationError> {
             "url must start with http:// or https://".into(),
         ));
     }
+    if let Some(ms) = c.degraded_latency_ms
+        && !(1..=120_000).contains(&ms)
+    {
+        return Err(ConfigValidationError::Invalid(
+            "degraded_latency_ms must be between 1 and 120000".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -665,5 +672,23 @@ mod tests {
             critical_days: 14,
         });
         assert!(inverted_expiry.validate().is_err());
+
+        let http = |degraded_latency_ms| {
+            MonitorConfig::Http(HttpConfig {
+                url: "https://example.com".into(),
+                method: "GET".into(),
+                headers: BTreeMap::new(),
+                body: None,
+                expected_status_codes: vec![200],
+                follow_redirects: true,
+                verify_tls: true,
+                degraded_latency_ms,
+                check_tls_expiry_days: None,
+            })
+        };
+        assert!(http(None).validate().is_ok());
+        assert!(http(Some(800)).validate().is_ok());
+        assert!(http(Some(0)).validate().is_err());
+        assert!(http(Some(120_001)).validate().is_err());
     }
 }

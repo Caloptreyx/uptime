@@ -74,6 +74,9 @@ services:
       - BOOTSTRAP_WORKER_REGION=${BOOTSTRAP_WORKER_REGION:-local}
       - BOOTSTRAP_WORKER_TOKEN=${SERVICE_PASSWORD_WORKERTOKEN}
       - METRICS_TOKEN=${METRICS_TOKEN:-}
+      # Coolify's Traefik reaches the server over a private Docker network; trusting `private`
+      # makes the status page lockout and sign-in rate limits see each visitor's real address.
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-private}
       - SMTP_HOST=${SMTP_HOST:-}
       - SMTP_PORT=${SMTP_PORT:-587}
       - SMTP_FROM=${SMTP_FROM:-}
