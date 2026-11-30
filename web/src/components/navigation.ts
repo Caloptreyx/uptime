@@ -92,6 +92,7 @@ export function locate(pathname: string): { item?: NavItem; sub?: string } {
     items.find((i) => (i.end ? pathname === i.to : pathname === i.to || pathname.startsWith(`${i.to}/`))) ??
     undefined;
   if (pathname === "/monitors/new") return { item, sub: "New monitor" };
+  if (/^\/monitors\/[^/]+\/edit$/.test(pathname)) return { item, sub: "Edit monitor" };
   if (pathname.startsWith("/monitors/")) return { item, sub: "Monitor details" };
   return { item };
 }

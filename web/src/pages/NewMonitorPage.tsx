@@ -1,9 +1,16 @@
-import { ArrowLeft, Plus, Trash2 } from "lucide-react";
+import { ArrowLeft, Plus, RotateCw, SearchX, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowGlyph } from "../components/BrandMark";
+import { EmptyState } from "../components/EmptyState";
 import { PageHeader } from "../components/PageHeader";
-import { type MonitorGroupItem, api } from "../lib/api";
+import {
+  type ChannelItem,
+  type MonitorDetail,
+  type MonitorGroupItem,
+  type WorkerItem,
+  api,
+} from "../lib/api";
 import { MONITOR_TYPES } from "../lib/monitor-types";
 
 const FAMILIES = [
@@ -26,12 +33,20 @@ const HOST_PORT_TYPES = [
 
 /** Absolute http(s) URL with a host part. */
 const isHttpUrl = (v: string) => /^https?:\/\/[^\s/]+/i.test(v.trim());
+/** IPv4 or IPv6 address, optionally with a port (`1.1.1.1:53`, `[2606:4700::1111]:53`). */
+const isNameserver = (v: string) =>
+  /^(\d{1,3}(\.\d{1,3}){3}(:\d{1,5})?|[0-9a-f:]*:[0-9a-f:.]*|\[[0-9a-f:.]+\]:\d{1,5})$/i.test(
+    v.trim(),
+  );
+const REGION_RE = /^[a-z0-9._-]+$/;
 
 type FieldA11y = {
   id: string;
   "aria-invalid"?: true;
   "aria-describedby"?: string;
 };
+
+type Json = Record<string, unknown>;
 
 interface SyntheticStepDraft {
   name: string;
@@ -42,10 +57,86 @@ interface SyntheticStepDraft {
   extractName: string;
   extractSource: string;
   extractSelector: string;
+  /** The saved step when editing, so fields this form does not show (headers, assertions,
+   * expected status codes, extra extractions) survive a save. */
+  saved?: Json;
 }
 
+const newStep = (n: number, url = "https://"): SyntheticStepDraft => ({
+  name: `Step ${n}`,
+  method: "GET",
+  url,
+  body: "",
+  keyword: "",
+  extractName: "",
+  extractSource: "json",
+  extractSelector: "",
+});
+
+/** Settings this form does not expose, applied only to new monitors. */
+const CREATE_DEFAULTS: Record<string, Json> = {
+  icmp: { max_packet_loss_pct: 20 },
+  udp: { require_response: true },
+};
+
+const str = (v: unknown, fallback = "") => (typeof v === "string" ? v : fallback);
+const num = (v: unknown, fallback: number) => (typeof v === "number" ? v : fallback);
+
+/** Shows a saved JSON assertion value so that saving it again keeps its type. */
+function expectedToText(v: unknown): string {
+  if (v === undefined || v === null) return "";
+  if (typeof v === "string") {
+    try {
+      JSON.parse(v);
+      return JSON.stringify(v); // "5" stays a string, not the number 5
+    } catch {
+      return v;
+    }
+  }
+  return JSON.stringify(v);
+}
+
+/**
+ * Maps a server validation message to the field it is about, and rewrites it as a sentence.
+ * Returns null when the message does not name a field.
+ */
+function serverFieldError(raw: string, type: string): [string, string] | null {
+  const msg = raw.replace(/^invalid monitor configuration:\s*/i, "");
+  const text = `${msg.charAt(0).toUpperCase()}${msg.slice(1)}${msg.endsWith(".") ? "" : "."}`;
+  const step = /^step (\d+) url/i.exec(msg);
+  if (step) return [`step-url-${Number(step[1]) - 1}`, text];
+  const rules: Array<[RegExp, string]> = [
+    [/monitor name/i, "mon-name"],
+    [/^url must start/i, "http-url"],
+    [/external status feed url/i, "ext-url"],
+    [/^provider/i, "ext-provider"],
+    [/keyword/i, "http-keyword"],
+    [/json assertion/i, "json-path"],
+    [/grpc endpoint/i, "grpc-ep"],
+    [/icmp count/i, "icmp-count"],
+    [/^host is required/i, type === "icmp" ? "icmp-host" : "net-host"],
+    [/^port/i, "net-port"],
+    [/^hostname is required/i, "dns-host"],
+    [/domain/i, "rdap-domain"],
+    [/expected_interval_secs/i, "hb-interval"],
+    [/critical_days/i, type === "rdap" ? "rdap-crit" : "tls-crit"],
+    [/monitor group/i, "mon-group"],
+  ];
+  const hit = rules.find(([re]) => re.test(msg));
+  return hit ? [hit[1], text] : null;
+}
+
+/** `/monitors/new` and `/monitors/:id/edit` share this page; keying by id resets the form. */
 export function NewMonitorPage() {
+  const { id } = useParams();
+  return <MonitorForm key={id ?? "new"} monitorId={id} />;
+}
+
+function MonitorForm({ monitorId }: { monitorId?: string }) {
   const navigate = useNavigate();
+  const editing = Boolean(monitorId);
+  const [saved, setSaved] = useState<MonitorDetail | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedType, setSelectedType] = useState("http");
   const [name, setName] = useState("");
   const [intervalSecs, setIntervalSecs] = useState(60);
@@ -56,6 +147,9 @@ export function NewMonitorPage() {
   const [tagsCsv, setTagsCsv] = useState("");
   const [groups, setGroups] = useState<MonitorGroupItem[]>([]);
   const [groupId, setGroupId] = useState("");
+  const [channels, setChannels] = useState<ChannelItem[]>([]);
+  const [channelIds, setChannelIds] = useState<string[]>([]);
+  const [knownRegions, setKnownRegions] = useState<string[]>([]);
 
   // External status feed fields
   const [extUrl, setExtUrl] = useState(
@@ -63,10 +157,6 @@ export function NewMonitorPage() {
   );
   const [extProvider, setExtProvider] = useState("auto");
   const [extComponent, setExtComponent] = useState("");
-
-  useEffect(() => {
-    api<MonitorGroupItem[]>("/api/v1/groups").then(setGroups).catch(() => {});
-  }, []);
 
   // Shared HTTP fields
   const [url, setUrl] = useState("https://");
@@ -85,16 +175,7 @@ export function NewMonitorPage() {
 
   // Multi-step synthetic
   const [steps, setSteps] = useState<SyntheticStepDraft[]>([
-    {
-      name: "Step 1: health check",
-      method: "GET",
-      url: "https://api.example.com/health",
-      body: "",
-      keyword: "",
-      extractName: "",
-      extractSource: "json",
-      extractSelector: "",
-    },
+    { ...newStep(1, "https://api.example.com/health"), name: "Step 1: health check" },
   ]);
 
   // Host/Port/Network/Game/TLS/RDAP/gRPC/DNS/Heartbeat
@@ -124,6 +205,108 @@ export function NewMonitorPage() {
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
+  useEffect(() => {
+    api<MonitorGroupItem[]>("/api/v1/groups").then(setGroups).catch(() => {});
+    api<ChannelItem[]>("/api/v1/channels").then(setChannels).catch(() => {});
+    api<WorkerItem[]>("/api/v1/workers")
+      .then((ws) => setKnownRegions([...new Set(ws.map((w) => w.region))].sort()))
+      .catch(() => {});
+  }, []);
+
+  /** Copies a saved monitor into the form fields. */
+  const hydrate = (d: MonitorDetail) => {
+    const m = d.monitor;
+    const c = m.config as Json;
+    setSelectedType(m.monitor_type);
+    setName(m.name);
+    setIntervalSecs(m.interval_secs);
+    setTimeoutMs(m.timeout_ms);
+    setQuorumMin(m.quorum_min_regions);
+    setConfirmFailures(m.confirm_failures);
+    setRegionsCsv(m.assigned_regions.join(", "));
+    setTagsCsv(m.tags.join(", "));
+    setGroupId(m.group_id ?? "");
+    setChannelIds(d.channel_ids);
+
+    setUrl(str(c.url, "https://"));
+    setMethod(str(c.method, "GET"));
+    setHttpBody(str(c.body));
+    if (Array.isArray(c.expected_status_codes)) {
+      setExpectedStatuses(c.expected_status_codes.join(","));
+    }
+    setVerifyTls(c.verify_tls !== false);
+    setCheckTlsDays(typeof c.check_tls_expiry_days === "number" ? String(c.check_tls_expiry_days) : "");
+    setKeyword(str(c.keyword));
+    setKeywordInvert(c.invert === true);
+    const firstAssertion = Array.isArray(c.assertions) ? (c.assertions[0] as Json | undefined) : undefined;
+    if (firstAssertion) {
+      setJsonPath(str(firstAssertion.path));
+      setJsonOp(str(firstAssertion.op, "eq"));
+      setJsonExpected(expectedToText(firstAssertion.expected));
+    }
+    if (Array.isArray(c.steps)) {
+      setSteps(
+        (c.steps as Json[]).map((s, i) => {
+          const extract = Array.isArray(s.extract) ? (s.extract[0] as Json | undefined) : undefined;
+          return {
+            name: str(s.name, `Step ${i + 1}`),
+            method: str(s.method, "GET"),
+            url: str(s.url),
+            body: str(s.body),
+            keyword: str(s.keyword),
+            extractName: str(extract?.name),
+            extractSource: str(extract?.source, "json"),
+            extractSelector: str(extract?.selector),
+            saved: s,
+          };
+        }),
+      );
+    }
+
+    setHost(str(c.host));
+    setPort(num(c.port, 443));
+    setUseTls(c.use_tls === true || c.use_https === true);
+    setTcpSend(str(c.send));
+    setTcpExpect(m.monitor_type === "tcp" ? str(c.expect) : "");
+    setUdpPayload(str(c.payload));
+    setUdpExpect(m.monitor_type === "udp" ? str(c.expect) : "");
+    setIcmpCount(num(c.count, 3));
+    setGrpcEndpoint(str(c.endpoint, "https://"));
+    setGrpcService(str(c.service));
+    setDnsHostname(str(c.hostname));
+    setDnsRecordType(str(c.record_type, "A").toUpperCase());
+    setDnsNameserver(str(c.nameserver));
+    setDnsExpected(str(c.expected_value));
+    setHbInterval(num(c.expected_interval_secs, 300));
+    setHbGrace(num(c.grace_secs, 60));
+    setWarnDays(num(c.warn_days, 14));
+    setCritDays(num(c.critical_days, 3));
+    setRdapDomain(str(c.domain));
+    setExpectedMotd(str(c.expected_motd, str(c.expected_hostname)));
+    setExpectedMap(str(c.expected_map));
+    if (m.monitor_type === "external_status") {
+      setExtUrl(str(c.url));
+      setExtProvider(str(c.provider, "auto") === "pulsegrid" ? "uptime" : str(c.provider, "auto"));
+      setExtComponent(str(c.component_name));
+    }
+  };
+
+  const loadSaved = () => {
+    if (!monitorId) return;
+    setLoadError(null);
+    api<MonitorDetail>(`/api/v1/monitors/${monitorId}?limit=10`)
+      .then((d) => {
+        hydrate(d);
+        setSaved(d);
+      })
+      .catch((err: unknown) =>
+        setLoadError(err instanceof Error ? err.message : "Could not load this monitor"),
+      );
+  };
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: load once per monitor id (the page is keyed by it)
+  useEffect(loadSaved, []);
+
   const selectType = (t: string) => {
     setSelectedType(t);
     if (t === "minecraft_java") setPort(25565);
@@ -135,34 +318,27 @@ export function NewMonitorPage() {
     else if (t === "udp") setPort(53);
   };
 
-  const buildConfig = (): Record<string, unknown> => {
+  /** The form-backed fields of the config. Unshown fields come from the saved config. */
+  const buildFields = (): Json => {
     const statuses = expectedStatuses
       .split(",")
       .map((s) => Number(s.trim()))
-      .filter((n) => !Number.isNaN(n) && n > 0);
+      .filter((n) => Number.isInteger(n) && n >= 100 && n <= 599);
     const baseHttp = {
       url: url.trim(),
       method,
-      headers: {},
       body: httpBody.trim() ? httpBody : null,
       expected_status_codes: statuses.length ? statuses : [200],
-      follow_redirects: true,
       verify_tls: verifyTls,
       check_tls_expiry_days: checkTlsDays.trim() ? Number(checkTlsDays) : null,
     };
+    const savedConfig = (saved?.monitor.config ?? {}) as Json;
 
     switch (selectedType) {
       case "http":
-        return { type: "http", ...baseHttp };
+        return baseHttp;
       case "http_keyword":
-        return {
-          type: "http_keyword",
-          ...baseHttp,
-          keyword,
-          invert: keywordInvert,
-          case_sensitive: false,
-          is_regex: false,
-        };
+        return { ...baseHttp, keyword, invert: keywordInvert };
       case "http_json": {
         let parsedExpected: unknown = jsonExpected;
         try {
@@ -170,29 +346,21 @@ export function NewMonitorPage() {
         } catch {
           // keep as string
         }
+        const rest = Array.isArray(savedConfig.assertions) ? savedConfig.assertions.slice(1) : [];
         return {
-          type: "http_json",
           ...baseHttp,
           assertions: [
-            { path: jsonPath, op: jsonOp, expected: parsedExpected },
+            { path: jsonPath.trim(), op: jsonOp, expected: jsonOp === "exists" ? null : parsedExpected },
+            ...rest,
           ],
         };
       }
       case "http_synthetic":
         return {
-          type: "http_synthetic",
           verify_tls: verifyTls,
-          follow_redirects: true,
-          steps: steps.map((s) => ({
-            name: s.name || "Step",
-            method: s.method,
-            url: s.url,
-            headers: {},
-            body: s.body.trim() ? s.body : null,
-            expected_status_codes: [200, 201, 204],
-            assertions: [],
-            keyword: s.keyword.trim() ? s.keyword : null,
-            extract:
+          steps: steps.map((s) => {
+            const savedExtract = s.saved && Array.isArray(s.saved.extract) ? s.saved.extract : [];
+            const edited =
               s.extractName.trim() && s.extractSelector.trim()
                 ? [
                     {
@@ -201,58 +369,49 @@ export function NewMonitorPage() {
                       selector: s.extractSelector.trim(),
                     },
                   ]
-                : [],
-          })),
+                : [];
+            return {
+              expected_status_codes: [200, 201, 204],
+              ...s.saved,
+              name: s.name || "Step",
+              method: s.method,
+              url: s.url.trim(),
+              body: s.body.trim() ? s.body : null,
+              keyword: s.keyword.trim() ? s.keyword : null,
+              extract: [...edited, ...savedExtract.slice(1)],
+            };
+          }),
         };
       case "tcp":
         return {
-          type: "tcp",
           host: host.trim(),
           port: Number(port),
           use_tls: useTls,
-          send: tcpSend.trim() || null,
+          send: tcpSend || null,
           expect: tcpExpect.trim() || null,
         };
       case "udp":
         return {
-          type: "udp",
           host: host.trim(),
           port: Number(port),
           payload: udpPayload || null,
           expect: udpExpect.trim() || null,
-          require_response: true,
         };
       case "icmp":
-        return {
-          type: "icmp",
-          host: host.trim(),
-          count: Number(icmpCount),
-          max_packet_loss_pct: 20,
-        };
+        return { host: host.trim(), count: Number(icmpCount) };
       case "grpc":
-        return {
-          type: "grpc",
-          endpoint: grpcEndpoint.trim(),
-          service: grpcService.trim(),
-          verify_tls: verifyTls,
-        };
+        return { endpoint: grpcEndpoint.trim(), service: grpcService.trim() };
       case "dns":
         return {
-          type: "dns",
           hostname: dnsHostname.trim(),
           record_type: dnsRecordType,
           nameserver: dnsNameserver.trim() || null,
           expected_value: dnsExpected.trim() || null,
         };
       case "heartbeat":
-        return {
-          type: "heartbeat",
-          expected_interval_secs: Number(hbInterval),
-          grace_secs: Number(hbGrace),
-        };
+        return { expected_interval_secs: Number(hbInterval), grace_secs: Number(hbGrace) };
       case "tls":
         return {
-          type: "tls",
           host: host.trim(),
           port: Number(port),
           warn_days: Number(warnDays),
@@ -260,35 +419,17 @@ export function NewMonitorPage() {
         };
       case "rdap":
         return {
-          type: "rdap",
           domain: rdapDomain.trim(),
           warn_days: Number(warnDays),
           critical_days: Number(critDays),
         };
       case "minecraft_java":
-        return {
-          type: "minecraft_java",
-          host: host.trim(),
-          port: Number(port),
-          expected_motd: expectedMotd.trim() || null,
-        };
       case "minecraft_bedrock":
-        return {
-          type: "minecraft_bedrock",
-          host: host.trim(),
-          port: Number(port),
-          expected_motd: expectedMotd.trim() || null,
-        };
+        return { host: host.trim(), port: Number(port), expected_motd: expectedMotd.trim() || null };
       case "source_a2s":
-        return {
-          type: "source_a2s",
-          host: host.trim(),
-          port: Number(port),
-          expected_map: expectedMap.trim() || null,
-        };
+        return { host: host.trim(), port: Number(port), expected_map: expectedMap.trim() || null };
       case "fivem":
         return {
-          type: "fivem",
           host: host.trim(),
           port: Number(port),
           use_https: useTls,
@@ -296,15 +437,25 @@ export function NewMonitorPage() {
         };
       case "external_status":
         return {
-          type: "external_status",
           url: extUrl.trim(),
           provider: extProvider,
           component_name: extComponent.trim() || null,
         };
       default:
-        return { type: "http", ...baseHttp };
+        return baseHttp;
     }
   };
+
+  const buildConfig = (): Json => ({
+    ...(editing ? (saved?.monitor.config as Json) : CREATE_DEFAULTS[selectedType]),
+    ...buildFields(),
+    type: selectedType,
+  });
+
+  const regionList = regionsCsv
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
 
   /** Inline validation, keyed by field id, in the order fields appear. */
   const validate = (): Record<string, string> => {
@@ -326,7 +477,9 @@ export function NewMonitorPage() {
     }
     if (HOST_PORT_TYPES.includes(selectedType)) {
       if (!host.trim()) errs["net-host"] = "Enter a hostname or IP address.";
-      if (!(port >= 1 && port <= 65535)) errs["net-port"] = "Use a port from 1 to 65535.";
+      if (!(Number.isInteger(port) && port >= 1 && port <= 65535)) {
+        errs["net-port"] = "Use a port from 1 to 65535.";
+      }
     }
     if (selectedType === "icmp") {
       if (!host.trim()) errs["icmp-host"] = "Enter a hostname or IP address.";
@@ -335,18 +488,37 @@ export function NewMonitorPage() {
     if (selectedType === "grpc" && !isHttpUrl(grpcEndpoint)) {
       errs["grpc-ep"] = "Enter the endpoint as a full URL, for example https://grpc.example.com:443.";
     }
-    if (selectedType === "dns" && !dnsHostname.trim()) errs["dns-host"] = "Enter the hostname to resolve.";
-    if (selectedType === "rdap" && !rdapDomain.trim()) errs["rdap-domain"] = "Enter a domain name.";
+    if (selectedType === "dns") {
+      if (!dnsHostname.trim()) errs["dns-host"] = "Enter the hostname to resolve.";
+      if (dnsNameserver.trim() && !isNameserver(dnsNameserver)) {
+        errs["dns-ns"] = "Use an IP address, optionally with a port, such as 1.1.1.1:53.";
+      }
+    }
+    if (selectedType === "rdap" && !/^[^\s.]+(\.[^\s.]+)+$/.test(rdapDomain.trim())) {
+      errs["rdap-domain"] = "Enter a domain name such as example.com.";
+    }
+    if (selectedType === "tls" || selectedType === "rdap") {
+      const prefix = selectedType === "tls" ? "tls" : "rdap";
+      if (!(warnDays >= 0)) errs[`${prefix}-warn`] = "Use 0 or more days.";
+      if (!(critDays >= 0)) errs[`${prefix}-crit`] = "Use 0 or more days.";
+      else if (critDays > warnDays) errs[`${prefix}-crit`] = "Use no more days than the warning.";
+    }
     if (selectedType === "external_status" && !isHttpUrl(extUrl)) {
       errs["ext-url"] = "Enter the feed URL starting with https://.";
     }
-    if (selectedType === "heartbeat" && !(hbInterval >= 10)) {
-      errs["hb-interval"] = "Use at least 10 seconds.";
+    if (selectedType === "heartbeat") {
+      if (!(hbInterval >= 10)) errs["hb-interval"] = "Use at least 10 seconds.";
+      if (!(hbGrace >= 0)) errs["hb-grace"] = "Use 0 or more seconds.";
     }
-    if (!(intervalSecs >= 5)) errs["sched-interval"] = "Use at least 5 seconds.";
-    if (!(timeoutMs >= 500)) errs["sched-timeout"] = "Use at least 500 ms.";
-    if (!(confirmFailures >= 1)) errs["sched-confirm"] = "Use 1 or more.";
-    if (!(quorumMin >= 1)) errs["sched-quorum"] = "Use 1 or more.";
+    if (!(intervalSecs >= 5 && intervalSecs <= 86400)) {
+      errs["sched-interval"] = "Use 5 to 86400 seconds.";
+    }
+    if (!(timeoutMs >= 500 && timeoutMs <= 120000)) errs["sched-timeout"] = "Use 500 to 120000 ms.";
+    if (regionList.some((r) => !REGION_RE.test(r))) {
+      errs["sched-regions"] = "Region names use letters, digits, '-', '_' or '.'.";
+    }
+    if (!(confirmFailures >= 1 && confirmFailures <= 10)) errs["sched-confirm"] = "Use 1 to 10.";
+    if (!(quorumMin >= 1 && quorumMin <= 20)) errs["sched-quorum"] = "Use 1 to 20.";
     return errs;
   };
 
@@ -367,35 +539,49 @@ export function NewMonitorPage() {
       return;
     }
     setSubmitting(true);
+    const tags = tagsCsv
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const body = {
+      name: name.trim(),
+      config: buildConfig(),
+      interval_secs: Number(intervalSecs),
+      timeout_ms: Number(timeoutMs),
+      quorum_min_regions: Number(quorumMin),
+      confirm_failures: Number(confirmFailures),
+      assigned_regions: regionList,
+      tags,
+      channel_ids: channelIds,
+    };
     try {
-      const assigned_regions = regionsCsv
-        .split(",")
-        .map((s) => s.trim().toLowerCase())
-        .filter(Boolean);
-      const tags = tagsCsv
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
-
-      const created = await api<{ id: string }>("/api/v1/monitors", {
-        method: "POST",
-        body: JSON.stringify({
-          name: name.trim(),
-          config: buildConfig(),
-          interval_secs: Number(intervalSecs),
-          timeout_ms: Number(timeoutMs),
-          quorum_min_regions: Number(quorumMin),
-          confirm_failures: Number(confirmFailures),
-          assigned_regions,
-          tags,
-          group_id: groupId || null,
-        }),
-      });
-      navigate(`/monitors/${created.id}`);
+      if (monitorId) {
+        await api(`/api/v1/monitors/${monitorId}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            ...body,
+            ...(groupId ? { group_id: groupId } : { clear_group: true }),
+          }),
+        });
+        navigate(`/monitors/${monitorId}`);
+      } else {
+        const created = await api<{ id: string }>("/api/v1/monitors", {
+          method: "POST",
+          body: JSON.stringify({ ...body, group_id: groupId || null }),
+        });
+        navigate(`/monitors/${created.id}`);
+      }
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to create monitor",
-      );
+      const msg = err instanceof Error ? err.message : "";
+      const field = msg ? serverFieldError(msg, selectedType) : null;
+      if (field) {
+        setFieldErrors({ [field[0]]: field[1] });
+        document.getElementById(field[0])?.focus();
+      } else {
+        setError(
+          msg || (editing ? "Could not save the monitor." : "Could not create the monitor."),
+        );
+      }
     } finally {
       setSubmitting(false);
     }
@@ -405,17 +591,69 @@ export function NewMonitorPage() {
   const updateStep = (i: number, patch: Partial<SyntheticStepDraft>) =>
     setSteps((prev) => prev.map((s, idx) => (idx === i ? { ...s, ...patch } : s)));
 
+  const backLink = (
+    <Link to={monitorId ? `/monitors/${monitorId}` : "/monitors"} className="pg-link text-[14px]">
+      <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+      <span>{saved ? saved.monitor.name : "Monitors"}</span>
+    </Link>
+  );
+
+  if (editing && !saved) {
+    const notFound = loadError ? /404|not found/i.test(loadError) : false;
+    return (
+      <div className="pg-enter space-y-6">
+        <PageHeader eyebrow={backLink} title="Edit monitor" />
+        {loadError ? (
+          <section className="pg-panel" role="alert">
+            {notFound ? (
+              <EmptyState
+                icon={SearchX}
+                title="This monitor does not exist"
+                action={
+                  <Link to="/monitors" className="pg-btn pg-btn--secondary">
+                    Back to monitors
+                  </Link>
+                }
+              >
+                It may have been deleted, or it belongs to another workspace.
+              </EmptyState>
+            ) : (
+              <EmptyState
+                icon={RotateCw}
+                title="We could not load this monitor"
+                action={
+                  <button type="button" onClick={loadSaved} className="pg-btn pg-btn--secondary">
+                    <RotateCw className="h-4 w-4" />
+                    <span>Try again</span>
+                  </button>
+                }
+              >
+                {loadError}
+              </EmptyState>
+            )}
+          </section>
+        ) : (
+          <div className="pg-panel space-y-4 p-6" aria-busy="true" aria-label="Loading monitor">
+            <div className="pg-skeleton h-4 w-40" />
+            <div className="pg-skeleton h-10 w-full" />
+            <div className="pg-skeleton h-10 w-full" />
+            <div className="pg-skeleton h-10 w-2/3" />
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="pg-enter space-y-6">
       <PageHeader
-        eyebrow={
-          <Link to="/monitors" className="pg-link text-[14px]">
-            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Monitors</span>
-          </Link>
+        eyebrow={backLink}
+        title={editing ? "Edit monitor" : "Add monitor"}
+        description={
+          editing
+            ? "Change the target, schedule or alerting. Probes pick up the new settings right away."
+            : "Choose what to check, point it at a target and set how often probes run it. Connected probes pick up the new monitor right away."
         }
-        title="Add monitor"
-        description="Choose what to check, point it at a target and set how often probes run it. Connected probes pick up the new monitor right away."
       />
 
       <form
@@ -429,7 +667,8 @@ export function NewMonitorPage() {
           }
         }}
       >
-        {/* Check type */}
+        {/* Check type (fixed once the monitor exists) */}
+        {!editing && (
         <fieldset className="px-5 py-6 sm:px-6">
           <legend className="sr-only">Check type</legend>
           <h2 className="pg-section-title" aria-hidden="true">
@@ -495,6 +734,7 @@ export function NewMonitorPage() {
             ))}
           </div>
         </fieldset>
+        )}
 
         <FormSection
           title="Basics"
@@ -523,7 +763,7 @@ export function NewMonitorPage() {
               />
             </Field>
             {groups.length > 0 && (
-              <Field id="mon-group" label="Group">
+              <Field id="mon-group" label="Group" error={fieldErrors["mon-group"]}>
                 <select
                   id="mon-group"
                   value={groupId}
@@ -550,6 +790,7 @@ export function NewMonitorPage() {
                 {selectedMeta.label}.
               </span>{" "}
               {selectedMeta.description}
+              {editing && " The check type is fixed once a monitor exists."}
             </>
           }
         >
@@ -670,7 +911,9 @@ export function NewMonitorPage() {
                       <option value="eq">Equals (==)</option>
                       <option value="ne">Not equals (!=)</option>
                       <option value="gt">Greater than (&gt;)</option>
+                      <option value="gte">At least (&gt;=)</option>
                       <option value="lt">Less than (&lt;)</option>
+                      <option value="lte">At most (&lt;=)</option>
                       <option value="contains">Contains</option>
                       <option value="exists">Exists</option>
                     </select>
@@ -717,21 +960,9 @@ export function NewMonitorPage() {
                 </p>
                 <button
                   type="button"
-                  onClick={() =>
-                    setSteps((prev) => [
-                      ...prev,
-                      {
-                        name: `Step ${prev.length + 1}`,
-                        method: "GET",
-                        url: "https://",
-                        body: "",
-                        keyword: "",
-                        extractName: "",
-                        extractSource: "json",
-                        extractSelector: "",
-                      },
-                    ])
-                  }
+                  disabled={steps.length >= 20}
+                  title={steps.length >= 20 ? "A synthetic monitor runs at most 20 steps" : undefined}
+                  onClick={() => setSteps((prev) => [...prev, newStep(prev.length + 1)])}
                   className="pg-btn pg-btn--secondary pg-btn--compact"
                 >
                   <Plus className="h-3.5 w-3.5" />
@@ -873,7 +1104,11 @@ export function NewMonitorPage() {
 
               {selectedType === "tcp" && (
                 <>
-                  <Field id="tcp-send" label="Payload to send" hint="Optional.">
+                  <Field
+                    id="tcp-send"
+                    label="Payload to send"
+                    hint="Optional. Type \r\n for a line ending."
+                  >
                     <input
                       {...a11y("tcp-send", true)}
                       type="text"
@@ -929,19 +1164,21 @@ export function NewMonitorPage() {
 
               {selectedType === "tls" && (
                 <>
-                  <Field id="tls-warn" label="Warn at days left">
+                  <Field id="tls-warn" label="Warn at days left" error={fieldErrors["tls-warn"]}>
                     <input
-                      id="tls-warn"
+                      {...a11y("tls-warn")}
                       type="number"
+                      min={0}
                       value={warnDays}
                       onChange={(e) => setWarnDays(Number(e.target.value))}
                       className="pg-input font-mono"
                     />
                   </Field>
-                  <Field id="tls-crit" label="Critical at days left">
+                  <Field id="tls-crit" label="Critical at days left" error={fieldErrors["tls-crit"]}>
                     <input
-                      id="tls-crit"
+                      {...a11y("tls-crit")}
                       type="number"
+                      min={0}
                       value={critDays}
                       onChange={(e) => setCritDays(Number(e.target.value))}
                       className="pg-input font-mono"
@@ -955,9 +1192,9 @@ export function NewMonitorPage() {
                 selectedType === "fivem") && (
                 <Field
                   id="game-motd"
-                  label="Expected MOTD or hostname"
+                  label={selectedType === "fivem" ? "Expected server name" : "Expected MOTD"}
                   hint="Optional substring. The check fails when it is missing."
-                  className="md:col-span-3"
+                  className={selectedType === "fivem" ? "md:col-span-2" : "md:col-span-3"}
                 >
                   <input
                     {...a11y("game-motd", true)}
@@ -968,6 +1205,9 @@ export function NewMonitorPage() {
                     className="pg-input"
                   />
                 </Field>
+              )}
+              {selectedType === "fivem" && (
+                <CheckboxField checked={useTls} onChange={setUseTls} label="Server uses HTTPS" />
               )}
 
               {selectedType === "source_a2s" && (
@@ -1082,7 +1322,7 @@ export function NewMonitorPage() {
                   ))}
                 </select>
               </Field>
-              <Field id="dns-ns" label="Nameserver" hint="Optional.">
+              <Field id="dns-ns" label="Nameserver" hint="Optional IP address." error={fieldErrors["dns-ns"]}>
                 <input
                   {...a11y("dns-ns", true)}
                   type="text"
@@ -1131,6 +1371,7 @@ export function NewMonitorPage() {
                 id="hb-grace"
                 label="Grace period, seconds"
                 hint="Extra time before a missed ping counts as down."
+                error={fieldErrors["hb-grace"]}
               >
                 <input
                   {...a11y("hb-grace", true)}
@@ -1142,7 +1383,9 @@ export function NewMonitorPage() {
                 />
               </Field>
               <p className="text-[14px] md:col-span-2" style={{ color: "var(--p-muted)" }}>
-                The push URL appears on the monitor page after you create it.
+                {editing
+                  ? "The push URL stays the same when you save."
+                  : "The push URL appears on the monitor page after you create it."}
               </p>
             </div>
           )}
@@ -1160,19 +1403,21 @@ export function NewMonitorPage() {
                   className="pg-input font-mono"
                 />
               </Field>
-              <Field id="rdap-warn" label="Warn at days left">
+              <Field id="rdap-warn" label="Warn at days left" error={fieldErrors["rdap-warn"]}>
                 <input
-                  id="rdap-warn"
+                  {...a11y("rdap-warn")}
                   type="number"
+                  min={0}
                   value={warnDays}
                   onChange={(e) => setWarnDays(Number(e.target.value))}
                   className="pg-input font-mono"
                 />
               </Field>
-              <Field id="rdap-crit" label="Critical at days left">
+              <Field id="rdap-crit" label="Critical at days left" error={fieldErrors["rdap-crit"]}>
                 <input
-                  id="rdap-crit"
+                  {...a11y("rdap-crit")}
                   type="number"
+                  min={0}
                   value={critDays}
                   onChange={(e) => setCritDays(Number(e.target.value))}
                   className="pg-input font-mono"
@@ -1199,7 +1444,7 @@ export function NewMonitorPage() {
                   className="pg-input font-mono"
                 />
               </Field>
-              <Field id="ext-provider" label="Feed provider">
+              <Field id="ext-provider" label="Feed provider" error={fieldErrors["ext-provider"]}>
                 <select
                   id="ext-provider"
                   value={extProvider}
@@ -1240,7 +1485,7 @@ export function NewMonitorPage() {
             <Field
               id="sched-interval"
               label="Interval, seconds"
-              hint="Minimum 5."
+              hint="From 5 to 86400."
               error={fieldErrors["sched-interval"]}
             >
               <input
@@ -1255,7 +1500,7 @@ export function NewMonitorPage() {
             <Field
               id="sched-timeout"
               label="Timeout, ms"
-              hint="Minimum 500."
+              hint="From 500 to 120000."
               error={fieldErrors["sched-timeout"]}
             >
               <input
@@ -1270,7 +1515,12 @@ export function NewMonitorPage() {
             <Field
               id="sched-regions"
               label="Regions"
-              hint="Comma-separated. Leave blank to use every region."
+              hint={
+                knownRegions.length > 0
+                  ? `Comma-separated. Leave blank to use every region. Probe regions: ${knownRegions.join(", ")}.`
+                  : "Comma-separated. Leave blank to use every region."
+              }
+              error={fieldErrors["sched-regions"]}
               className="sm:col-span-2 lg:col-span-1"
             >
               <input
@@ -1321,6 +1571,47 @@ export function NewMonitorPage() {
               />
             </Field>
           </div>
+          <fieldset className="min-w-0">
+            <legend className="pg-label">Notify</legend>
+            {channels.length === 0 ? (
+              <p className="text-[14px]" style={{ color: "var(--p-muted)" }}>
+                No notification channels yet.{" "}
+                <Link to="/integrations" className="pg-link">
+                  Add a channel
+                </Link>{" "}
+                to get alerts.
+              </p>
+            ) : (
+              <>
+                <div className="flex flex-wrap gap-x-5">
+                  {channels.map((ch) => (
+                    <label
+                      key={ch.id}
+                      className="flex min-h-[44px] cursor-pointer items-center gap-2.5 text-[14px]"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={channelIds.includes(ch.id)}
+                        onChange={(e) =>
+                          setChannelIds((prev) =>
+                            e.target.checked ? [...prev, ch.id] : prev.filter((x) => x !== ch.id),
+                          )
+                        }
+                        className="h-4 w-4 accent-[var(--p-accent)]"
+                      />
+                      <span>{ch.name}</span>
+                      {!ch.enabled && <span className="pg-chip">Disabled</span>}
+                    </label>
+                  ))}
+                </div>
+                <p className="mt-1 text-[13px]" style={{ color: "var(--p-muted)" }}>
+                  {channelIds.length === 0
+                    ? "None selected: alerts go to every enabled channel."
+                    : "Alerts go only to the selected channels."}
+                </p>
+              </>
+            )}
+          </fieldset>
         </FormSection>
 
         <div
@@ -1340,11 +1631,22 @@ export function NewMonitorPage() {
             ) : null}
           </div>
           <div className="flex flex-col-reverse gap-2 sm:flex-row">
-            <Link to="/monitors" className="pg-btn pg-btn--secondary">
+            <Link
+              to={monitorId ? `/monitors/${monitorId}` : "/monitors"}
+              className="pg-btn pg-btn--secondary"
+            >
               Cancel
             </Link>
             <button type="submit" disabled={submitting} className="pg-btn pg-btn--primary">
-              <span>{submitting ? "Creating..." : "Create monitor"}</span>
+              <span>
+                {editing
+                  ? submitting
+                    ? "Saving..."
+                    : "Save changes"
+                  : submitting
+                    ? "Creating..."
+                    : "Create monitor"}
+              </span>
               {!submitting && <ArrowGlyph />}
             </button>
           </div>
@@ -1365,7 +1667,7 @@ function FormSection({
 }) {
   return (
     <section
-      className="grid grid-cols-1 gap-5 border-t px-5 py-6 sm:px-6 lg:grid-cols-[220px_minmax(0,1fr)] lg:gap-8"
+      className="grid grid-cols-1 gap-5 border-t px-5 py-6 first:border-t-0 sm:px-6 lg:grid-cols-[220px_minmax(0,1fr)] lg:gap-8"
       style={{ borderColor: "var(--p-line)" }}
     >
       <div>

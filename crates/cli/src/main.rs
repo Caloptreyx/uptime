@@ -1,11 +1,11 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use reqwest::Client;
+use reqwest::{Client, Response};
 use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
 
-/// Uptime CLI — declarative GitOps/Terraform-style monitor config sync and import tool.
+/// Uptime CLI: declarative GitOps/Terraform-style monitor config sync and import tool.
 #[derive(Parser, Debug)]
 #[command(name = "uptime", version, about)]
 struct Cli {
@@ -71,6 +71,40 @@ fn read_json_file(path: &PathBuf) -> Result<Value> {
         .with_context(|| format!("invalid JSON in {}", path.display()))
 }
 
+/// Extracts the monitor list from an exported config (`{"monitors": [...]}`) or a bare array,
+/// so a Kuma/UptimeKit backup passed to diff/apply fails with a hint instead of a server 422.
+fn config_monitors(doc: Value, path: &PathBuf) -> Result<Value> {
+    let monitors = match doc {
+        Value::Object(mut obj) => obj.remove("monitors").unwrap_or(Value::Null),
+        other => other,
+    };
+    if !monitors.is_array() || monitors.as_array().is_some_and(|list| {
+        list.iter().any(|m| m.get("config").and_then(|c| c.get("type")).is_none())
+    }) {
+        bail!(
+            "{} is not an Uptime config file (expected a \"monitors\" list like `uptime export` writes). \
+             To bring in an Uptime Kuma or UptimeKit backup, run `uptime import --file {}`.",
+            path.display(),
+            path.display()
+        );
+    }
+    Ok(monitors)
+}
+
+/// Returns the response when it succeeded, otherwise an error carrying the server's message.
+async fn ensure_success(resp: Response, action: &str) -> Result<Response> {
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(resp);
+    }
+    let body = resp.text().await.unwrap_or_default();
+    let message = serde_json::from_str::<Value>(&body)
+        .ok()
+        .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(String::from))
+        .unwrap_or(body);
+    bail!("{action} failed ({status}): {message}");
+}
+
 fn print_apply_report(report: &Value) {
     let dry = report.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
     let header = if dry { "Plan (dry-run)" } else { "Applied" };
@@ -120,10 +154,7 @@ async fn main() -> Result<()> {
                 .header("Authorization", &auth_header)
                 .send()
                 .await?;
-            if !resp.status().is_success() {
-                bail!("export failed ({}): {}", resp.status(), resp.text().await.unwrap_or_default());
-            }
-            let doc: Value = resp.json().await?;
+            let doc: Value = ensure_success(resp, "export").await?.json().await?;
             let formatted = serde_json::to_string_pretty(&doc)?;
             if let Some(path) = out {
                 fs::write(&path, format!("{formatted}\n"))?;
@@ -133,11 +164,7 @@ async fn main() -> Result<()> {
             }
         }
         Commands::Diff { file, prune } => {
-            let doc = read_json_file(&file)?;
-            let monitors = doc
-                .get("monitors")
-                .cloned()
-                .unwrap_or(doc);
+            let monitors = config_monitors(read_json_file(&file)?, &file)?;
             let resp = client
                 .post(format!("{base}/api/v1/config/apply"))
                 .header("Authorization", &auth_header)
@@ -148,10 +175,7 @@ async fn main() -> Result<()> {
                 }))
                 .send()
                 .await?;
-            if !resp.status().is_success() {
-                bail!("diff failed ({}): {}", resp.status(), resp.text().await.unwrap_or_default());
-            }
-            let report: Value = resp.json().await?;
+            let report: Value = ensure_success(resp, "diff").await?.json().await?;
             print_apply_report(&report);
         }
         Commands::Apply {
@@ -159,11 +183,7 @@ async fn main() -> Result<()> {
             dry_run,
             prune,
         } => {
-            let doc = read_json_file(&file)?;
-            let monitors = doc
-                .get("monitors")
-                .cloned()
-                .unwrap_or(doc);
+            let monitors = config_monitors(read_json_file(&file)?, &file)?;
             let resp = client
                 .post(format!("{base}/api/v1/config/apply"))
                 .header("Authorization", &auth_header)
@@ -174,10 +194,7 @@ async fn main() -> Result<()> {
                 }))
                 .send()
                 .await?;
-            if !resp.status().is_success() {
-                bail!("apply failed ({}): {}", resp.status(), resp.text().await.unwrap_or_default());
-            }
-            let report: Value = resp.json().await?;
+            let report: Value = ensure_success(resp, "apply").await?.json().await?;
             print_apply_report(&report);
         }
         Commands::Import {
@@ -196,19 +213,20 @@ async fn main() -> Result<()> {
                 }))
                 .send()
                 .await?;
-            if !resp.status().is_success() {
-                bail!("import failed ({}): {}", resp.status(), resp.text().await.unwrap_or_default());
-            }
-            let report: Value = resp.json().await?;
+            let report: Value = ensure_success(resp, "import").await?.json().await?;
             let detected = report
                 .get("format_detected")
                 .and_then(|v| v.as_str())
                 .unwrap_or("unknown");
-            let count = report
-                .get("monitors")
-                .and_then(|v| v.as_array())
-                .map(|a| a.len())
-                .unwrap_or(0);
+            let count = if dry_run {
+                report.get("monitors").and_then(|v| v.as_array()).map(|a| a.len())
+            } else {
+                report
+                    .get("imported_count")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize)
+            };
+            let count = count.unwrap_or(0);
             let skipped = report
                 .get("skipped")
                 .and_then(|v| v.as_array())

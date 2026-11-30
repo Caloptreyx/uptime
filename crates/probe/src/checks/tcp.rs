@@ -105,7 +105,7 @@ async fn exchange_banner<S: AsyncReadExt + AsyncWriteExt + Unpin>(
     if let Some(send) = &cfg.send
         && !send.is_empty()
     {
-        tokio::time::timeout(timeout, stream.write_all(send.as_bytes()))
+        tokio::time::timeout(timeout, stream.write_all(&unescape_payload(send)))
             .await
             .map_err(|_| "TCP write timed out".to_string())?
             .map_err(|e| format!("TCP write failed: {e}"))?;
@@ -113,15 +113,70 @@ async fn exchange_banner<S: AsyncReadExt + AsyncWriteExt + Unpin>(
     if let Some(expect) = &cfg.expect
         && !expect.is_empty()
     {
-        let mut buf = vec![0u8; 4096];
-        let n = tokio::time::timeout(timeout, stream.read(&mut buf))
-            .await
-            .map_err(|_| "TCP read timed out waiting for banner".to_string())?
-            .map_err(|e| format!("TCP read failed: {e}"))?;
-        let text = String::from_utf8_lossy(&buf[..n]);
-        if !text.contains(expect) {
-            return Err(format!("TCP response did not contain expected '{expect}'"));
+        // Servers often answer in several segments (a greeting banner, then the reply to the
+        // payload), so keep reading until the text shows up, the peer closes, or time runs out.
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut received: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 2048];
+        while received.len() < MAX_RESPONSE_BYTES {
+            let n = match tokio::time::timeout_at(deadline, stream.read(&mut chunk)).await {
+                Ok(Ok(n)) => n,
+                Ok(Err(e)) => return Err(format!("TCP read failed: {e}")),
+                Err(_) if received.is_empty() => {
+                    return Err("TCP read timed out waiting for a response".to_string());
+                }
+                Err(_) => break,
+            };
+            if n == 0 {
+                break;
+            }
+            received.extend_from_slice(&chunk[..n]);
+            if String::from_utf8_lossy(&received).contains(expect.as_str()) {
+                return Ok(());
+            }
         }
+        return Err(format!("TCP response did not contain expected '{expect}'"));
     }
     Ok(())
+}
+
+const MAX_RESPONSE_BYTES: usize = 16 * 1024;
+
+/// Turns the `\r`, `\n`, `\t`, `\0` and `\\` escapes a user can type into a single-line field
+/// into the bytes most text protocols need (`PING\r\n`). Other backslashes are sent as typed.
+fn unescape_payload(raw: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            let replacement = match chars.peek() {
+                Some('r') => Some(b'\r'),
+                Some('n') => Some(b'\n'),
+                Some('t') => Some(b'\t'),
+                Some('0') => Some(0),
+                Some('\\') => Some(b'\\'),
+                _ => None,
+            };
+            if let Some(b) = replacement {
+                chars.next();
+                out.push(b);
+                continue;
+            }
+        }
+        let mut buf = [0u8; 4];
+        out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unescape_payload;
+
+    #[test]
+    fn unescapes_common_control_sequences() {
+        assert_eq!(unescape_payload("PING\\r\\n"), b"PING\r\n");
+        assert_eq!(unescape_payload("a\\\\b\\x"), b"a\\b\\x");
+        assert_eq!(unescape_payload("plain"), b"plain");
+    }
 }

@@ -5,6 +5,7 @@ import {
   Gamepad2,
   MoreHorizontal,
   Pause,
+  Pencil,
   Play,
   RefreshCw,
   RotateCw,
@@ -82,6 +83,7 @@ const stamp = new Intl.DateTimeFormat(undefined, {
   second: "2-digit",
   hourCycle: "h23",
 });
+const dayLabel = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 
 const axisProps = {
   stroke: "var(--p-muted)",
@@ -90,16 +92,38 @@ const axisProps = {
   tickLine: false,
 } as const;
 
-const timeAxisProps = {
-  ...axisProps,
-  dataKey: "ts",
-  type: "number",
-  scale: "time",
-  domain: ["dataMin", "dataMax"] as [string, string],
-  tickFormatter: (v: number) => hhmm.format(v),
-  minTickGap: 56,
-  tickMargin: 8,
-} as const;
+/**
+ * Time axis with explicit, evenly spaced ticks. Recharts' own time-scale ticks repeat values
+ * on narrow screens (React duplicate-key errors at 390px). When the range spans more than
+ * a day, the first tick and each tick on a new day show the date instead of the time, so
+ * "14:00" never appears twice without context.
+ */
+function timeAxis(points: Array<{ ts: number }>) {
+  const first = points[0]?.ts ?? 0;
+  const last = points[points.length - 1]?.ts ?? 0;
+  const ticks =
+    last > first
+      ? Array.from({ length: 5 }, (_, i) => Math.round(first + ((last - first) * i) / 4))
+      : [first];
+  const multiDay = last - first > 24 * 3600_000;
+  const tickFormatter = (v: number) => {
+    if (!multiDay) return hhmm.format(v);
+    const i = ticks.indexOf(v);
+    const newDay = i <= 0 || new Date(ticks[i - 1]).getDate() !== new Date(v).getDate();
+    return newDay ? dayLabel.format(v) : hhmm.format(v);
+  };
+  return {
+    ...axisProps,
+    dataKey: "ts",
+    type: "number",
+    scale: "time",
+    domain: ["dataMin", "dataMax"] as [string, string],
+    ticks,
+    tickFormatter,
+    minTickGap: 24,
+    tickMargin: 8,
+  } as const;
+}
 
 const tooltipProps = {
   contentStyle: {
@@ -114,6 +138,15 @@ const tooltipProps = {
   labelFormatter: (v: number) => stamp.format(v),
   cursor: { stroke: "var(--p-line-strong)" },
 } as const;
+
+/** `check_results.status` smallint, as stored by the server (`CheckStatus::as_smallint`). */
+const CHECK_STATUS: Record<number, string> = {
+  0: "down",
+  1: "up",
+  2: "degraded",
+  3: "pending",
+  4: "maintenance",
+};
 
 const ms = (v: number | null | undefined) => (v != null ? `${Math.round(v)} ms` : "n/a");
 
@@ -286,7 +319,7 @@ export function MonitorDetailPage({ liveTick }: { liveTick: number }) {
         }
         actions={
           <>
-            {m.monitor_type !== "heartbeat" && (
+            {m.monitor_type !== "heartbeat" && !m.paused && (
               <button type="button" onClick={handleTrigger} className="pg-btn pg-btn--secondary">
                 <RefreshCw className="h-4 w-4" />
                 <span>Check now</span>
@@ -296,6 +329,14 @@ export function MonitorDetailPage({ liveTick }: { liveTick: number }) {
               {m.paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
               <span>{m.paused ? "Resume" : "Pause"}</span>
             </button>
+            <Link
+              to={`/monitors/${m.id}/edit`}
+              aria-label="Edit monitor"
+              className="pg-btn pg-btn--secondary"
+            >
+              <Pencil className="h-4 w-4" />
+              <span className="hidden sm:inline">Edit</span>
+            </Link>
             <Menu
               label={`More actions for ${m.name}`}
               triggerLabel="More actions"
@@ -586,7 +627,7 @@ export function MonitorDetailPage({ liveTick }: { liveTick: number }) {
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={chartData} margin={{ top: 8, right: 24, left: -8, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--p-line)" vertical={false} />
-                  <XAxis {...timeAxisProps} />
+                  <XAxis {...timeAxis(chartData)} />
                   <YAxis {...axisProps} width={44} />
                   <Tooltip {...tooltipProps} />
                   <Area
@@ -625,7 +666,7 @@ export function MonitorDetailPage({ liveTick }: { liveTick: number }) {
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={bucketChartData} margin={{ top: 8, right: 24, left: -8, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--p-line)" vertical={false} />
-                <XAxis {...timeAxisProps} />
+                <XAxis {...timeAxis(bucketChartData)} />
                 <YAxis {...axisProps} width={44} />
                 <Tooltip {...tooltipProps} />
                 <Area
@@ -661,7 +702,7 @@ export function MonitorDetailPage({ liveTick }: { liveTick: number }) {
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={bucketChartData} margin={{ top: 8, right: 24, left: -8, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--p-line)" vertical={false} />
-                <XAxis {...timeAxisProps} padding={{ left: 8, right: 8 }} />
+                <XAxis {...timeAxis(bucketChartData)} padding={{ left: 8, right: 8 }} />
                 <YAxis {...axisProps} width={44} />
                 <Tooltip {...tooltipProps} cursor={{ fill: "var(--p-hover)" }} />
                 <Bar dataKey="dns" stackId="phase" name="DNS ms" fill={SERIES.primary} />
@@ -720,7 +761,10 @@ export function MonitorDetailPage({ liveTick }: { liveTick: number }) {
                       </dl>
                     )}
                     {r.last_error && (
-                      <p className="mt-1.5 break-words text-[13px]" style={{ color: "var(--st-down)" }}>
+                      <p
+                        className="mt-1.5 break-words text-[13px]"
+                        style={{ color: r.status === "degraded" ? "var(--st-warn)" : "var(--st-down)" }}
+                      >
                         {r.last_error}
                       </p>
                     )}
@@ -778,7 +822,7 @@ export function MonitorDetailPage({ liveTick }: { liveTick: number }) {
               >
                 <div className="contents sm:flex sm:min-w-0 sm:flex-wrap sm:items-center sm:gap-3">
                   <StatusBadge
-                    status={c.status === 1 ? "up" : c.status === 2 ? "degraded" : "down"}
+                    status={CHECK_STATUS[c.status] ?? "pending"}
                   />
                   <span className="flex min-w-0 flex-wrap items-center gap-2">
                     <span className="font-mono">{c.region}</span>
@@ -787,7 +831,7 @@ export function MonitorDetailPage({ liveTick }: { liveTick: number }) {
                   {c.error && (
                     <span
                       className="col-span-2 break-words sm:col-span-1"
-                      style={{ color: "var(--st-down)" }}
+                      style={{ color: c.status === 2 ? "var(--st-warn)" : "var(--st-down)" }}
                     >
                       {c.error}
                     </span>

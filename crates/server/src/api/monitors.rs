@@ -297,6 +297,7 @@ pub async fn create_monitor(
     req.config
         .validate()
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    ensure_org_refs(&state.pool, &org_id, req.group_id, &req.channel_ids).await?;
 
     let mtype = req.config.monitor_type();
     let config_json =
@@ -331,7 +332,7 @@ pub async fn create_monitor(
     .bind(req.retries.clamp(0, 5))
     .bind(req.quorum_min_regions.clamp(1, 20))
     .bind(req.confirm_failures.clamp(1, 10))
-    .bind(&req.assigned_regions)
+    .bind(normalize_regions(&req.assigned_regions))
     .bind(&req.tags)
     .bind(req.group_id)
     .bind(&heartbeat_token)
@@ -665,6 +666,17 @@ pub async fn update_monitor(
 
     auth.require_org_role(&existing.org_id, OrgRole::Member)?;
 
+    if req.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
+        return Err(ApiError::BadRequest("monitor name is required".into()));
+    }
+    ensure_org_refs(
+        &state.pool,
+        &existing.org_id,
+        req.group_id,
+        req.channel_ids.as_deref().unwrap_or_default(),
+    )
+    .await?;
+
     let (new_type, new_config) = if let Some(cfg) = req.config {
         cfg.validate()
             .map_err(|e| ApiError::BadRequest(e.to_string()))?;
@@ -699,6 +711,13 @@ pub async fn update_monitor(
             tags = COALESCE($11, tags),
             group_id = $12,
             paused = COALESCE($13, paused),
+            heartbeat_token = CASE WHEN $3 = 'heartbeat' THEN COALESCE(heartbeat_token, $14) ELSE NULL END,
+            -- Resuming a heartbeat monitor restarts its dead-man's-switch window, so a long
+            -- pause does not count as a missed ping the moment it is resumed.
+            last_heartbeat_at = CASE
+                WHEN $3 = 'heartbeat' AND paused AND $13 IS FALSE THEN NOW()
+                ELSE last_heartbeat_at
+            END,
             revision = revision + 1,
             updated_at = NOW()
         WHERE id = $1
@@ -710,7 +729,7 @@ pub async fn update_monitor(
         "#,
     )
     .bind(id)
-    .bind(req.name)
+    .bind(req.name.as_deref().map(str::trim))
     .bind(new_type)
     .bind(new_config)
     .bind(req.interval_secs.map(|v| v.clamp(5, 86_400)))
@@ -718,10 +737,11 @@ pub async fn update_monitor(
     .bind(req.retries.map(|v| v.clamp(0, 5)))
     .bind(req.quorum_min_regions.map(|v| v.clamp(1, 20)))
     .bind(req.confirm_failures.map(|v| v.clamp(1, 10)))
-    .bind(req.assigned_regions)
+    .bind(req.assigned_regions.as_deref().map(normalize_regions))
     .bind(req.tags)
     .bind(next_group_id)
     .bind(req.paused)
+    .bind(generate_token("pghb"))
     .fetch_one(&state.pool)
     .await?;
 
@@ -756,6 +776,25 @@ pub async fn delete_monitor(
         .await?;
 
     auth.require_org_role(&org_id, OrgRole::Admin)?;
+
+    // Auto incidents only ever resolve through the monitor's own checks; once it is gone they
+    // would stay open forever (monitor_id becomes NULL), so close them with a timeline note.
+    let _ = sqlx::query(
+        r#"
+        WITH closed AS (
+            UPDATE incidents
+            SET status = 'resolved', resolved_at = NOW(), last_failing_regions = '{}', updated_at = NOW()
+            WHERE monitor_id = $1 AND resolved_at IS NULL AND auto_created = TRUE
+            RETURNING id
+        )
+        INSERT INTO incident_updates (incident_id, status, message)
+        SELECT id, 'resolved', 'Resolved because the monitor was deleted.' FROM closed
+        "#,
+    )
+    .bind(id)
+    .execute(&state.pool)
+    .await;
+
     sqlx::query("DELETE FROM monitors WHERE id = $1")
         .bind(id)
         .execute(&state.pool)
@@ -770,13 +809,74 @@ pub async fn trigger_monitor_now(
     auth: AuthContext,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let org_id: String = sqlx::query_scalar("SELECT org_id FROM monitors WHERE id = $1")
-        .bind(id)
-        .fetch_one(&state.pool)
-        .await?;
+    let (org_id, paused, monitor_type): (String, bool, String) =
+        sqlx::query_as("SELECT org_id, paused, monitor_type FROM monitors WHERE id = $1")
+            .bind(id)
+            .fetch_one(&state.pool)
+            .await?;
     auth.require_org_role(&org_id, OrgRole::Member)?;
+    if paused {
+        return Err(ApiError::Conflict(
+            "this monitor is paused; resume it to run a check".into(),
+        ));
+    }
+    if monitor_type == "heartbeat" {
+        return Err(ApiError::BadRequest(
+            "heartbeat monitors are push based and cannot be checked on demand".into(),
+        ));
+    }
     state.hub.trigger_now(id).await;
     Ok(Json(serde_json::json!({ "triggered": true })))
+}
+
+/// Lowercases, trims and de-duplicates region names so they match probe regions exactly.
+fn normalize_regions(regions: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(regions.len());
+    for r in regions {
+        let r = r.trim().to_lowercase();
+        if !r.is_empty() && !out.contains(&r) {
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// Rejects group and notification channel ids that belong to another organization (or do not
+/// exist), instead of failing later with a foreign-key error or routing alerts cross-org.
+async fn ensure_org_refs(
+    pool: &sqlx::PgPool,
+    org_id: &str,
+    group_id: Option<Uuid>,
+    channel_ids: &[Uuid],
+) -> ApiResult<()> {
+    if let Some(gid) = group_id {
+        let ok: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM monitor_groups WHERE id = $1 AND org_id = $2)",
+        )
+        .bind(gid)
+        .bind(org_id)
+        .fetch_one(pool)
+        .await?;
+        if !ok {
+            return Err(ApiError::BadRequest("unknown monitor group".into()));
+        }
+    }
+    if !channel_ids.is_empty() {
+        let found: i64 = sqlx::query_scalar(
+            "SELECT COUNT(DISTINCT id)::bigint FROM notification_channels WHERE id = ANY($1) AND org_id = $2",
+        )
+        .bind(channel_ids)
+        .bind(org_id)
+        .fetch_one(pool)
+        .await?;
+        let mut unique = channel_ids.to_vec();
+        unique.sort();
+        unique.dedup();
+        if found != unique.len() as i64 {
+            return Err(ApiError::BadRequest("unknown notification channel".into()));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize, Default)]

@@ -1,6 +1,6 @@
 import { Eye, EyeOff, KeyRound, ShieldCheck } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { ArrowGlyph, BrandMark } from "../components/BrandMark";
 import { type AuthProvidersResponse, api } from "../lib/api";
 import { authClient } from "../lib/auth-client";
@@ -40,6 +40,23 @@ function FormError({ children, id }: { children: ReactNode; id?: string }) {
   );
 }
 
+/** Where to land after signing in: the protected page that sent the user here, else Overview. */
+function redirectTarget(state: unknown): string {
+  if (state && typeof state === "object" && "from" in state) {
+    const from = state.from;
+    if (
+      typeof from === "string" &&
+      from.startsWith("/") &&
+      !from.startsWith("//") &&
+      !from.startsWith("/\\") &&
+      !/^\/(login|register)(?:[/?#]|$)/.test(from)
+    ) {
+      return from;
+    }
+  }
+  return "/";
+}
+
 export function AuthPage({
   mode,
   onSuccess,
@@ -48,6 +65,8 @@ export function AuthPage({
   onSuccess: () => Promise<void>;
 }) {
   const navigate = useNavigate();
+  const location = useLocation();
+  const afterAuth = redirectTarget(location.state);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -61,6 +80,7 @@ export function AuthPage({
     [],
   );
   const [passwordEnabled, setPasswordEnabled] = useState(true);
+  const [inviteOnly, setInviteOnly] = useState(false);
 
   // TOTP 2FA verification step
   const [needsTwoFactor, setNeedsTwoFactor] = useState(false);
@@ -69,10 +89,12 @@ export function AuthPage({
   const [trustDevice, setTrustDevice] = useState(true);
 
   useEffect(() => {
+    // `inviteOnly` comes from the auth service (DISABLE_SIGNUP); older services omit it.
     api<AuthProvidersResponse>("/api/auth/providers")
       .then((res) => {
         setProviders(res.providers ?? []);
         setPasswordEnabled(res.passwordEnabled !== false);
+        setInviteOnly(res.inviteOnly === true);
       })
       .catch(() => {});
   }, []);
@@ -113,7 +135,7 @@ export function AuthPage({
         }
       }
       await onSuccess();
-      navigate("/");
+      navigate(afterAuth, { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Authentication failed");
     } finally {
@@ -141,7 +163,7 @@ export function AuthPage({
         return;
       }
       await onSuccess();
-      navigate("/");
+      navigate(afterAuth, { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Verification failed");
     } finally {
@@ -155,7 +177,7 @@ export function AuthPage({
     try {
       const res = await authClient.signIn.social({
         provider: providerId,
-        callbackURL: "/",
+        callbackURL: afterAuth,
       });
       if (res.error) {
         setError(res.error.message || `SSO sign-in failed (${providerId})`);
@@ -223,7 +245,7 @@ export function AuthPage({
                     autoComplete="one-time-code"
                     value={totpCode}
                     onChange={(e) => setTotpCode(e.target.value)}
-                    placeholder={useBackupCode ? "xxxx-xxxx" : "123456"}
+                    placeholder={useBackupCode ? "abcde-12345" : "123456"}
                     aria-invalid={error ? true : undefined}
                     aria-describedby={error ? errorId : undefined}
                     className="pg-input font-mono text-[16px] tracking-[0.14em]"
@@ -293,7 +315,9 @@ export function AuthPage({
                 style={{ color: "var(--p-muted)" }}
               >
                 {isRegister
-                  ? "The first account on this instance becomes the server admin and owns the default workspace."
+                  ? inviteOnly
+                    ? "This instance is invitation-only. Register with the email address your invitation was sent to, then open the invitation link."
+                    : "On a new instance the first account becomes the server admin and owns the default workspace. Later accounts join a workspace by invitation or create their own."
                   : "Use your workspace credentials to reach monitors, probes and incidents."}
               </p>
 
@@ -451,6 +475,13 @@ export function AuthPage({
                 </form>
               )}
 
+              {!passwordEnabled && providers.length === 0 && (
+                <p className="mt-6 text-[14px] leading-[1.55]" style={{ color: "var(--p-muted)" }}>
+                  No sign-in method is configured on this instance. Ask your administrator to
+                  enable password sign-in or a single sign-on provider.
+                </p>
+              )}
+
               {!passwordEnabled && error && (
                 <div className="mt-4">
                   <FormError id={errorId}>{error}</FormError>
@@ -468,7 +499,9 @@ export function AuthPage({
                   {isRegister ? "Already have an account?" : "Need a workspace account?"}{" "}
                   <button
                     type="button"
-                    onClick={() => navigate(isRegister ? "/login" : "/register")}
+                    onClick={() =>
+                      navigate(isRegister ? "/login" : "/register", { state: location.state })
+                    }
                     className="pg-link bg-transparent p-0"
                   >
                     {isRegister ? "Sign in" : "Create account"}

@@ -302,8 +302,8 @@ pub async fn notify_status_page_subscribers(
     };
 
     tokio::spawn(async move {
-        let mut builder = match AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&smtp.host) {
-            Ok(b) => b.port(smtp.port),
+        let mut builder = match smtp_builder(&smtp.host, smtp.port) {
+            Ok(b) => b,
             Err(e) => {
                 error!(error = %e, "invalid SMTP relay for subscriber notification");
                 return;
@@ -458,12 +458,14 @@ async fn send_telegram(
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("missing telegram chat_id"))?;
     let url = format!("https://api.telegram.org/bot{bot_token}/sendMessage");
+    // HTML parse mode: monitor names and probe errors (`<html>` bodies, `a & b`) must be escaped
+    // or Telegram rejects the whole message with "can't parse entities".
     let text = format!(
         "<b>{}</b>\nMonitor: {}\nStatus: {}\n{}",
-        event.title,
-        event.monitor_name,
+        escape_html(&event.title),
+        escape_html(&event.monitor_name),
         event.status.to_uppercase(),
-        event.message
+        escape_html(&event.message)
     );
     let resp = http
         .post(&url)
@@ -475,9 +477,22 @@ async fn send_telegram(
         .send()
         .await?;
     if !resp.status().is_success() {
-        anyhow::bail!("Telegram returned HTTP {}", resp.status());
+        let status = resp.status();
+        let description = resp
+            .json::<serde_json::Value>()
+            .await
+            .ok()
+            .and_then(|v| v.get("description").and_then(|d| d.as_str()).map(String::from));
+        match description {
+            Some(d) => anyhow::bail!("Telegram returned HTTP {status}: {d}"),
+            None => anyhow::bail!("Telegram returned HTTP {status}"),
+        }
     }
     Ok(())
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 async fn send_webhook(
@@ -519,6 +534,8 @@ async fn send_ntfy(
     let server = config
         .get("server_url")
         .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .unwrap_or("https://ntfy.sh")
         .trim_end_matches('/');
     let topic = config
@@ -526,15 +543,18 @@ async fn send_ntfy(
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("missing ntfy topic"))?;
     let priority = match event.status.as_str() {
-        "down" => "high",
-        "degraded" => "default",
-        _ => "low",
+        "down" => 4,
+        "degraded" => 3,
+        _ => 2,
     };
-    let mut req = http
-        .post(format!("{server}/{topic}"))
-        .header("Title", &event.title)
-        .header("Priority", priority)
-        .body(event.message.clone());
+    // JSON publishing to the server root keeps UTF-8 titles intact; the `Title` header
+    // form sends raw non-ASCII bytes that clients render as mojibake.
+    let mut req = http.post(server).json(&serde_json::json!({
+        "topic": topic,
+        "title": event.title,
+        "message": event.message,
+        "priority": priority,
+    }));
 
     if let Some(token) = config.get("token").and_then(|v| v.as_str())
         && !token.is_empty()
@@ -576,7 +596,7 @@ async fn send_smtp(config: &serde_json::Value, event: &AlertEvent) -> anyhow::Re
             event.message
         ))?;
 
-    let mut builder = AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(host)?.port(port);
+    let mut builder = smtp_builder(host, port)?;
     if let (Some(u), Some(p)) = (
         config.get("username").and_then(|v| v.as_str()),
         config.get("password").and_then(|v| v.as_str()),
@@ -589,13 +609,28 @@ async fn send_smtp(config: &serde_json::Value, event: &AlertEvent) -> anyhow::Re
     Ok(())
 }
 
+/// Port 465 is implicit TLS (SMTPS); every other port upgrades the connection with STARTTLS.
+fn smtp_builder(
+    host: &str,
+    port: u16,
+) -> Result<lettre::transport::smtp::AsyncSmtpTransportBuilder, lettre::transport::smtp::Error> {
+    let builder = if port == 465 {
+        AsyncSmtpTransport::<Tokio1Executor>::relay(host)?
+    } else {
+        AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(host)?
+    };
+    Ok(builder.port(port))
+}
+
 async fn send_apprise(
     http: &Client,
     config: &serde_json::Value,
     event: &AlertEvent,
 ) -> anyhow::Result<()> {
+    // `server_url` is the documented key; channels saved by older dashboards used `apprise_url`.
     let server_url = config
         .get("server_url")
+        .or_else(|| config.get("apprise_url"))
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("missing apprise server_url"))?
         .trim_end_matches('/');

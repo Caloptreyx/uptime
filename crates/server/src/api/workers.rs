@@ -76,6 +76,18 @@ pub async fn create_worker(
             "worker name and region are required".into(),
         ));
     }
+    // The region is matched exactly against monitors' assigned regions and is interpolated
+    // into the generated `docker run --name` and shell commands, so keep it to a slug.
+    let region = req.region.trim();
+    let region_ok = region.len() <= 48
+        && region
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.');
+    if !region_ok {
+        return Err(ApiError::BadRequest(
+            "region may only use letters, digits, '-', '_' and '.' (for example eu-central)".into(),
+        ));
+    }
 
     let target_org = if req.global {
         auth.require_server_admin()?;
@@ -113,9 +125,11 @@ pub async fn create_worker(
         .replace("http://", "ws://")
         + "/ws/probe";
 
+    // The image keeps its result spool at /data; a named volume keeps results captured while
+    // the server was unreachable across container recreation.
     let docker_command = format!(
-        "docker run -d --restart unless-stopped --name uptime-probe-{} \\\n  -e UPTIME_SERVER_URL=\"{}\" \\\n  -e UPTIME_WORKER_TOKEN=\"{}\" \\\n  -e UPTIME_REGION=\"{}\" \\\n  ghcr.io/caloptreyx/uptime-probe:latest",
-        worker.region, ws_url, raw_token, worker.region
+        "docker run -d --restart unless-stopped --name uptime-probe-{region} \\\n  -v uptime-probe-{region}:/data \\\n  -e UPTIME_SERVER_URL=\"{ws_url}\" \\\n  -e UPTIME_WORKER_TOKEN=\"{raw_token}\" \\\n  -e UPTIME_REGION=\"{region}\" \\\n  ghcr.io/caloptreyx/uptime-probe:latest",
+        region = worker.region,
     );
     let cli_command = format!(
         "uptime-probe --server-url \"{}\" --token \"{}\" --region \"{}\"",

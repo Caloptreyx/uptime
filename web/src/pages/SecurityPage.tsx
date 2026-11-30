@@ -114,12 +114,13 @@ export function SecurityPage({
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [backupCodes, setBackupCodes] = useState<string[]>([]);
   const [verifyCode, setVerifyCode] = useState("");
-  const [disableOpen, setDisableOpen] = useState(false);
-  const [disablePassword, setDisablePassword] = useState("");
+  // Password-confirmed 2FA actions: turning it off or issuing a fresh set of backup codes.
+  const [passwordAction, setPasswordAction] = useState<"disable" | "regenerate" | null>(null);
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [totpBusy, setTotpBusy] = useState(false);
   const [totpMsg, setTotpMsg] = useState<string | null>(null);
   const [totpErr, setTotpErr] = useState<string | null>(null);
-  const [disableErr, setDisableErr] = useState<string | null>(null);
+  const [passwordErr, setPasswordErr] = useState<string | null>(null);
 
   // API tokens state
   const [tokens, setTokens] = useState<ApiTokenItem[] | null>(null);
@@ -215,29 +216,47 @@ export function SecurityPage({
     }
   };
 
-  const handleDisable2FA = async (e: FormEvent) => {
+  const handlePasswordAction = async (e: FormEvent) => {
     e.preventDefault();
-    setDisableErr(null);
+    setPasswordErr(null);
     setTotpMsg(null);
     setTotpBusy(true);
     try {
-      const res = await authClient.twoFactor.disable({
-        password: disablePassword,
-      });
-      if (res.error) {
-        setDisableErr(res.error.message || "Could not disable 2FA");
-        return;
+      if (passwordAction === "regenerate") {
+        const res = await authClient.twoFactor.generateBackupCodes({
+          password: confirmPassword,
+        });
+        if (res.error) {
+          setPasswordErr(res.error.message || "Could not generate backup codes");
+          return;
+        }
+        setBackupCodes(res.data?.backupCodes ?? []);
+        setTotpMsg("New backup codes are ready. Your previous codes no longer work.");
+      } else {
+        const res = await authClient.twoFactor.disable({
+          password: confirmPassword,
+        });
+        if (res.error) {
+          setPasswordErr(res.error.message || "Could not disable 2FA");
+          return;
+        }
+        setBackupCodes([]);
+        setTotpMsg("Two-factor authentication is off.");
+        await onRefreshMe();
       }
-      setDisablePassword("");
-      setBackupCodes([]);
-      setDisableOpen(false);
-      setTotpMsg("Two-factor authentication is off.");
-      await onRefreshMe();
+      setConfirmPassword("");
+      setPasswordAction(null);
     } catch (err) {
-      setDisableErr(err instanceof Error ? err.message : "Failed to disable 2FA");
+      setPasswordErr(err instanceof Error ? err.message : "Request failed");
     } finally {
       setTotpBusy(false);
     }
+  };
+
+  const openPasswordAction = (action: "disable" | "regenerate") => {
+    setPasswordErr(null);
+    setConfirmPassword("");
+    setPasswordAction(action);
   };
 
   const handleCreateToken = async (e: FormEvent) => {
@@ -427,6 +446,7 @@ uptime apply --file uptime.json`;
                   onClick={() => {
                     setTotpUri(null);
                     setQrDataUrl(null);
+                    setBackupCodes([]);
                     setVerifyCode("");
                     setTotpErr(null);
                   }}
@@ -478,17 +498,22 @@ uptime apply --file uptime.json`;
             <p className="text-[14px]" style={{ color: "var(--p-muted)" }}>
               Sign-ins ask for a code from your authenticator app.
             </p>
-            <button
-              type="button"
-              onClick={() => {
-                setDisableErr(null);
-                setDisablePassword("");
-                setDisableOpen(true);
-              }}
-              className="pg-btn pg-btn--danger pg-btn--compact self-start sm:self-auto"
-            >
-              Turn off two-factor
-            </button>
+            <div className="flex flex-wrap gap-2 self-start sm:self-auto">
+              <button
+                type="button"
+                onClick={() => openPasswordAction("regenerate")}
+                className="pg-btn pg-btn--secondary pg-btn--compact"
+              >
+                New backup codes
+              </button>
+              <button
+                type="button"
+                onClick={() => openPasswordAction("disable")}
+                className="pg-btn pg-btn--danger pg-btn--compact"
+              >
+                Turn off two-factor
+              </button>
+            </div>
           </div>
         )}
       </section>
@@ -665,7 +690,7 @@ uptime apply --file uptime.json`;
         description={
           revealToken
             ? "Uptime shows this token once. Store it in your secret manager before you close this."
-            : "Tokens act on this workspace with the role you choose."
+            : "Tokens act on this workspace with the role you choose, never above your own role and never with server admin rights."
         }
         width={revealToken ? 600 : undefined}
       >
@@ -706,8 +731,8 @@ uptime apply --file uptime.json`;
                   onChange={(e) => setTokenRole(e.target.value)}
                   className="pg-select"
                 >
-                  <option value="admin">Admin (read and write)</option>
-                  <option value="member">Member (read-only)</option>
+                  <option value="admin">Admin (full read and write)</option>
+                  <option value="member">Member (create and edit monitors only)</option>
                 </select>
               </div>
               <div>
@@ -773,39 +798,49 @@ uptime apply --file uptime.json`;
       </Dialog>
 
       <Dialog
-        open={disableOpen}
-        onClose={() => setDisableOpen(false)}
-        title="Turn off two-factor"
-        description="Sign-ins will only need your password. Your backup codes stop working."
+        open={passwordAction !== null}
+        onClose={() => setPasswordAction(null)}
+        title={passwordAction === "regenerate" ? "Generate new backup codes" : "Turn off two-factor"}
+        description={
+          passwordAction === "regenerate"
+            ? "Your current backup codes stop working and a new set appears on this page."
+            : "Sign-ins will only need your password. Your backup codes stop working."
+        }
       >
-        <form onSubmit={handleDisable2FA} className="space-y-4">
+        <form onSubmit={handlePasswordAction} className="space-y-4">
           <div>
-            <label htmlFor="totp-disable-pw" className="pg-label">
+            <label htmlFor="totp-confirm-pw" className="pg-label">
               Confirm your password
             </label>
             <input
-              id="totp-disable-pw"
+              id="totp-confirm-pw"
               type="password"
               required
               autoFocus
               autoComplete="current-password"
-              value={disablePassword}
-              onChange={(e) => setDisablePassword(e.target.value)}
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
               className="pg-input"
             />
           </div>
-          {disableErr && (
+          {passwordErr && (
             <p role="alert" className="text-[14px]" style={{ color: "var(--st-down)" }}>
-              {disableErr}
+              {passwordErr}
             </p>
           )}
           <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-            <button type="button" onClick={() => setDisableOpen(false)} className="pg-btn pg-btn--secondary">
+            <button type="button" onClick={() => setPasswordAction(null)} className="pg-btn pg-btn--secondary">
               Cancel
             </button>
-            <button type="submit" disabled={totpBusy} className="pg-btn pg-btn--danger">
-              {totpBusy ? "Turning off..." : "Turn off two-factor"}
-            </button>
+            {passwordAction === "regenerate" ? (
+              <button type="submit" disabled={totpBusy} className="pg-btn pg-btn--primary">
+                {totpBusy ? "Generating..." : "Generate new codes"}
+              </button>
+            ) : (
+              <button type="submit" disabled={totpBusy} className="pg-btn pg-btn--danger">
+                {totpBusy ? "Turning off..." : "Turn off two-factor"}
+              </button>
+            )}
           </div>
         </form>
       </Dialog>

@@ -23,7 +23,7 @@ pub async fn check_rdap(cfg: &RdapConfig, timeout: Duration) -> SingleCheckOutco
         Err(e) => {
             return SingleCheckOutcome::down(
                 start.elapsed().as_secs_f32() * 1000.0,
-                format!("RDAP query failed: {e}"),
+                format!("RDAP query failed: {}", crate::checks::error_chain(&e)),
             );
         }
     };

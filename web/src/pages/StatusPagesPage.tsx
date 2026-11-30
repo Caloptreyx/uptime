@@ -54,6 +54,20 @@ function toLocalDatetimeInput(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+/** URL slug from a page title: lowercase ASCII words joined by single hyphens. */
+function slugify(title: string): string {
+  return title
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64)
+    .replace(/-+$/, "");
+}
+
+const LOCAL_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
 function formatWhen(iso: string): string {
   return new Date(iso).toLocaleString(undefined, {
     dateStyle: "medium",
@@ -717,6 +731,7 @@ export function StatusPagesPage() {
   const createTitleRef = useRef<HTMLInputElement>(null);
   const newPageBtnRef = useRef<HTMLButtonElement>(null);
   const [slug, setSlug] = useState("");
+  const [slugEdited, setSlugEdited] = useState(false);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [customDomain, setCustomDomain] = useState("");
@@ -761,6 +776,7 @@ export function StatusPagesPage() {
   const [editFooter, setEditFooter] = useState("");
   const [editCss, setEditCss] = useState("");
   const [editHidePowered, setEditHidePowered] = useState(false);
+  const [editPublished, setEditPublished] = useState(true);
   const [editPassword, setEditPassword] = useState("");
   const [editClearPassword, setEditClearPassword] = useState(false);
   const [editPrecision, setEditPrecision] = useState(2);
@@ -885,7 +901,7 @@ export function StatusPagesPage() {
       await api("/api/v1/status-pages", {
         method: "POST",
         body: JSON.stringify({
-          slug,
+          slug: slug.replace(/^-+|-+$/g, ""),
           title,
           description: description.trim() || null,
           custom_domain: customDomain.trim() || null,
@@ -904,6 +920,7 @@ export function StatusPagesPage() {
       });
       setNotice(`Created ${title} at /status/${slug}.`);
       setSlug("");
+      setSlugEdited(false);
       setTitle("");
       setDescription("");
       setCustomDomain("");
@@ -1193,6 +1210,7 @@ export function StatusPagesPage() {
     setEditFooter(p.footer_text ?? "");
     setEditCss(p.custom_css ?? "");
     setEditHidePowered(p.hide_powered_by);
+    setEditPublished(p.published);
     setEditPassword("");
     setEditClearPassword(false);
     setEditPrecision(p.uptime_precision ?? 2);
@@ -1227,6 +1245,7 @@ export function StatusPagesPage() {
             footer_text: editFooter,
             custom_css: editCss,
             hide_powered_by: editHidePowered,
+            published: editPublished,
             password: editPassword.trim() || null,
             clear_password: editClearPassword,
             uptime_precision: editPrecision,
@@ -1285,6 +1304,10 @@ export function StatusPagesPage() {
     e.preventDefault();
     setMwErr(null);
     setMwNotice(null);
+    if (new Date(mwEnd).getTime() <= new Date(mwStart).getTime()) {
+      setMwErr("The end time must be after the start time.");
+      return;
+    }
     setMwSaving(true);
     try {
       await api("/api/v1/maintenance", {
@@ -1429,7 +1452,10 @@ export function StatusPagesPage() {
                 type="text"
                 required
                 value={title}
-                onChange={(e) => setTitle(e.target.value)}
+                onChange={(e) => {
+                  setTitle(e.target.value);
+                  if (!slugEdited) setSlug(slugify(e.target.value));
+                }}
                 placeholder="Production Cloud Status"
                 className="pg-input"
               />
@@ -1442,8 +1468,12 @@ export function StatusPagesPage() {
                 id="sp-slug"
                 type="text"
                 required
+                maxLength={64}
                 value={slug}
-                onChange={(e) => setSlug(e.target.value.toLowerCase())}
+                onChange={(e) => {
+                  setSlugEdited(true);
+                  setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]+/g, "-"));
+                }}
                 placeholder="production"
                 aria-describedby="sp-slug-hint"
                 className="pg-input font-mono"
@@ -1479,8 +1509,12 @@ export function StatusPagesPage() {
                 value={customDomain}
                 onChange={(e) => setCustomDomain(e.target.value.toLowerCase())}
                 placeholder="status.example.com"
+                aria-describedby="sp-domain-hint"
                 className="pg-input font-mono"
               />
+              <p id="sp-domain-hint" className="mt-1.5 text-[13px]" style={muted}>
+                Point a CNAME record for this hostname at your Uptime server.
+              </p>
             </div>
             <div>
               <label htmlFor="sp-password" className="pg-label">
@@ -2037,8 +2071,13 @@ export function StatusPagesPage() {
               value={editDomain}
               onChange={(e) => setEditDomain(e.target.value.toLowerCase())}
               placeholder="status.yourdomain.com"
+              aria-describedby="ed-domain-hint"
               className="pg-input font-mono"
             />
+            <p id="ed-domain-hint" className="mt-1.5 text-[13px]" style={muted}>
+              Point a CNAME record for this hostname at your Uptime server.
+              Leave empty to use /status/{p.slug} only.
+            </p>
           </div>
           <div className="md:col-span-2">
             <label htmlFor="ed-desc" className="pg-label">
@@ -2136,7 +2175,7 @@ export function StatusPagesPage() {
           </div>
         </div>
         <CheckboxRow checked={editHidePowered} onChange={setEditHidePowered}>
-          Hide the &ldquo;Monitored with Uptime&rdquo; credit
+          Hide the &ldquo;Powered by Uptime&rdquo; credit
         </CheckboxRow>
       </FormSection>
 
@@ -2160,11 +2199,16 @@ export function StatusPagesPage() {
       <FormSection
         title="Access"
         description={
-          p.password_protected
-            ? "Visitors need a password to see this page."
-            : "Anyone with the link can see this page."
+          !editPublished
+            ? "Unpublished: visitors see a not found page until you publish it."
+            : p.password_protected
+              ? "Visitors need a password to see this page."
+              : "Anyone with the link can see this page."
         }
       >
+        <CheckboxRow checked={editPublished} onChange={setEditPublished}>
+          Published
+        </CheckboxRow>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div>
             <label htmlFor="ed-password" className="pg-label">
@@ -2374,14 +2418,17 @@ export function StatusPagesPage() {
                 <span className="sr-only">(opens in a new tab)</span>
               </a>
               {p.custom_domain && (
-                <span
-                  className="inline-flex min-w-0 items-center gap-1.5 break-all font-mono text-[13px]"
-                  style={muted}
+                <a
+                  href={`https://${p.custom_domain}/`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="pg-link inline-flex min-w-0 items-center gap-1.5 break-all font-mono text-[13px]"
                 >
                   <Globe aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
                   <span className="sr-only">Custom domain:</span>
-                  {p.custom_domain}
-                </span>
+                  <span>{p.custom_domain}</span>
+                  <span className="sr-only">(opens in a new tab)</span>
+                </a>
               )}
             </div>
             {p.description && (
@@ -2619,7 +2666,7 @@ export function StatusPagesPage() {
           </div>
           <div>
             <label htmlFor="mw-start" className="pg-label">
-              Starts at
+              Starts at <span className="font-normal" style={muted}>({LOCAL_TIME_ZONE})</span>
             </label>
             <input
               id="mw-start"
@@ -2632,7 +2679,7 @@ export function StatusPagesPage() {
           </div>
           <div>
             <label htmlFor="mw-end" className="pg-label">
-              Ends at
+              Ends at <span className="font-normal" style={muted}>({LOCAL_TIME_ZONE})</span>
             </label>
             <input
               id="mw-end"

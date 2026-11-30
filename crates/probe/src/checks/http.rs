@@ -186,7 +186,12 @@ pub async fn execute_http_raw(
     let resp = req
         .send()
         .await
-        .map_err(|e| (start.elapsed().as_secs_f32() * 1000.0, format!("HTTP request failed: {e}")))?;
+        .map_err(|e| {
+            (
+                start.elapsed().as_secs_f32() * 1000.0,
+                format!("HTTP request failed: {}", crate::checks::error_chain(&e)),
+            )
+        })?;
     let ttfb_ms = req_start.elapsed().as_secs_f32() * 1000.0;
     let status_code = resp.status().as_u16();
 

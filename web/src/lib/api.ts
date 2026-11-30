@@ -21,6 +21,8 @@ export interface AuthMeResponse {
 export interface AuthProvidersResponse {
   passwordEnabled: boolean;
   twoFactorEnabled: boolean;
+  /** Present on auth services with DISABLE_SIGNUP; true means only invited emails can register. */
+  inviteOnly?: boolean;
   providers: Array<{
     id: string;
     name: string;
@@ -468,11 +470,13 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     let msg = `Request failed (${res.status})`;
+    // JSON `{ error }` from the API; plain text from body rejections (e.g. axum's 422).
+    const text = await res.text().catch(() => "");
     try {
-      const data = await res.json();
+      const data = JSON.parse(text);
       if (data?.error) msg = data.error;
     } catch {
-      // ignore
+      if (text.trim() && text.length < 300) msg = text.trim();
     }
     throw new Error(msg);
   }

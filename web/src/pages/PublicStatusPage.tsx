@@ -42,6 +42,7 @@ import {
   api,
 } from "../lib/api";
 import {
+  COLOR_THEMES,
   isLightColorTheme,
   resolveDataThemeAttr,
 } from "../lib/status-themes";
@@ -52,6 +53,14 @@ type Tone = "up" | "warn" | "down" | "info" | "neutral";
 type PublicIncident = PublicStatusPayload["active_incidents"][number];
 type PublicMaintenance = PublicStatusPayload["maintenances"][number];
 type LoadError = "not_found" | "network" | "unauthorized";
+type MaintenanceState = "live" | "scheduled" | "completed";
+
+const MAINT_RANK: Record<MaintenanceState, number> = { live: 0, scheduled: 1, completed: 2 };
+const MAINT_LABEL: Record<MaintenanceState, string> = {
+  live: "In progress",
+  scheduled: "Scheduled",
+  completed: "Completed",
+};
 
 const TONE: Record<Tone, { color: string; bg: string; line: string }> = {
   up: { color: "var(--st-up)", bg: "var(--st-up-bg)", line: "var(--st-up-line)" },
@@ -230,6 +239,12 @@ function deriveSummary(data: PublicStatusPayload): Summary {
     parts.push(
       `${listNames(maint)} ${maint.length === 1 ? "is" : "are"} under maintenance.`,
     );
+  // A declared incident while every component checks out (e.g. one posted by the team) must not
+  // sit under a green "All systems operational" banner.
+  if (tone === "up" && incidents > 0) {
+    headline = incidents === 1 ? "Active incident" : "Active incidents";
+    tone = "warn";
+  }
   if (affected > 0) {
     parts.push(`${affected} of ${total} components affected.`);
   } else if (tone === "up") {
@@ -239,7 +254,9 @@ function deriveSummary(data: PublicStatusPayload): Summary {
         : `All ${total} components are running normally.`,
     );
   } else if (incidents > 0) {
-    parts.push(`We are working on ${plural(incidents, "active incident")}.`);
+    parts.push(
+      `We are working on ${plural(incidents, "active incident")}. Automated checks are passing for ${total === 1 ? "the component" : `all ${total} components`} on this page.`,
+    );
   } else {
     parts.push(`${total} of ${total} components reporting.`);
   }
@@ -681,8 +698,9 @@ export function PublicStatusPage({
     return () => mq.removeEventListener("change", listener);
   }, []);
 
-  const fetchBySlug = useCallback(async (slug: string) => {
-    setErr(null);
+  /** `silent` refreshes keep the current view on failure instead of showing an error screen. */
+  const fetchBySlug = useCallback(async (slug: string, silent = false) => {
+    if (!silent) setErr(null);
     try {
       const res = await fetch(`/api/v1/public/status/${slug}`, {
         credentials: "include",
@@ -696,14 +714,14 @@ export function PublicStatusPage({
         if (body?.password_required) {
           setData(null);
           setLocked(body);
-        } else {
+        } else if (!silent) {
           setErr("unauthorized");
         }
-      } else {
+      } else if (!silent) {
         setErr("not_found");
       }
     } catch {
-      setErr("network");
+      if (!silent) setErr("network");
     }
   }, []);
 
@@ -721,34 +739,33 @@ export function PublicStatusPage({
     fetchBySlug(routeSlug);
   }, [routeSlug, initialData, initialLocked, fetchBySlug]);
 
-  // Initialize default collapsed state whenever page sections load
+  // Keep the page live: refetch every minute while the tab is visible and when it regains focus.
+  const refreshSlug = data?.slug ?? null;
+  useEffect(() => {
+    if (!refreshSlug) return;
+    const refresh = () => {
+      if (document.visibilityState === "visible") void fetchBySlug(refreshSlug, true);
+    };
+    const timer = window.setInterval(refresh, 60_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [refreshSlug, fetchBySlug]);
+
+  // Default collapsed state for sections; refreshes keep whatever the visitor toggled.
   useEffect(() => {
     if (!data?.sections) return;
-    const init: Record<string, boolean> = {};
-    for (const sec of data.sections) {
-      const key = sec.id ?? sec.name;
-      init[key] = sec.collapsible && sec.collapsed_by_default;
-    }
-    setCollapsedSections(init);
-  }, [data?.slug, data?.sections]);
-
-  // Apply custom document title and favicon when configured
-  useEffect(() => {
-    if (!data) return;
-    document.title = data.title;
-    if (!data.favicon_url) return;
-    let link = document.querySelector<HTMLLinkElement>("link[rel='icon']");
-    const prevHref = link?.href;
-    if (!link) {
-      link = document.createElement("link");
-      link.rel = "icon";
-      document.head.appendChild(link);
-    }
-    link.href = data.favicon_url;
-    return () => {
-      if (link && prevHref) link.href = prevHref;
-    };
-  }, [data]);
+    setCollapsedSections((prev) => {
+      const next: Record<string, boolean> = {};
+      for (const sec of data.sections) {
+        const key = sec.id ?? sec.name;
+        next[key] = key in prev ? prev[key] : sec.collapsible && sec.collapsed_by_default;
+      }
+      return next;
+    });
+  }, [data?.sections]);
 
   const activeSlug = data?.slug ?? locked?.slug ?? routeSlug;
   const baseTheme = data?.theme ?? locked?.theme ?? "forest";
@@ -763,6 +780,70 @@ export function PublicStatusPage({
   );
   // Forest lives on :root; still mark the wrapper so portalled menus inherit accent overrides.
   const themeAttr = dataThemeAttr ?? "forest";
+
+  // Document title, description, theme color and favicon for this page. The server injects the
+  // same tags into index.html for crawlers; this keeps them right in the SPA and restores the
+  // app defaults when the visitor navigates away.
+  const metaTitle = data?.title ?? locked?.title;
+  const metaDescription =
+    (data ? data.description : locked?.description) ??
+    (metaTitle ? `Live status, uptime history and incidents for ${metaTitle}.` : "");
+  const metaFavicon = data?.favicon_url ?? null;
+  const metaThemeColor =
+    COLOR_THEMES.find((c) => c.id === themeAttr)?.bg ?? COLOR_THEMES[0].bg;
+  useEffect(() => {
+    if (!metaTitle) return;
+    const restore: Array<() => void> = [];
+    const prevTitle = document.title;
+    document.title = metaTitle;
+    restore.push(() => {
+      document.title = prevTitle;
+    });
+    const setHeadAttr = (selector: string, make: () => HTMLElement, attr: string, value: string) => {
+      let el = document.head.querySelector<HTMLElement>(selector);
+      const created = !el;
+      if (!el) {
+        el = make();
+        document.head.appendChild(el);
+      }
+      const node = el;
+      const prev = node.getAttribute(attr);
+      node.setAttribute(attr, value);
+      restore.push(() => {
+        if (created) node.remove();
+        else if (prev != null) node.setAttribute(attr, prev);
+      });
+    };
+    const meta = (name: string) => () => {
+      const m = document.createElement("meta");
+      m.setAttribute("name", name);
+      return m;
+    };
+    setHeadAttr("meta[name='description']", meta("description"), "content", metaDescription);
+    setHeadAttr("meta[name='theme-color']", meta("theme-color"), "content", metaThemeColor);
+    if (metaFavicon) {
+      setHeadAttr(
+        "link[rel='icon']",
+        () => {
+          const l = document.createElement("link");
+          l.rel = "icon";
+          return l;
+        },
+        "href",
+        metaFavicon,
+      );
+      // The app icon is declared as SVG; drop the type so a PNG or ICO favicon still applies.
+      const icon = document.head.querySelector<HTMLLinkElement>("link[rel='icon']");
+      const prevType = icon?.getAttribute("type");
+      if (icon && prevType) {
+        icon.removeAttribute("type");
+        restore.push(() => icon.setAttribute("type", prevType));
+      }
+    }
+    return () => {
+      for (const undo of restore.reverse()) undo();
+    };
+  }, [metaTitle, metaDescription, metaFavicon, metaThemeColor]);
 
   const toggleLightDark = () => {
     if (currentlyLight) {
@@ -1161,6 +1242,27 @@ export function PublicStatusPage({
 
   const barProps = { barStyle, barDays, precision };
 
+  // The API also returns windows that ended in the last 7 days: label them as completed and
+  // list in-progress first, then upcoming (soonest first), then completed (latest first).
+  const nowMs = Date.now();
+  const maintenances = data.maintenances
+    .map((mw) => {
+      const state: MaintenanceState =
+        new Date(mw.ends_at).getTime() <= nowMs
+          ? "completed"
+          : new Date(mw.starts_at).getTime() <= nowMs
+            ? "live"
+            : "scheduled";
+      return { mw, state };
+    })
+    .sort((a, b) => {
+      if (a.state !== b.state) return MAINT_RANK[a.state] - MAINT_RANK[b.state];
+      const diff = new Date(a.mw.starts_at).getTime() - new Date(b.mw.starts_at).getTime();
+      return a.state === "completed" ? -diff : diff;
+    });
+  const liveMaint = maintenances.filter((m) => m.state === "live").length;
+  const plannedMaint = maintenances.filter((m) => m.state === "scheduled").length;
+
   /* ---------- header ---------- */
   const headerChrome: Record<Layout, { wrap: string; pad: string; title: string }> = {
     classic: { wrap: "border-b", pad: "py-6", title: "text-[24px] sm:text-[26px]" },
@@ -1404,8 +1506,13 @@ export function PublicStatusPage({
             },
             {
               label: "Maintenance",
-              value: data.maintenances.length > 0 ? `${data.maintenances.length} planned` : "None",
-              color: data.maintenances.length > 0 ? "var(--st-info)" : "var(--p-ink)",
+              value:
+                liveMaint > 0
+                  ? `${liveMaint} in progress`
+                  : plannedMaint > 0
+                    ? `${plannedMaint} planned`
+                    : "None",
+              color: liveMaint + plannedMaint > 0 ? "var(--st-info)" : "var(--p-ink)",
             },
           ].map((k, i) => (
             <div
@@ -1478,22 +1585,28 @@ export function PublicStatusPage({
     );
   };
 
-  const now = Date.now();
-  const renderMaintenance = (mw: PublicMaintenance) => {
-    const live =
-      new Date(mw.starts_at).getTime() <= now && new Date(mw.ends_at).getTime() > now;
+  const renderMaintenance = ({ mw, state }: { mw: PublicMaintenance; state: MaintenanceState }) => {
+    const done = state === "completed";
     return (
       <li key={mw.id} className={rowPad} style={{ borderColor: "var(--p-line)" }}>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <span
             className="inline-flex items-center rounded-[4px] border px-2 py-0.5 text-[13px] font-medium"
-            style={{
-              color: "var(--st-info)",
-              backgroundColor: "var(--st-info-bg)",
-              borderColor: "var(--st-info-line)",
-            }}
+            style={
+              done
+                ? {
+                    color: "var(--p-muted)",
+                    backgroundColor: "var(--p-hover)",
+                    borderColor: "var(--p-line)",
+                  }
+                : {
+                    color: "var(--st-info)",
+                    backgroundColor: "var(--st-info-bg)",
+                    borderColor: "var(--st-info-line)",
+                  }
+            }
           >
-            {live ? "In progress" : "Scheduled"}
+            {MAINT_LABEL[state]}
           </span>
           <span className="font-mono text-[13px]" style={{ color: "var(--p-muted)" }}>
             {formatWindow(mw.starts_at, mw.ends_at)}
@@ -1528,7 +1641,7 @@ export function PublicStatusPage({
             <CalendarClock className="h-4 w-4" aria-hidden="true" style={{ color: "var(--st-info)" }} />,
           )}
           <ul className={listShell} style={{ borderColor: "var(--p-line)" }}>
-            {data.maintenances.map(renderMaintenance)}
+            {maintenances.map(renderMaintenance)}
           </ul>
         </section>
       )}

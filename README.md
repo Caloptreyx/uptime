@@ -119,6 +119,8 @@ Or deploy [`docker-compose.probe.yml`](docker-compose.probe.yml) on Coolify / Do
 | `TWO_FACTOR_ISSUER` | `auth` | Authenticator app issuer name (default `Uptime`) |
 | `METRICS_TOKEN` | `server` | Optional bearer token for Prometheus `/metrics` |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM` | `server` | Optional instance-level SMTP for status page email subscribers |
+| `DISABLE_SIGNUP` | `auth` | `true` makes registration invite-only: only the first account and emails with a pending invitation can sign up |
+| `STATUS_PAGE_ACCESS_SECRET` | `server` | Optional key for password-protected status page unlock cookies (defaults to `BETTER_AUTH_SECRET`) |
 
 See [`.env.example`](.env.example) for the complete list.
 

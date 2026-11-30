@@ -127,18 +127,35 @@ pub async fn get_incident(
 pub async fn create_incident(
     State(state): State<AppState>,
     auth: AuthContext,
-    Json(req): Json<CreateIncidentRequest>,
+    Json(mut req): Json<CreateIncidentRequest>,
 ) -> ApiResult<Json<IncidentDetailDto>> {
     let org_id = auth.active_org_id()?;
     auth.require_org_role(&org_id, OrgRole::Member)?;
     if req.title.trim().is_empty() {
         return Err(ApiError::BadRequest("incident title is required".into()));
     }
+    if req.message.trim().is_empty() {
+        return Err(ApiError::BadRequest("the first update needs a message".into()));
+    }
+    req.status = parse_incident_status(&req.status)?;
+    req.severity = parse_severity(&req.severity)?;
+    if let Some(mid) = req.monitor_id {
+        let owned: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM monitors WHERE id = $1 AND org_id = $2)",
+        )
+        .bind(mid)
+        .bind(&org_id)
+        .fetch_one(&state.pool)
+        .await?;
+        if !owned {
+            return Err(ApiError::BadRequest("unknown monitor".into()));
+        }
+    }
 
     let incident: IncidentDto = sqlx::query_as(
         r#"
-        INSERT INTO incidents (org_id, monitor_id, title, status, severity, auto_created, cause, created_by)
-        VALUES ($1, $2, $3, $4, $5, FALSE, $6, $7)
+        INSERT INTO incidents (org_id, monitor_id, title, status, severity, auto_created, cause, created_by, resolved_at)
+        VALUES ($1, $2, $3, $4, $5, FALSE, $6, $7, CASE WHEN $4 = 'resolved' THEN NOW() END)
         RETURNING id, org_id, monitor_id, title, status, severity, auto_created, cause,
                   started_at, acknowledged_at, resolved_at, created_by, updated_at
         "#,
@@ -274,7 +291,7 @@ pub async fn add_incident_update(
     State(state): State<AppState>,
     auth: AuthContext,
     Path(id): Path<Uuid>,
-    Json(req): Json<PostIncidentUpdateRequest>,
+    Json(mut req): Json<PostIncidentUpdateRequest>,
 ) -> ApiResult<Json<IncidentUpdateDto>> {
     let (org_id, title, monitor_id): (String, String, Option<Uuid>) =
         sqlx::query_as("SELECT org_id, title, monitor_id FROM incidents WHERE id = $1")
@@ -283,6 +300,10 @@ pub async fn add_incident_update(
             .await?;
 
     auth.require_org_role(&org_id, OrgRole::Member)?;
+    req.status = parse_incident_status(&req.status)?;
+    if req.message.trim().is_empty() {
+        return Err(ApiError::BadRequest("write a message for this update".into()));
+    }
 
     let resolved = req.status.eq_ignore_ascii_case("resolved");
     let acked = req.status.eq_ignore_ascii_case("acknowledged")
@@ -352,4 +373,31 @@ pub async fn add_incident_update(
     .await;
 
     Ok(Json(update))
+}
+
+const INCIDENT_STATUSES: [&str; 5] =
+    ["investigating", "acknowledged", "identified", "monitoring", "resolved"];
+
+/// Normalizes an incident status; unknown values would never leave "open" in the UI.
+fn parse_incident_status(raw: &str) -> ApiResult<String> {
+    let s = raw.trim().to_lowercase();
+    if INCIDENT_STATUSES.contains(&s.as_str()) {
+        Ok(s)
+    } else {
+        Err(ApiError::BadRequest(format!(
+            "status must be one of: {}",
+            INCIDENT_STATUSES.join(", ")
+        )))
+    }
+}
+
+fn parse_severity(raw: &str) -> ApiResult<String> {
+    let s = raw.trim().to_lowercase();
+    if matches!(s.as_str(), "minor" | "major" | "critical") {
+        Ok(s)
+    } else {
+        Err(ApiError::BadRequest(
+            "severity must be one of: minor, major, critical".into(),
+        ))
+    }
 }

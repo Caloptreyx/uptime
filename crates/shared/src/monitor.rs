@@ -502,6 +502,11 @@ impl MonitorConfig {
                         "at least one JSON assertion is required".into(),
                     ));
                 }
+                if c.assertions.iter().any(|a| a.path.trim().is_empty()) {
+                    return Err(ConfigValidationError::Invalid(
+                        "every JSON assertion needs a path".into(),
+                    ));
+                }
                 Ok(())
             }
             Self::HttpSynthetic(c) => {
@@ -562,14 +567,17 @@ impl MonitorConfig {
                 }
                 Ok(())
             }
-            Self::Tls(c) => validate_host_port(&c.host, c.port),
+            Self::Tls(c) => {
+                validate_host_port(&c.host, c.port)?;
+                validate_expiry_days(c.warn_days, c.critical_days)
+            }
             Self::Rdap(c) => {
                 if !c.domain.contains('.') || c.domain.trim().len() < 4 {
                     return Err(ConfigValidationError::Invalid(
                         "valid domain name is required".into(),
                     ));
                 }
-                Ok(())
+                validate_expiry_days(c.warn_days, c.critical_days)
             }
             Self::MinecraftJava(c) => validate_host_port(&c.host, c.port),
             Self::MinecraftBedrock(c) => validate_host_port(&c.host, c.port),
@@ -612,6 +620,15 @@ fn validate_host_port(host: &str, port: u16) -> Result<(), ConfigValidationError
     Ok(())
 }
 
+fn validate_expiry_days(warn_days: u32, critical_days: u32) -> Result<(), ConfigValidationError> {
+    if critical_days > warn_days {
+        return Err(ConfigValidationError::Invalid(
+            "critical_days must not be greater than warn_days".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -639,5 +656,14 @@ mod tests {
             check_tls_expiry_days: None,
         });
         assert!(bad_http.validate().is_err());
+
+        let inverted_expiry = MonitorConfig::Tls(TlsConfig {
+            host: "example.com".into(),
+            port: 443,
+            sni: None,
+            warn_days: 3,
+            critical_days: 14,
+        });
+        assert!(inverted_expiry.validate().is_err());
     }
 }

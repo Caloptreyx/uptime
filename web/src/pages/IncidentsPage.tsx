@@ -93,6 +93,7 @@ export function IncidentsPage({ liveTick }: { liveTick: number }) {
   const [title, setTitle] = useState("");
   const [severity, setSeverity] = useState("major");
   const [message, setMessage] = useState("");
+  const [incMonitor, setIncMonitor] = useState("");
   const [createError, setCreateError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
@@ -205,11 +206,13 @@ export function IncidentsPage({ liveTick }: { liveTick: number }) {
           severity,
           status: "investigating",
           message,
+          monitor_id: incMonitor || null,
         }),
       });
       setShowNew(false);
       setTitle("");
       setMessage("");
+      setIncMonitor("");
       setSelected(created);
       setEditTitle(created.title);
       setEditSeverity(created.severity);
@@ -324,6 +327,31 @@ export function IncidentsPage({ liveTick }: { liveTick: number }) {
               <option value="critical">Critical</option>
             </select>
           </div>
+          {monitors.length > 0 && (
+            <div>
+              <label htmlFor="inc-monitor" className="pg-label">
+                Affected monitor
+              </label>
+              <select
+                id="inc-monitor"
+                value={incMonitor}
+                onChange={(e) => setIncMonitor(e.target.value)}
+                aria-describedby="inc-monitor-hint"
+                className="pg-select"
+              >
+                <option value="">None, workspace wide</option>
+                {monitors.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                  </option>
+                ))}
+              </select>
+              <p id="inc-monitor-hint" className="mt-1.5 text-[13px]" style={{ color: "var(--p-muted)" }}>
+                Subscribers of status pages that show this monitor get the update. With none, every
+                status page in the workspace is notified.
+              </p>
+            </div>
+          )}
           <div>
             <label htmlFor="inc-message" className="pg-label">
               First update

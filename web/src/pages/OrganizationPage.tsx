@@ -1,5 +1,15 @@
-import { MailPlus, MoreHorizontal, Trash2, UserMinus, Users } from "lucide-react";
+import {
+  Building2,
+  Link2,
+  LogOut,
+  MailPlus,
+  MoreHorizontal,
+  Trash2,
+  UserMinus,
+  Users,
+} from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { ArrowGlyph } from "../components/BrandMark";
 import { Dialog } from "../components/Dialog";
 import { EmptyState } from "../components/EmptyState";
@@ -30,6 +40,20 @@ interface OrgInvitation {
   expiresAt?: string | Date;
 }
 
+interface InvitationDetails {
+  id: string;
+  email: string;
+  role: string;
+  organizationName: string;
+  inviterEmail: string;
+  expiresAt: string | Date;
+}
+
+type PendingAction =
+  | { kind: "remove"; member: OrgMember }
+  | { kind: "cancel"; invitation: OrgInvitation }
+  | { kind: "leave" };
+
 const ROLES: Array<{ value: Role; label: string }> = [
   { value: "member", label: "Member" },
   { value: "admin", label: "Admin" },
@@ -38,7 +62,217 @@ const ROLES: Array<{ value: Role; label: string }> = [
 
 const roleLabel = (r: string) => ROLES.find((x) => x.value === r)?.label ?? r;
 
+/** Better Auth error codes whose stock message is unclear in this UI. */
+const ERROR_COPY: Record<string, string> = {
+  YOU_ARE_NOT_THE_RECIPIENT_OF_THE_INVITATION:
+    "This invitation was sent to a different email address. Sign in with the invited address to accept it.",
+  INVITATION_NOT_FOUND:
+    "This invitation is no longer valid. It may have expired, been cancelled or already been used.",
+  YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER:
+    "You are the only owner. Make another member an owner before you leave.",
+  YOU_CANNOT_LEAVE_THE_ORGANIZATION_WITHOUT_AN_OWNER:
+    "A workspace needs at least one owner. Make another member an owner first.",
+};
+
+function authErrorText(
+  err: { message?: string; code?: string } | null | undefined,
+  fallback: string,
+): string {
+  return (err?.code && ERROR_COPY[err.code]) || err?.message || fallback;
+}
+
+/** Uptime sends no invitation emails, so admins share this link; it opens this page. */
+const inviteLink = (id: string) =>
+  `${window.location.origin}/organization?invitation=${encodeURIComponent(id)}`;
+
+/** Accept or decline an invitation opened from a shared link (`?invitation=<id>`). */
+function InvitationPanel({ invitationId, onDone }: { invitationId: string; onDone: () => void }) {
+  const [details, setDetails] = useState<InvitationDetails | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<"accept" | "decline" | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    authClient.organization
+      .getInvitation({ query: { id: invitationId } })
+      .then((res) => {
+        if (cancelled) return;
+        if (res.error) {
+          setError(authErrorText(res.error, "Could not load this invitation."));
+        } else {
+          setDetails(res.data as unknown as InvitationDetails);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setError("Could not load this invitation.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [invitationId]);
+
+  const respond = async (accept: boolean) => {
+    setBusy(accept ? "accept" : "decline");
+    setError(null);
+    const res = accept
+      ? await authClient.organization.acceptInvitation({ invitationId })
+      : await authClient.organization.rejectInvitation({ invitationId });
+    if (res.error) {
+      setBusy(null);
+      setError(authErrorText(res.error, "Could not update this invitation."));
+      return;
+    }
+    if (accept) {
+      // Accepting makes the workspace active in the session; reload so every view uses it.
+      window.location.assign("/");
+      return;
+    }
+    setBusy(null);
+    onDone();
+  };
+
+  return (
+    <section aria-labelledby="invitation-title" className="pg-panel p-5 sm:p-6">
+      <h2 id="invitation-title" className="pg-section-title">
+        {details ? `Join ${details.organizationName}` : "Workspace invitation"}
+      </h2>
+      {details === null && error === null && (
+        <div className="mt-3 space-y-2" aria-busy="true">
+          <div className="pg-skeleton h-4 w-72 max-w-full" />
+          <div className="pg-skeleton h-4 w-48" />
+        </div>
+      )}
+      {details && (
+        <p className="mt-2 text-[14px]" style={{ color: "var(--p-muted)" }}>
+          {details.inviterEmail} invited {details.email} to join as{" "}
+          {roleLabel(details.role).toLowerCase()}. The invitation expires{" "}
+          {relativeTime(new Date(details.expiresAt).toISOString())}.
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="mt-3 text-[14px]" style={{ color: "var(--st-down)" }}>
+          {error}
+        </p>
+      )}
+      <div className="mt-4 flex flex-col-reverse gap-2 sm:flex-row">
+        {details ? (
+          <>
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => respond(true)}
+              className="pg-btn pg-btn--primary"
+            >
+              <span>{busy === "accept" ? "Joining..." : "Accept invitation"}</span>
+              {busy !== "accept" && <ArrowGlyph />}
+            </button>
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => respond(false)}
+              className="pg-btn pg-btn--secondary"
+            >
+              {busy === "decline" ? "Declining..." : "Decline"}
+            </button>
+          </>
+        ) : (
+          error && (
+            <button type="button" onClick={onDone} className="pg-btn pg-btn--secondary">
+              Dismiss
+            </button>
+          )
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** First-run state for accounts that belong to no workspace yet. */
+function NoWorkspace({ invitationId, onInvitationDone }: { invitationId: string | null; onInvitationDone: () => void }) {
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleCreate = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setError("Write a name for the workspace.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    const slug = trimmed
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
+    const res = await authClient.organization.create({
+      name: trimmed,
+      slug: `${slug || "org"}-${Math.random().toString(36).slice(2, 6)}`,
+    });
+    if (res.error || !res.data?.id) {
+      setBusy(false);
+      setError(res.error?.message || "Could not create the workspace. Try again.");
+      return;
+    }
+    await authClient.organization.setActive({ organizationId: res.data.id });
+    window.location.assign("/");
+  };
+
+  return (
+    <div className="pg-enter space-y-6">
+      <PageHeader
+        title="Organization"
+        description="Monitors, incidents and status pages live in a workspace. Join one you were invited to, or create your own."
+      />
+      {invitationId && <InvitationPanel invitationId={invitationId} onDone={onInvitationDone} />}
+      <section aria-labelledby="create-ws-title" className="pg-panel p-5 sm:p-6">
+        <div className="flex items-start gap-3">
+          <Building2 className="mt-0.5 h-5 w-5 shrink-0" style={{ color: "var(--p-accent)" }} aria-hidden="true" />
+          <div>
+            <h2 id="create-ws-title" className="pg-section-title">
+              You are not in a workspace yet
+            </h2>
+            <p className="mt-1 text-[14px]" style={{ color: "var(--p-muted)" }}>
+              If a teammate invited you, open the invitation link they shared while signed in
+              as this account. Otherwise create a workspace; you become its owner.
+            </p>
+          </div>
+        </div>
+        <form onSubmit={handleCreate} className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
+          <div className="w-full sm:max-w-sm">
+            <label htmlFor="ws-name" className="pg-label">
+              Workspace name
+            </label>
+            <input
+              id="ws-name"
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Platform team"
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? "ws-error" : undefined}
+              className="pg-input"
+            />
+          </div>
+          <button type="submit" disabled={busy} className="pg-btn pg-btn--primary">
+            <span>{busy ? "Creating..." : "Create workspace"}</span>
+            {!busy && <ArrowGlyph />}
+          </button>
+        </form>
+        {error && (
+          <p id="ws-error" role="alert" className="mt-3 text-[14px]" style={{ color: "var(--st-down)" }}>
+            {error}
+          </p>
+        )}
+      </section>
+    </div>
+  );
+}
+
 export function OrganizationPage({ me }: { me: AuthMeResponse }) {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const invitationId = searchParams.get("invitation");
   const [members, setMembers] = useState<OrgMember[] | null>(null);
   const [invitations, setInvitations] = useState<OrgInvitation[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -46,15 +280,28 @@ export function OrganizationPage({ me }: { me: AuthMeResponse }) {
   const [inviteRole, setInviteRole] = useState<Role>("member");
   const [inviting, setInviting] = useState(false);
   const [inviteMsg, setInviteMsg] = useState<{ text: string; ok: boolean } | null>(null);
-  const [rowError, setRowError] = useState<string | null>(null);
-  const [toRemove, setToRemove] = useState<OrgMember | null>(null);
-  const [toCancel, setToCancel] = useState<OrgInvitation | null>(null);
+  const [createdLink, setCreatedLink] = useState<string | null>(null);
+  const [linkCopied, setLinkCopied] = useState(false);
+  const [rowNotice, setRowNotice] = useState<{ text: string; ok: boolean } | null>(null);
+  const [pending, setPending] = useState<PendingAction | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [confirmError, setConfirmError] = useState<string | null>(null);
 
   const activeOrg = me.memberships.find(
     (m) => m.organizationId === me.active_organization_id,
   );
+  // Organization permissions come from the membership role; Better Auth does not extend them to
+  // server admins, so controls follow the role alone.
+  const myRole = me.active_organization_role;
+  const isOwner = myRole === "owner";
+  const canManage = isOwner || myRole === "admin";
+  const assignableRoles = isOwner ? ROLES : ROLES.filter((r) => r.value !== "owner");
+
+  const clearInvitationParam = () => {
+    const next = new URLSearchParams(searchParams);
+    next.delete("invitation");
+    setSearchParams(next, { replace: true });
+  };
 
   const loadMembers = async () => {
     if (!activeOrg) return;
@@ -83,24 +330,40 @@ export function OrganizationPage({ me }: { me: AuthMeResponse }) {
     });
   }, [activeOrg?.organizationId]);
 
+  if (!activeOrg) {
+    return <NoWorkspace invitationId={invitationId} onInvitationDone={clearInvitationParam} />;
+  }
+
+  const copyLink = async (link: string, onCopied: () => void) => {
+    try {
+      await navigator.clipboard.writeText(link);
+      onCopied();
+    } catch {
+      setRowNotice({ text: `Copy failed. The invite link is ${link}`, ok: false });
+    }
+  };
+
   const handleInvite = async (e: FormEvent) => {
     e.preventDefault();
-    if (!activeOrg) return;
     setInviteMsg(null);
+    setCreatedLink(null);
     setInviting(true);
     try {
+      const email = inviteEmail.trim();
       const res = await authClient.organization.inviteMember({
-        email: inviteEmail.trim(),
+        email,
         role: inviteRole,
         organizationId: activeOrg.organizationId,
       });
-      if (res.error) {
-        setInviteMsg({ text: res.error.message || "Failed to send invitation", ok: false });
+      if (res.error || !res.data) {
+        setInviteMsg({ text: res.error?.message || "Could not create the invitation", ok: false });
       } else {
         setInviteMsg({
-          text: `Invitation created for ${inviteEmail.trim()} as ${roleLabel(inviteRole).toLowerCase()}.`,
+          text: `Invitation created for ${email} as ${roleLabel(inviteRole).toLowerCase()}. Uptime does not email invitations, so send them this link. It works once they sign in or create an account with that address.`,
           ok: true,
         });
+        setCreatedLink(inviteLink(res.data.id));
+        setLinkCopied(false);
         setInviteEmail("");
         await loadMembers();
       }
@@ -110,56 +373,81 @@ export function OrganizationPage({ me }: { me: AuthMeResponse }) {
   };
 
   const handleRoleChange = async (memberId: string, role: Role) => {
-    if (!activeOrg) return;
-    setRowError(null);
+    setRowNotice(null);
     const res = await authClient.organization.updateMemberRole({
       memberId,
       role,
       organizationId: activeOrg.organizationId,
     });
     if (res.error) {
-      setRowError(res.error.message || "Role update failed");
+      setRowNotice({ text: authErrorText(res.error, "Role update failed"), ok: false });
     } else {
       await loadMembers();
     }
   };
 
   const runConfirm = async () => {
-    if (!activeOrg) return;
+    if (!pending) return;
     setConfirmBusy(true);
     setConfirmError(null);
     try {
-      const res = toRemove
-        ? await authClient.organization.removeMember({
-            memberIdOrEmail: toRemove.id,
-            organizationId: activeOrg.organizationId,
-          })
-        : toCancel
-          ? await authClient.organization.cancelInvitation({ invitationId: toCancel.id })
-          : null;
-      if (res?.error) {
-        setConfirmError(res.error.message || "Request failed");
+      const res =
+        pending.kind === "remove"
+          ? await authClient.organization.removeMember({
+              memberIdOrEmail: pending.member.id,
+              organizationId: activeOrg.organizationId,
+            })
+          : pending.kind === "cancel"
+            ? await authClient.organization.cancelInvitation({ invitationId: pending.invitation.id })
+            : await authClient.organization.leave({ organizationId: activeOrg.organizationId });
+      if (res.error) {
+        setConfirmError(authErrorText(res.error, "Request failed"));
         return;
       }
-      setToRemove(null);
-      setToCancel(null);
+      if (pending.kind === "leave") {
+        // The session switches to another workspace (or none); reload so every view follows.
+        window.location.assign("/");
+        return;
+      }
+      setPending(null);
       await loadMembers();
     } finally {
       setConfirmBusy(false);
     }
   };
 
-  const canManage =
-    me.is_server_admin ||
-    me.active_organization_role === "owner" ||
-    me.active_organization_role === "admin";
+  const openConfirm = (action: PendingAction) => {
+    setConfirmError(null);
+    setPending(action);
+  };
+
+  const confirmCopy =
+    pending?.kind === "remove"
+      ? {
+          title: "Remove member",
+          description: `${pending.member.user.name} loses access to ${activeOrg.name} right away. You can invite them again later.`,
+          action: "Remove member",
+        }
+      : pending?.kind === "cancel"
+        ? {
+            title: "Cancel invitation",
+            description: `The invitation link for ${pending.invitation.email} stops working.`,
+            action: "Cancel invitation",
+          }
+        : {
+            title: "Leave workspace",
+            description: `You lose access to ${activeOrg.name} and its monitors right away. An admin has to invite you again to come back.`,
+            action: "Leave workspace",
+          };
 
   return (
     <div className="pg-enter space-y-6">
       <PageHeader
-        title={activeOrg?.name ?? "Organization"}
+        title={activeOrg.name}
         description="Invite teammates and choose what each of them can change in this workspace."
       />
+
+      {invitationId && <InvitationPanel invitationId={invitationId} onDone={clearInvitationParam} />}
 
       {canManage && (
         <section aria-labelledby="invite-title" className="pg-panel p-5 sm:p-6">
@@ -193,7 +481,7 @@ export function OrganizationPage({ me }: { me: AuthMeResponse }) {
                   onChange={(e) => setInviteRole(e.target.value as Role)}
                   className="pg-select"
                 >
-                  {ROLES.map((r) => (
+                  {assignableRoles.map((r) => (
                     <option key={r.value} value={r.value}>
                       {r.label}
                     </option>
@@ -201,7 +489,7 @@ export function OrganizationPage({ me }: { me: AuthMeResponse }) {
                 </select>
               </div>
               <button type="submit" disabled={inviting} className="pg-btn pg-btn--primary">
-                <span>{inviting ? "Sending..." : "Send invite"}</span>
+                <span>{inviting ? "Creating..." : "Create invite"}</span>
                 {!inviting && <ArrowGlyph />}
               </button>
             </div>
@@ -213,6 +501,29 @@ export function OrganizationPage({ me }: { me: AuthMeResponse }) {
               >
                 {inviteMsg.text}
               </p>
+            )}
+            {createdLink && (
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <label htmlFor="org-invite-link" className="sr-only">
+                  Invite link
+                </label>
+                <input
+                  id="org-invite-link"
+                  type="text"
+                  readOnly
+                  value={createdLink}
+                  onFocus={(e) => e.currentTarget.select()}
+                  className="pg-input min-w-0 flex-1 font-mono text-[13px]"
+                />
+                <button
+                  type="button"
+                  onClick={() => copyLink(createdLink, () => setLinkCopied(true))}
+                  className="pg-btn pg-btn--secondary shrink-0"
+                >
+                  <Link2 className="h-4 w-4" aria-hidden="true" />
+                  <span>{linkCopied ? "Copied" : "Copy link"}</span>
+                </button>
+              </div>
             )}
           </form>
         </section>
@@ -229,9 +540,13 @@ export function OrganizationPage({ me }: { me: AuthMeResponse }) {
             </span>
           )}
         </div>
-        {(loadError || rowError) && (
-          <p role="alert" className="px-5 pb-3 text-[14px]" style={{ color: "var(--st-down)" }}>
-            {loadError ?? rowError}
+        {(loadError || rowNotice) && (
+          <p
+            role={loadError || !rowNotice?.ok ? "alert" : "status"}
+            className="px-5 pb-3 text-[14px]"
+            style={{ color: loadError || !rowNotice?.ok ? "var(--st-down)" : "var(--st-up)" }}
+          >
+            {loadError ?? rowNotice?.text}
           </p>
         )}
         {members === null ? (
@@ -256,32 +571,40 @@ export function OrganizationPage({ me }: { me: AuthMeResponse }) {
           <ul className="divide-y border-t" style={{ borderColor: "var(--p-line)" }}>
             {members.map((m) => {
               const isSelf = m.userId === me.user.id;
+              // Only owners can change or remove another owner.
+              const canManageRow = canManage && !isSelf && (isOwner || m.role !== "owner");
               const initials = (m.user.name || m.user.email)
                 .split(/\s+/)
                 .map((p) => p[0])
                 .join("")
                 .slice(0, 2)
                 .toUpperCase();
-              const items: MenuEntry[] = [
-                { heading: "Role" },
-                ...ROLES.map((r) => ({
-                  label: r.label,
-                  checked: m.role === r.value,
-                  onSelect: () => {
-                    if (m.role !== r.value) void handleRoleChange(m.id, r.value);
-                  },
-                })),
-                { separator: true },
-                {
-                  label: "Remove from workspace",
-                  icon: UserMinus,
-                  danger: true,
-                  onSelect: () => {
-                    setConfirmError(null);
-                    setToRemove(m);
-                  },
-                },
-              ];
+              const items: MenuEntry[] = isSelf
+                ? [
+                    {
+                      label: "Leave workspace",
+                      icon: LogOut,
+                      danger: true,
+                      onSelect: () => openConfirm({ kind: "leave" }),
+                    },
+                  ]
+                : [
+                    { heading: "Role" },
+                    ...assignableRoles.map((r) => ({
+                      label: r.label,
+                      checked: m.role === r.value,
+                      onSelect: () => {
+                        if (m.role !== r.value) void handleRoleChange(m.id, r.value);
+                      },
+                    })),
+                    { separator: true },
+                    {
+                      label: "Remove from workspace",
+                      icon: UserMinus,
+                      danger: true,
+                      onSelect: () => openConfirm({ kind: "remove", member: m }),
+                    },
+                  ];
               return (
                 <li
                   key={m.id}
@@ -309,10 +632,10 @@ export function OrganizationPage({ me }: { me: AuthMeResponse }) {
                     </div>
                   </div>
                   <span className="pg-chip shrink-0 capitalize">{roleLabel(m.role)}</span>
-                  {canManage && !isSelf ? (
+                  {isSelf || canManageRow ? (
                     <Menu
-                      label={`Manage ${m.user.name}`}
-                      triggerLabel={`Manage ${m.user.name}`}
+                      label={isSelf ? "Your membership" : `Manage ${m.user.name}`}
+                      triggerLabel={isSelf ? "Your membership" : `Manage ${m.user.name}`}
                       triggerClassName="pg-icon-btn"
                       align="end"
                       items={items}
@@ -320,7 +643,7 @@ export function OrganizationPage({ me }: { me: AuthMeResponse }) {
                       <MoreHorizontal className="h-4 w-4" />
                     </Menu>
                   ) : (
-                    canManage && <span className="hidden w-[38px] sm:block" aria-hidden="true" />
+                    <span className="hidden w-[38px] sm:block" aria-hidden="true" />
                   )}
                 </li>
               );
@@ -370,13 +693,19 @@ export function OrganizationPage({ me }: { me: AuthMeResponse }) {
                     align="end"
                     items={[
                       {
+                        label: "Copy invite link",
+                        icon: Link2,
+                        onSelect: () =>
+                          copyLink(inviteLink(inv.id), () =>
+                            setRowNotice({ text: `Invite link for ${inv.email} copied.`, ok: true }),
+                          ),
+                      },
+                      { separator: true },
+                      {
                         label: "Cancel invitation",
                         icon: Trash2,
                         danger: true,
-                        onSelect: () => {
-                          setConfirmError(null);
-                          setToCancel(inv);
-                        },
+                        onSelect: () => openConfirm({ kind: "cancel", invitation: inv }),
                       },
                     ]}
                   >
@@ -390,19 +719,10 @@ export function OrganizationPage({ me }: { me: AuthMeResponse }) {
       )}
 
       <Dialog
-        open={toRemove !== null || toCancel !== null}
-        onClose={() => {
-          setToRemove(null);
-          setToCancel(null);
-        }}
-        title={toRemove ? "Remove member" : "Cancel invitation"}
-        description={
-          toRemove
-            ? `${toRemove.user.name} loses access to ${activeOrg?.name ?? "this workspace"} right away. You can invite them again later.`
-            : toCancel
-              ? `The invitation link sent to ${toCancel.email} stops working.`
-              : undefined
-        }
+        open={pending !== null}
+        onClose={() => setPending(null)}
+        title={confirmCopy.title}
+        description={pending ? confirmCopy.description : undefined}
       >
         {confirmError && (
           <p role="alert" className="mb-3 text-[14px]" style={{ color: "var(--st-down)" }}>
@@ -410,14 +730,7 @@ export function OrganizationPage({ me }: { me: AuthMeResponse }) {
           </p>
         )}
         <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-          <button
-            type="button"
-            onClick={() => {
-              setToRemove(null);
-              setToCancel(null);
-            }}
-            className="pg-btn pg-btn--secondary"
-          >
+          <button type="button" onClick={() => setPending(null)} className="pg-btn pg-btn--secondary">
             Keep
           </button>
           <button
@@ -426,7 +739,7 @@ export function OrganizationPage({ me }: { me: AuthMeResponse }) {
             disabled={confirmBusy}
             className="pg-btn pg-btn--danger"
           >
-            {confirmBusy ? "Working..." : toRemove ? "Remove member" : "Cancel invitation"}
+            {confirmBusy ? "Working..." : confirmCopy.action}
           </button>
         </div>
       </Dialog>

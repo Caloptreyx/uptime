@@ -117,6 +117,22 @@ pub async fn create_alertmanager_integration(
     if name.is_empty() {
         return Err(ApiError::BadRequest("integration name is required".into()));
     }
+    // The default monitor links incidents to a monitor; it must belong to this organization or
+    // its incidents would interfere with another tenant's monitor (auto-resolve, dedupe).
+    if let Some(monitor_id) = req.default_monitor_id {
+        let owned: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM monitors WHERE id = $1 AND org_id = $2)",
+        )
+        .bind(monitor_id)
+        .bind(&org_id)
+        .fetch_one(&state.pool)
+        .await?;
+        if !owned {
+            return Err(ApiError::BadRequest(
+                "default monitor not found in this organization".into(),
+            ));
+        }
+    }
 
     let raw_token = generate_token("pgam");
     let token_hash = sha256_hex(&raw_token);
@@ -472,20 +488,51 @@ fn normalize_incident_severity(raw: &str) -> String {
     }
 }
 
+fn lookup_placeholder<'a>(
+    raw: &str,
+    labels: &'a BTreeMap<String, String>,
+    annotations: &'a BTreeMap<String, String>,
+) -> Option<&'a String> {
+    let key = raw.trim().trim_start_matches('.');
+    if let Some(k) = key.strip_prefix("Labels.").or_else(|| key.strip_prefix("labels.")) {
+        labels.get(k)
+    } else if let Some(k) = key
+        .strip_prefix("Annotations.")
+        .or_else(|| key.strip_prefix("annotations."))
+    {
+        annotations.get(k)
+    } else {
+        labels.get(key).or_else(|| annotations.get(key))
+    }
+}
+
+/// Renders `{{name}}` placeholders from alert labels (first) and annotations. Accepts the
+/// whitespace and Go-template spellings people paste from AlertManager configs, such as
+/// `{{ alertname }}` or `{{ .Labels.instance }}`; placeholders with no value render empty.
 pub fn render_alert_title(
     template: Option<&str>,
     labels: &BTreeMap<String, String>,
     annotations: &BTreeMap<String, String>,
 ) -> String {
     if let Some(tpl) = template.map(str::trim).filter(|s| !s.is_empty()) {
-        let mut rendered = tpl.to_string();
-        for (k, v) in labels {
-            rendered = rendered.replace(&format!("{{{{{k}}}}}"), v);
+        let mut rendered = String::with_capacity(tpl.len());
+        let mut rest = tpl;
+        while let Some(start) = rest.find("{{") {
+            rendered.push_str(&rest[..start]);
+            let after = &rest[start + 2..];
+            let Some(end) = after.find("}}") else {
+                rendered.push_str(&rest[start..]);
+                rest = "";
+                break;
+            };
+            if let Some(value) = lookup_placeholder(&after[..end], labels, annotations) {
+                rendered.push_str(value);
+            }
+            rest = &after[end + 2..];
         }
-        for (k, v) in annotations {
-            rendered = rendered.replace(&format!("{{{{{k}}}}}"), v);
-        }
-        let cleaned = rendered.trim().to_string();
+        rendered.push_str(rest);
+
+        let cleaned = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
         if !cleaned.is_empty() {
             return cleaned;
         }
@@ -566,5 +613,35 @@ mod tests {
         let fp2 = compute_fingerprint(None, &labels);
         assert_eq!(fp1, fp2);
         assert_eq!(compute_fingerprint(Some("abc123"), &labels), "abc123");
+    }
+
+    #[test]
+    fn title_templates_accept_spacing_go_syntax_and_missing_keys() {
+        let mut labels = BTreeMap::new();
+        labels.insert("alertname".into(), "DiskFull".into());
+        labels.insert("instance".into(), "db-1:9100".into());
+        let mut annotations = BTreeMap::new();
+        annotations.insert("summary".into(), "95% used".into());
+
+        assert_eq!(
+            render_alert_title(
+                Some("{{ alertname }} on {{ .Labels.instance }}: {{.Annotations.summary}}"),
+                &labels,
+                &annotations,
+            ),
+            "DiskFull on db-1:9100: 95% used"
+        );
+        assert_eq!(
+            render_alert_title(Some("{{alertname}} in {{namespace}}"), &labels, &annotations),
+            "DiskFull in"
+        );
+        assert_eq!(
+            render_alert_title(Some("{{namespace}}"), &labels, &annotations),
+            "DiskFull (db-1:9100)"
+        );
+        assert_eq!(
+            render_alert_title(Some("Broken {{alertname"), &labels, &annotations),
+            "Broken {{alertname"
+        );
     }
 }

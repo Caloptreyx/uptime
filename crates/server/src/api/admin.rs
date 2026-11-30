@@ -137,11 +137,14 @@ pub async fn admin_set_user_role(
         ));
     }
 
-    sqlx::query(r#"UPDATE "user" SET role = $2, "updatedAt" = NOW() WHERE id = $1"#)
+    let result = sqlx::query(r#"UPDATE "user" SET role = $2, "updatedAt" = NOW() WHERE id = $1"#)
         .bind(&user_id)
         .bind(&req.role)
         .execute(&state.pool)
         .await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::NotFound("user not found".into()));
+    }
 
     Ok(Json(serde_json::json!({ "ok": true, "role": req.role })))
 }
@@ -158,14 +161,24 @@ pub async fn admin_set_user_banned(
         return Err(ApiError::BadRequest("you cannot ban yourself".into()));
     }
 
-    sqlx::query(
-        r#"UPDATE "user" SET banned = $2, "banReason" = $3, "updatedAt" = NOW() WHERE id = $1"#,
+    // Unbanning clears the reason and any expiry Better Auth may have stored; bans set here
+    // are permanent until an admin lifts them.
+    let result = sqlx::query(
+        r#"UPDATE "user"
+           SET banned = $2,
+               "banReason" = CASE WHEN $2 THEN $3 ELSE NULL END,
+               "banExpires" = NULL,
+               "updatedAt" = NOW()
+           WHERE id = $1"#,
     )
     .bind(&user_id)
     .bind(req.banned)
     .bind(&req.reason)
     .execute(&state.pool)
     .await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::NotFound("user not found".into()));
+    }
 
     if req.banned {
         let _ = sqlx::query(r#"DELETE FROM "session" WHERE "userId" = $1"#)

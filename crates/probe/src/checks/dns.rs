@@ -24,14 +24,20 @@ pub async fn check_dns(cfg: &DnsConfig, timeout: Duration) -> SingleCheckOutcome
     let resolver = if let Some(ns) = &cfg.nameserver
         && !ns.trim().is_empty()
     {
-        let sock_str = if ns.contains(':') {
-            ns.clone()
-        } else {
-            format!("{ns}:53")
+        // Accept `1.1.1.1`, `1.1.1.1:5353`, `2606:4700::1111` and `[2606:4700::1111]:53`.
+        let ns = ns.trim();
+        let parsed = match ns.parse::<std::net::IpAddr>() {
+            Ok(ip) => Ok(SocketAddr::new(ip, 53)),
+            Err(_) => ns.parse::<SocketAddr>(),
         };
-        let addr: SocketAddr = match sock_str.parse() {
+        let addr: SocketAddr = match parsed {
             Ok(a) => a,
-            Err(e) => return SingleCheckOutcome::down(0.0, format!("invalid nameserver: {e}")),
+            Err(_) => {
+                return SingleCheckOutcome::down(
+                    0.0,
+                    format!("invalid nameserver '{ns}': use an IP address, optionally with :port"),
+                );
+            }
         };
         let mut rcfg = ResolverConfig::new();
         rcfg.add_name_server(NameServerConfig::new(addr, Protocol::Udp));

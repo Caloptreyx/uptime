@@ -77,6 +77,11 @@ fn prom_escape(s: &str) -> String {
     out
 }
 
+/// Compares secrets without short-circuiting on the first differing byte.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
 pub async fn get_prometheus_metrics(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -90,7 +95,7 @@ pub async fn get_prometheus_metrics(
             .map(str::trim)
             .or_else(|| query.token.as_deref().map(str::trim));
 
-        if provided != Some(expected) {
+        if !provided.is_some_and(|p| constant_time_eq(p.as_bytes(), expected.as_bytes())) {
             return (
                 StatusCode::UNAUTHORIZED,
                 "invalid or missing metrics bearer token",

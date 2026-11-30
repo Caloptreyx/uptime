@@ -179,7 +179,7 @@ function KpiCell({
   loading: boolean;
 }) {
   return (
-    <div className="p-5" style={{ backgroundColor: "var(--p-surface)" }}>
+    <div className="min-w-0 p-4 sm:p-5" style={{ backgroundColor: "var(--p-surface)" }}>
       <div className="text-[13px] font-medium" style={{ color: "var(--p-muted)" }}>
         {label}
       </div>
@@ -191,7 +191,7 @@ function KpiCell({
       ) : (
         <>
           <div className="mt-2.5 flex items-baseline gap-2 font-mono tabular-nums">
-            <span className="text-[30px] font-medium leading-none tracking-[-0.03em]">
+            <span className="text-[24px] font-medium leading-none tracking-[-0.03em] sm:text-[30px]">
               {value}
             </span>
             {unit && (
@@ -212,11 +212,11 @@ function KpiCell({
 function KpiStrip({ stats, loading }: { stats: OverviewStats | null; loading: boolean }) {
   const down = stats?.down_monitors ?? 0;
   const degraded = stats?.degraded_monitors ?? 0;
-  const openIncidents = stats?.open_incidents ?? 0;
+  const offlineProbes = Math.max(0, (stats?.total_workers ?? 0) - (stats?.online_workers ?? 0));
   return (
     <section
       aria-label="Workspace summary"
-      className="pg-panel grid grid-cols-1 gap-px overflow-hidden sm:grid-cols-2 lg:grid-cols-4"
+      className="pg-panel grid grid-cols-2 gap-px overflow-hidden lg:grid-cols-4"
       style={{ backgroundColor: "var(--p-line)" }}
     >
       <KpiCell
@@ -256,11 +256,11 @@ function KpiStrip({ stats, loading }: { stats: OverviewStats | null; loading: bo
         unit={`of ${stats?.total_workers ?? 0}`}
         foot={
           <Link
-            to="/incidents"
+            to="/workers"
             className="font-mono tabular-nums no-underline hover:underline"
-            style={{ color: openIncidents > 0 ? "var(--st-down)" : "var(--p-muted)" }}
+            style={{ color: offlineProbes > 0 ? "var(--st-warn)" : "var(--p-muted)" }}
           >
-            {plural(openIncidents, "open incident")}
+            {offlineProbes > 0 ? `${offlineProbes} offline` : "All probes online"}
           </Link>
         }
       />

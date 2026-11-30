@@ -8,16 +8,20 @@ use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::SaltString;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use axum::Json;
+use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::header::{
     ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_TYPE, COOKIE, HOST, SET_COOKIE,
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use axum::routing::get;
+use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+use std::collections::HashMap;
+use std::net::IpAddr;
 use uuid::Uuid;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -486,19 +490,80 @@ fn normalize_domain(raw: Option<&str>) -> ApiResult<Option<String>> {
         .trim_start_matches("http://")
         .trim_end_matches('/')
         .to_lowercase();
-    if cleaned.is_empty()
-        || cleaned.contains('/')
-        || cleaned.contains(' ')
-        || !cleaned.contains('.')
-        || !cleaned
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
-    {
+    if !is_valid_hostname(&cleaned) {
         return Err(ApiError::BadRequest(
-            "custom_domain must be a valid hostname like status.example.com".into(),
+            "Custom domain must be a hostname like status.example.com, without a path or port".into(),
         ));
     }
     Ok(Some(cleaned))
+}
+
+/// DNS hostname with at least two labels; each label 1-63 chars of [a-z0-9-], no edge hyphens.
+fn is_valid_hostname(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    labels.len() >= 2
+        && labels.iter().all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        })
+}
+
+/// Host part of the dashboard's PUBLIC_URL (lowercase, without port).
+fn public_url_host(public_url: &str) -> Option<String> {
+    reqwest::Url::parse(public_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_lowercase))
+}
+
+/// Rejects a custom domain that is the dashboard's own host (it would replace the dashboard
+/// with the status page) or that another status page already uses.
+async fn ensure_custom_domain_available(
+    state: &AppState,
+    domain: Option<&str>,
+    page_id: Option<Uuid>,
+) -> ApiResult<()> {
+    let Some(domain) = domain else {
+        return Ok(());
+    };
+    if public_url_host(&state.config.public_url).as_deref() == Some(domain) {
+        return Err(ApiError::BadRequest(format!(
+            "{domain} serves the Uptime dashboard. Use a separate hostname for the status page."
+        )));
+    }
+    let taken: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM status_pages WHERE LOWER(custom_domain) = $1 AND ($2::uuid IS NULL OR id <> $2))",
+    )
+    .bind(domain)
+    .bind(page_id)
+    .fetch_one(&state.pool)
+    .await?;
+    if taken {
+        return Err(ApiError::Conflict(format!(
+            "{domain} is already connected to another status page"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_slug(raw: &str) -> ApiResult<String> {
+    let slug = raw.trim().to_lowercase();
+    let valid = !slug.is_empty()
+        && slug.len() <= 64
+        && !slug.starts_with('-')
+        && !slug.ends_with('-')
+        && slug.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !valid {
+        return Err(ApiError::BadRequest(
+            "Slug must be 1 to 64 lowercase letters, numbers or hyphens, and cannot start or end with a hyphen".into(),
+        ));
+    }
+    Ok(slug)
 }
 
 fn validate_accent_color(raw: Option<&str>) -> ApiResult<Option<String>> {
@@ -510,7 +575,7 @@ fn validate_accent_color(raw: Option<&str>) -> ApiResult<Option<String>> {
         && val[1..].chars().all(|c| c.is_ascii_hexdigit());
     if !valid_hex {
         return Err(ApiError::BadRequest(
-            "accent_color must be a hex color like #c6f19d".into(),
+            "Accent color must be a hex color like #c6f19d".into(),
         ));
     }
     Ok(Some(val.to_lowercase()))
@@ -551,13 +616,23 @@ pub async fn create_status_page(
     let org_id = auth.active_org_id()?;
     auth.require_org_role(&org_id, OrgRole::Admin)?;
 
-    let slug = req.slug.trim().to_lowercase();
-    if slug.is_empty() || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        return Err(ApiError::BadRequest(
-            "slug must contain only lowercase letters, numbers, and hyphens".into(),
-        ));
+    let slug = validate_slug(&req.slug)?;
+    let title = req.title.trim();
+    if title.is_empty() {
+        return Err(ApiError::BadRequest("Title is required".into()));
+    }
+    let slug_taken: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM status_pages WHERE slug = $1)")
+            .bind(&slug)
+            .fetch_one(&state.pool)
+            .await?;
+    if slug_taken {
+        return Err(ApiError::Conflict(format!(
+            "The slug \"{slug}\" is already taken. Choose another URL."
+        )));
     }
     let custom_domain = normalize_domain(req.custom_domain.as_deref())?;
+    ensure_custom_domain_available(&state, custom_domain.as_deref(), None).await?;
     let accent_color = validate_accent_color(req.accent_color.as_deref())?;
     let theme = normalize_theme(&req.theme);
     let layout_theme = normalize_layout_theme(&req.layout_theme);
@@ -589,7 +664,7 @@ pub async fn create_status_page(
     )
     .bind(&org_id)
     .bind(&slug)
-    .bind(req.title.trim())
+    .bind(title)
     .bind(&req.description)
     .bind(&custom_domain)
     .bind(theme)
@@ -692,8 +767,12 @@ pub async fn update_status_page(
         }
         None => existing.description,
     };
-    let custom_domain = match req.custom_domain {
-        Some(ref raw) => normalize_domain(Some(raw))?,
+    let custom_domain = match req.custom_domain.as_deref() {
+        Some(raw) => {
+            let domain = normalize_domain(Some(raw))?;
+            ensure_custom_domain_available(&state, domain.as_deref(), Some(id)).await?;
+            domain
+        }
         None => existing.custom_domain,
     };
     let theme = match req.theme.as_deref() {
@@ -1170,6 +1249,19 @@ pub async fn create_org_maintenance(
 ) -> ApiResult<Json<MaintenanceDto>> {
     let org_id = auth.active_org_id()?;
     auth.require_org_role(&org_id, OrgRole::Admin)?;
+    if let Some(page_id) = req.status_page_id {
+        // The page must belong to the caller's org, or the window would show on another tenant's page.
+        let owned: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM status_pages WHERE id = $1 AND org_id = $2)",
+        )
+        .bind(page_id)
+        .bind(&org_id)
+        .fetch_one(&state.pool)
+        .await?;
+        if !owned {
+            return Err(ApiError::NotFound("status page not found".into()));
+        }
+    }
     insert_maintenance(&state, &org_id, req.status_page_id, req).await
 }
 
@@ -1194,12 +1286,34 @@ async fn insert_maintenance(
     req: CreateMaintenanceRequest,
 ) -> ApiResult<Json<MaintenanceDto>> {
     if req.title.trim().is_empty() {
-        return Err(ApiError::BadRequest("maintenance title is required".into()));
+        return Err(ApiError::BadRequest("Maintenance title is required".into()));
     }
     if req.ends_at <= req.starts_at {
         return Err(ApiError::BadRequest(
-            "ends_at must be later than starts_at".into(),
+            "The end time must be after the start time".into(),
         ));
+    }
+    if req.ends_at <= Utc::now() {
+        return Err(ApiError::BadRequest(
+            "This window has already ended. Pick an end time in the future.".into(),
+        ));
+    }
+    if !req.monitor_ids.is_empty() {
+        let mut wanted = req.monitor_ids.clone();
+        wanted.sort();
+        wanted.dedup();
+        let owned: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM monitors WHERE org_id = $1 AND id = ANY($2)",
+        )
+        .bind(org_id)
+        .bind(&wanted)
+        .fetch_one(&state.pool)
+        .await?;
+        if owned != wanted.len() as i64 {
+            return Err(ApiError::BadRequest(
+                "One or more selected monitors no longer exist. Reload and try again.".into(),
+            ));
+        }
     }
 
     let row: MaintenanceDto = sqlx::query_as(
@@ -1283,6 +1397,75 @@ struct PublicMonitorRow {
     status: String,
     last_checked_at: Option<DateTime<Utc>>,
 }
+
+#[derive(Debug, sqlx::FromRow)]
+struct MonitorDayRow {
+    monitor_id: Uuid,
+    day: DateTime<Utc>,
+    total_checks: i64,
+    up_checks: i64,
+    down_checks: i64,
+    uptime_pct: f64,
+    avg_latency_ms: f64,
+}
+
+fn day_start_utc(day: NaiveDate) -> DateTime<Utc> {
+    day.and_hms_opt(0, 0, 0)
+        .expect("midnight is a valid time")
+        .and_utc()
+}
+
+/// Expands sparse daily buckets into exactly `days` consecutive UTC days starting at
+/// `first_day`, so every component's bars line up by date and days without checks
+/// come through as `total_checks = 0` ("no data") instead of being skipped.
+fn fill_calendar_days(
+    observed: Vec<DailyUptimeBar>,
+    first_day: NaiveDate,
+    days: i64,
+) -> Vec<DailyUptimeBar> {
+    let mut by_day: HashMap<NaiveDate, DailyUptimeBar> = observed
+        .into_iter()
+        .map(|b| (b.day.date_naive(), b))
+        .collect();
+    (0..days)
+        .map(|offset| {
+            let day = first_day + ChronoDuration::days(offset);
+            by_day.remove(&day).unwrap_or_else(|| DailyUptimeBar {
+                day: day_start_utc(day),
+                total_checks: 0,
+                up_checks: 0,
+                down_checks: 0,
+                uptime_pct: 0.0,
+                avg_latency_ms: 0.0,
+            })
+        })
+        .collect()
+}
+
+/// Public incident projection (`$3` = status page id). Raw probe errors on auto-created
+/// incidents can contain internal URLs or IPs, so `cause` is the latest update a person
+/// posted, else the cause of a manually created incident. Auto-generated titles use the
+/// component's public display name instead of the internal monitor name.
+const PUBLIC_INCIDENT_SELECT: &str = r#"
+        SELECT i.id,
+               CASE WHEN i.auto_created AND spm.display_name IS NOT NULL
+                         AND i.title = m.name || ' is down'
+                    THEN spm.display_name || ' is down'
+                    ELSE i.title
+               END AS title,
+               i.status, i.severity,
+               COALESCE(
+                   (SELECT u.message FROM incident_updates u
+                    WHERE u.incident_id = i.id AND u.created_by IS NOT NULL
+                    ORDER BY u.created_at DESC
+                    LIMIT 1),
+                   CASE WHEN i.auto_created THEN NULL ELSE i.cause END
+               ) AS cause,
+               i.started_at, i.resolved_at
+        FROM incidents i
+        LEFT JOIN monitors m ON m.id = i.monitor_id
+        LEFT JOIN status_page_monitors spm
+               ON spm.status_page_id = $3 AND spm.monitor_id = i.monitor_id"#;
 
 #[derive(Debug, Serialize, Clone)]
 pub struct PublicComponentDto {
@@ -1391,44 +1574,57 @@ async fn hydrate_public_status(
     .fetch_all(&state.pool)
     .await?;
 
-    let bar_days = normalize_bar_days(page.bar_days) as i64;
     let monitor_ids: Vec<Uuid> = rows.iter().map(|r| r.monitor_id).collect();
+    let window_days = normalize_bar_days(page.bar_days) as i64;
+    let first_day = Utc::now().date_naive() - ChronoDuration::days(window_days - 1);
+
+    // One query for every component: UTC day buckets over exactly `window_days` calendar days.
+    let day_rows: Vec<MonitorDayRow> = sqlx::query_as(
+        r#"
+        SELECT
+            monitor_id,
+            time_bucket('1 day', checked_at) AS day,
+            COUNT(*)::bigint AS total_checks,
+            COUNT(*) FILTER (WHERE status IN (1, 2))::bigint AS up_checks,
+            COUNT(*) FILTER (WHERE status = 0)::bigint AS down_checks,
+            (COUNT(*) FILTER (WHERE status IN (1, 2))::double precision / NULLIF(COUNT(*), 0)::double precision) * 100.0 AS uptime_pct,
+            COALESCE(AVG(latency_ms)::double precision, 0) AS avg_latency_ms
+        FROM check_results
+        WHERE monitor_id = ANY($1) AND checked_at >= $2
+        GROUP BY monitor_id, day
+        ORDER BY monitor_id, day ASC
+        "#,
+    )
+    .bind(&monitor_ids)
+    .bind(day_start_utc(first_day))
+    .fetch_all(&state.pool)
+    .await?;
+
+    let mut observed_by_monitor: HashMap<Uuid, Vec<DailyUptimeBar>> = HashMap::new();
+    for d in day_rows {
+        observed_by_monitor
+            .entry(d.monitor_id)
+            .or_default()
+            .push(DailyUptimeBar {
+                day: d.day,
+                total_checks: d.total_checks,
+                up_checks: d.up_checks,
+                down_checks: d.down_checks,
+                uptime_pct: d.uptime_pct,
+                avg_latency_ms: d.avg_latency_ms,
+            });
+    }
+
     let mut components = Vec::with_capacity(rows.len());
     let mut row_section_ids: Vec<Option<Uuid>> = Vec::with_capacity(rows.len());
 
     for r in rows {
-        let daily_bars: Vec<DailyUptimeBar> = sqlx::query_as(
-            r#"
-            SELECT
-                time_bucket('1 day', checked_at) AS day,
-                COUNT(*)::bigint AS total_checks,
-                COUNT(*) FILTER (WHERE status IN (1, 2))::bigint AS up_checks,
-                COUNT(*) FILTER (WHERE status = 0)::bigint AS down_checks,
-                (COUNT(*) FILTER (WHERE status IN (1, 2))::double precision / NULLIF(COUNT(*), 0)::double precision) * 100.0 AS uptime_pct,
-                COALESCE(AVG(latency_ms)::double precision, 0) AS avg_latency_ms
-            FROM check_results
-            WHERE monitor_id = $1 AND checked_at >= NOW() - make_interval(days => $2::int)
-            GROUP BY day
-            ORDER BY day ASC
-            "#,
-        )
-        .bind(r.monitor_id)
-        .bind(bar_days as i32)
-        .fetch_all(&state.pool)
-        .await
-        .unwrap_or_default();
-
-        let uptime_90d = if daily_bars.is_empty() {
-            None
-        } else {
-            let total: i64 = daily_bars.iter().map(|b| b.total_checks).sum();
-            let up: i64 = daily_bars.iter().map(|b| b.up_checks).sum();
-            if total > 0 {
-                Some((up as f64 / total as f64) * 100.0)
-            } else {
-                None
-            }
-        };
+        let observed = observed_by_monitor
+            .remove(&r.monitor_id)
+            .unwrap_or_default();
+        let total: i64 = observed.iter().map(|b| b.total_checks).sum();
+        let up: i64 = observed.iter().map(|b| b.up_checks).sum();
+        let uptime_90d = (total > 0).then(|| (up as f64 / total as f64) * 100.0);
 
         row_section_ids.push(r.section_id);
         components.push(PublicComponentDto {
@@ -1438,7 +1634,7 @@ async fn hydrate_public_status(
             group_name: r.group_name,
             status: r.status,
             uptime_90d,
-            daily_bars,
+            daily_bars: fill_calendar_days(observed, first_day, window_days),
         });
     }
 
@@ -1492,33 +1688,29 @@ async fn hydrate_public_status(
         }
     }
 
-    let active_incidents: Vec<PublicIncidentDto> = sqlx::query_as(
-        r#"
-        SELECT id, title, status, severity, cause, started_at, resolved_at
-        FROM incidents
-        WHERE org_id = $1 AND resolved_at IS NULL
-          AND (monitor_id IS NULL OR monitor_id = ANY($2))
-        ORDER BY started_at DESC
-        "#,
-    )
+    let active_incidents: Vec<PublicIncidentDto> = sqlx::query_as(&format!(
+        "{PUBLIC_INCIDENT_SELECT}
+        WHERE i.org_id = $1 AND i.resolved_at IS NULL
+          AND (i.monitor_id IS NULL OR i.monitor_id = ANY($2))
+        ORDER BY i.started_at DESC"
+    ))
     .bind(&page.org_id)
     .bind(&monitor_ids)
+    .bind(page.id)
     .fetch_all(&state.pool)
     .await?;
 
-    let recent_incidents: Vec<PublicIncidentDto> = sqlx::query_as(
-        r#"
-        SELECT id, title, status, severity, cause, started_at, resolved_at
-        FROM incidents
-        WHERE org_id = $1 AND resolved_at IS NOT NULL
-          AND started_at >= NOW() - INTERVAL '30 days'
-          AND (monitor_id IS NULL OR monitor_id = ANY($2))
-        ORDER BY started_at DESC
-        LIMIT 15
-        "#,
-    )
+    let recent_incidents: Vec<PublicIncidentDto> = sqlx::query_as(&format!(
+        "{PUBLIC_INCIDENT_SELECT}
+        WHERE i.org_id = $1 AND i.resolved_at IS NOT NULL
+          AND i.started_at >= NOW() - INTERVAL '30 days'
+          AND (i.monitor_id IS NULL OR i.monitor_id = ANY($2))
+        ORDER BY i.started_at DESC
+        LIMIT 15"
+    ))
     .bind(&page.org_id)
     .bind(&monitor_ids)
+    .bind(page.id)
     .fetch_all(&state.pool)
     .await?;
 
@@ -1526,7 +1718,7 @@ async fn hydrate_public_status(
         r#"
         SELECT id, status_page_id, title, description, starts_at, ends_at, monitor_ids, created_at
         FROM maintenance_windows
-        WHERE (status_page_id = $1 OR (status_page_id IS NULL AND org_id = $2))
+        WHERE org_id = $2 AND (status_page_id = $1 OR status_page_id IS NULL)
           AND ends_at >= NOW() - INTERVAL '7 days'
         ORDER BY starts_at ASC
         "#,
@@ -1637,15 +1829,22 @@ fn extract_request_host(headers: &HeaderMap, query_host: Option<&str>) -> Option
     if cleaned.is_empty() { None } else { Some(cleaned) }
 }
 
+/// Custom-domain lookup used by the SPA on every load: 200 with the payload, 401 when the
+/// page is password protected, and 204 (empty) when the Host is not a published page's
+/// custom domain, so the dashboard never logs a failed request for the normal case.
 pub async fn get_public_status_by_host(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<HostLookupQuery>,
 ) -> ApiResult<Response> {
-    let host = extract_request_host(&headers, query.host.as_deref())
-        .ok_or_else(|| ApiError::NotFound("no custom domain host header".into()))?;
-
-    let page = load_published_page_by_host(&state, &host).await?;
+    let Some(host) = extract_request_host(&headers, query.host.as_deref()) else {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    };
+    let page = match load_published_page_by_host(&state, &host).await {
+        Ok(page) => page,
+        Err(ApiError::NotFound(_)) => return Ok(StatusCode::NO_CONTENT.into_response()),
+        Err(e) => return Err(e),
+    };
     if !check_page_unlocked(&state, &headers, &page) {
         return Ok(locked_response(&page));
     }
@@ -1736,10 +1935,14 @@ pub async fn unlock_status_page(
     if let Some((_, Some(locked_until))) = attempt_row {
         if locked_until > now {
             let retry_after = (locked_until - now).num_seconds().max(1);
+            let minutes = (retry_after + 59) / 60;
             return Ok((
                 StatusCode::TOO_MANY_REQUESTS,
                 Json(serde_json::json!({
-                    "error": "Too many failed password attempts. Please try again later.",
+                    "error": format!(
+                        "Too many failed attempts. Try again in {minutes} minute{}.",
+                        if minutes == 1 { "" } else { "s" }
+                    ),
                     "retry_after_secs": retry_after,
                 })),
             )
@@ -1786,15 +1989,22 @@ pub async fn unlock_status_page(
         } else {
             StatusCode::UNAUTHORIZED
         };
+        let remaining = (MAX_AUTH_ATTEMPTS - new_count).max(0);
+        let message = if locked_until.is_some() {
+            format!("Too many failed attempts. Try again in {AUTH_LOCKOUT_MINUTES} minutes.")
+        } else if remaining <= 2 {
+            format!(
+                "Incorrect password. {remaining} attempt{} left before a {AUTH_LOCKOUT_MINUTES} minute lockout.",
+                if remaining == 1 { "" } else { "s" }
+            )
+        } else {
+            "Incorrect password".to_string()
+        };
         return Ok((
             status,
             Json(serde_json::json!({
-                "error": if locked_until.is_some() {
-                    "Too many failed attempts. Locked for 15 minutes."
-                } else {
-                    "Incorrect password"
-                },
-                "attempts_remaining": (MAX_AUTH_ATTEMPTS - new_count).max(0),
+                "error": message,
+                "attempts_remaining": remaining,
             })),
         )
             .into_response());
@@ -1871,7 +2081,12 @@ pub async fn subscribe_status_page(
                 .unwrap_or("");
             if !url.starts_with("http://") && !url.starts_with("https://") {
                 return Err(ApiError::BadRequest(
-                    "webhook_url must start with http:// or https://".into(),
+                    "Webhook URL must start with http:// or https://".into(),
+                ));
+            }
+            if !is_public_webhook_target(url) {
+                return Err(ApiError::BadRequest(
+                    "Webhook URL must point to a public host, not localhost or a private network address".into(),
                 ));
             }
             let secret = req
@@ -1907,7 +2122,7 @@ pub async fn subscribe_status_page(
                 .map(|s| s.trim().to_lowercase())
                 .unwrap_or_default();
             if !email.contains('@') || email.len() < 5 {
-                return Err(ApiError::BadRequest("valid email address is required".into()));
+                return Err(ApiError::BadRequest("Enter a valid email address".into()));
             }
             sqlx::query(
                 r#"
@@ -2003,6 +2218,7 @@ pub async fn get_status_badge_svg(
     };
 
     let (label, color) = match hydrate_public_status(&state, page.into()).await {
+        Ok(p) if p.components.is_empty() => ("no components yet", "#9aa39a"),
         Ok(p) => match p.overall_status.as_str() {
             "operational" => ("all systems operational", "#c6f19d"),
             "degraded_performance" => ("degraded performance", "#f3c969"),
@@ -2040,6 +2256,11 @@ pub async fn get_status_rss(
     let Ok(payload) = hydrate_public_status(&state, page.into()).await else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
+    let link = public_page_url(
+        &state.config.public_url,
+        &payload.slug,
+        payload.custom_domain.as_deref(),
+    );
 
     let mut items = String::new();
     for inc in payload
@@ -2047,32 +2268,316 @@ pub async fn get_status_rss(
         .iter()
         .chain(payload.recent_incidents.iter())
     {
+        let title = if inc.resolved_at.is_some() {
+            format!("Resolved: {}", inc.title)
+        } else {
+            inc.title.clone()
+        };
+        let status_line = format!("Status: {}", inc.status.replace('_', " "));
         items.push_str(&format!(
-            "<item><title>{}</title><description>{}</description><pubDate>{}</pubDate><guid>{}</guid></item>",
-            xml_escape(&inc.title),
-            xml_escape(inc.cause.as_deref().unwrap_or(&inc.status)),
+            "<item><title>{}</title><link>{}</link><description>{}</description><pubDate>{}</pubDate><guid isPermaLink=\"false\">{}</guid></item>",
+            xml_escape(&title),
+            xml_escape(&link),
+            xml_escape(inc.cause.as_deref().unwrap_or(&status_line)),
             inc.started_at.to_rfc2822(),
             inc.id
+        ));
+    }
+    for mw in &payload.maintenances {
+        let window = format!(
+            "Scheduled from {} to {} UTC.",
+            mw.starts_at.format("%Y-%m-%d %H:%M"),
+            mw.ends_at.format("%Y-%m-%d %H:%M")
+        );
+        let description = match mw.description.as_deref() {
+            Some(notes) => format!("{window} {notes}"),
+            None => window,
+        };
+        items.push_str(&format!(
+            "<item><title>{}</title><link>{}</link><description>{}</description><pubDate>{}</pubDate><guid isPermaLink=\"false\">{}</guid></item>",
+            xml_escape(&format!("Maintenance: {}", mw.title)),
+            xml_escape(&link),
+            xml_escape(&description),
+            mw.created_at.to_rfc2822(),
+            mw.id
         ));
     }
 
     let xml = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0"><channel><title>{} Status</title><link>{}/status/{}</link><description>{}</description>{}</channel></rss>"#,
+<rss version="2.0"><channel><title>{}</title><link>{}</link><description>{}</description><lastBuildDate>{}</lastBuildDate>{}</channel></rss>"#,
         xml_escape(&payload.title),
-        xml_escape(&state.config.public_url),
-        xml_escape(&payload.slug),
+        xml_escape(&link),
         xml_escape(payload.description.as_deref().unwrap_or("Service status feed")),
+        Utc::now().to_rfc2822(),
         items
     );
-    ([(CONTENT_TYPE, "application/rss+xml; charset=utf-8")], xml).into_response()
+    (
+        [
+            (CONTENT_TYPE, "application/rss+xml; charset=utf-8"),
+            (CACHE_CONTROL, "public, max-age=60"),
+        ],
+        xml,
+    )
+        .into_response()
 }
 
+/// Escapes text for XML/HTML element content and quoted attribute values.
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+/// Canonical public URL of a status page: its custom domain when set, else `/status/{slug}`.
+fn public_page_url(public_url: &str, slug: &str, custom_domain: Option<&str>) -> String {
+    match custom_domain {
+        Some(domain) => format!("https://{domain}/"),
+        None => format!("{}/status/{slug}", public_url.trim_end_matches('/')),
+    }
+}
+
+/// Rejects webhook targets on loopback, private, link-local or otherwise internal addresses.
+/// Subscriptions are anonymous, so without this any visitor could make the server POST to
+/// internal services. Hostnames are not resolved here, so DNS can still point inward.
+fn is_public_webhook_target(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+    {
+        return false;
+    }
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => {
+            let [a, b, ..] = ip.octets();
+            !(ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_broadcast()
+                || ip.is_documentation()
+                || a == 0
+                || (a == 100 && (b & 0xc0) == 64))
+        }
+        Ok(IpAddr::V6(ip)) => {
+            let first = ip.segments()[0];
+            let mapped_internal = ip
+                .to_ipv4_mapped()
+                .is_some_and(|v4| v4.is_private() || v4.is_loopback() || v4.is_link_local());
+            !(ip.is_loopback()
+                || ip.is_unspecified()
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80
+                || mapped_internal)
+        }
+        Err(_) => true,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Server-rendered metadata for public status pages (crawlers and link unfurlers
+// do not run JavaScript, so title/description/og tags must be in index.html)
+// ---------------------------------------------------------------------------
+
+/// Background color of each status page theme, used for `<meta name="theme-color">`.
+fn theme_color(theme: &str) -> &'static str {
+    match theme {
+        "dark" => "#0b0e10",
+        "slate" => "#0d1520",
+        "terminal" => "#0e0d0a",
+        "light" => "#f6f8f5",
+        "minimal-light" => "#ffffff",
+        _ => "#0f1f10",
+    }
+}
+
+struct PageMeta<'a> {
+    title: &'a str,
+    description: &'a str,
+    url: &'a str,
+    theme_color: &'a str,
+    favicon_url: Option<&'a str>,
+    image_url: Option<&'a str>,
+    feed_url: Option<&'a str>,
+}
+
+/// Removes every tag whose markup contains `marker` (from its `<` to its `>`).
+fn remove_tags_containing(html: &mut String, marker: &str) {
+    while let Some(pos) = html.find(marker) {
+        let Some(start) = html[..pos].rfind('<') else {
+            break;
+        };
+        let Some(len) = html[pos..].find('>') else {
+            break;
+        };
+        html.replace_range(start..pos + len + 1, "");
+    }
+}
+
+/// Replaces the SPA's generic title, description, theme color and social tags (and the
+/// favicon when the page has one) with the status page's own, all HTML-escaped.
+fn inject_page_meta(index: &str, meta: &PageMeta) -> String {
+    let mut html = index.to_string();
+    for marker in [
+        "name=\"description\"",
+        "name=\"theme-color\"",
+        "property=\"og:",
+        "name=\"twitter:",
+    ] {
+        remove_tags_containing(&mut html, marker);
+    }
+    if meta.favicon_url.is_some() {
+        remove_tags_containing(&mut html, "rel=\"icon\"");
+    }
+    if let (Some(open), Some(close)) = (html.find("<title>"), html.find("</title>")) {
+        if open < close {
+            html.replace_range(open..close + "</title>".len(), "");
+        }
+    }
+
+    let title = xml_escape(meta.title);
+    let description = xml_escape(meta.description);
+    let url = xml_escape(meta.url);
+    let mut tags = format!(
+        "<title>{title}</title>\n\
+    <meta name=\"description\" content=\"{description}\" />\n\
+    <meta name=\"theme-color\" content=\"{}\" />\n\
+    <link rel=\"canonical\" href=\"{url}\" />\n\
+    <meta property=\"og:type\" content=\"website\" />\n\
+    <meta property=\"og:title\" content=\"{title}\" />\n\
+    <meta property=\"og:description\" content=\"{description}\" />\n\
+    <meta property=\"og:url\" content=\"{url}\" />\n\
+    <meta name=\"twitter:card\" content=\"summary\" />\n",
+        xml_escape(meta.theme_color)
+    );
+    if let Some(image) = meta.image_url {
+        tags.push_str(&format!(
+            "    <meta property=\"og:image\" content=\"{}\" />\n",
+            xml_escape(image)
+        ));
+    }
+    if let Some(favicon) = meta.favicon_url {
+        tags.push_str(&format!(
+            "    <link rel=\"icon\" href=\"{}\" />\n",
+            xml_escape(favicon)
+        ));
+    }
+    if let Some(feed) = meta.feed_url {
+        tags.push_str(&format!(
+            "    <link rel=\"alternate\" type=\"application/rss+xml\" title=\"{title}\" href=\"{}\" />\n",
+            xml_escape(feed)
+        ));
+    }
+    match html.find("</head>") {
+        Some(head_end) => {
+            html.insert_str(head_end, &tags);
+            html
+        }
+        None => index.to_string(),
+    }
+}
+
+fn status_page_html(index: &str, state: &AppState, page: &StatusPageRow) -> String {
+    let url = public_page_url(
+        &state.config.public_url,
+        &page.slug,
+        page.custom_domain.as_deref(),
+    );
+    let description = page
+        .description
+        .clone()
+        .unwrap_or_else(|| format!("Live status, uptime history and incidents for {}.", page.title));
+    let feed_url = page
+        .password_hash
+        .is_none()
+        .then(|| format!("/status/{}/rss.xml", page.slug));
+    let image_url = page
+        .logo_url
+        .as_deref()
+        .filter(|u| u.starts_with("https://") || u.starts_with("http://"));
+    inject_page_meta(
+        index,
+        &PageMeta {
+            title: &page.title,
+            description: &description,
+            url: &url,
+            theme_color: theme_color(&page.theme),
+            favicon_url: page.favicon_url.as_deref(),
+            image_url,
+            feed_url: feed_url.as_deref(),
+        },
+    )
+}
+
+async fn read_spa_index(state: &AppState) -> Option<String> {
+    let dir = state.config.web_dist_dir.as_deref()?;
+    tokio::fs::read_to_string(format!("{dir}/index.html"))
+        .await
+        .ok()
+}
+
+fn spa_html(status: StatusCode, body: String) -> Response {
+    (
+        status,
+        [
+            (CONTENT_TYPE, "text/html; charset=utf-8"),
+            (CACHE_CONTROL, "no-cache"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+/// `GET /status/{slug}`: the SPA shell with the page's metadata; 404 status for unknown pages.
+pub async fn public_status_page_html(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+) -> Response {
+    let Some(index) = read_spa_index(&state).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match load_published_page_by_slug(&state, &slug).await {
+        Ok(page) => spa_html(StatusCode::OK, status_page_html(&index, &state, &page)),
+        Err(ApiError::NotFound(_)) => spa_html(StatusCode::NOT_FOUND, index),
+        Err(_) => spa_html(StatusCode::OK, index),
+    }
+}
+
+/// `GET /`: the SPA shell, with status page metadata when the Host is a page's custom domain.
+pub async fn spa_root_html(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(index) = read_spa_index(&state).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let page = match extract_request_host(&headers, None) {
+        Some(host) => load_published_page_by_host(&state, &host).await.ok(),
+        None => None,
+    };
+    let body = match page {
+        Some(page) => status_page_html(&index, &state, &page),
+        None => index,
+    };
+    spa_html(StatusCode::OK, body)
+}
+
+/// HTML routes that need status page metadata; mounted only when the server serves the SPA.
+pub fn spa_html_routes(state: AppState) -> Router {
+    Router::new()
+        .route("/", get(spa_root_html))
+        .route("/status/{slug}", get(public_status_page_html))
+        .with_state(state)
 }
 
 #[cfg(test)]
@@ -2107,5 +2612,109 @@ mod tests {
             "demo",
             &hash
         ));
+    }
+
+    fn bar(day: NaiveDate, total: i64, up: i64) -> DailyUptimeBar {
+        DailyUptimeBar {
+            day: day_start_utc(day),
+            total_checks: total,
+            up_checks: up,
+            down_checks: total - up,
+            uptime_pct: up as f64 / total as f64 * 100.0,
+            avg_latency_ms: 10.0,
+        }
+    }
+
+    #[test]
+    fn calendar_fill_aligns_days_and_marks_gaps() {
+        let first = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        let observed = vec![
+            bar(first + ChronoDuration::days(1), 10, 9),
+            bar(first + ChronoDuration::days(3), 4, 4),
+        ];
+        let filled = fill_calendar_days(observed, first, 5);
+        assert_eq!(filled.len(), 5);
+        let days: Vec<NaiveDate> = filled.iter().map(|b| b.day.date_naive()).collect();
+        assert_eq!(days[0], first);
+        assert_eq!(days[4], first + ChronoDuration::days(4));
+        let totals: Vec<i64> = filled.iter().map(|b| b.total_checks).collect();
+        assert_eq!(totals, vec![0, 10, 0, 4, 0]);
+    }
+
+    #[test]
+    fn hostname_and_slug_validation() {
+        assert!(is_valid_hostname("status.example.com"));
+        assert!(is_valid_hostname("a-b.example.co"));
+        assert!(!is_valid_hostname("status..example.com"));
+        assert!(!is_valid_hostname(".example.com"));
+        assert!(!is_valid_hostname("-bad.example.com"));
+        assert!(!is_valid_hostname("localhost"));
+        assert!(!is_valid_hostname("status.example.com:8080"));
+        assert_eq!(normalize_domain(Some("https://Status.Example.com/")).unwrap().as_deref(), Some("status.example.com"));
+        assert!(normalize_domain(Some("status.example.com/path")).is_err());
+
+        assert_eq!(validate_slug(" Acme-Status ").unwrap(), "acme-status");
+        assert!(validate_slug("-acme").is_err());
+        assert!(validate_slug("acme-").is_err());
+        assert!(validate_slug("acme_status").is_err());
+        assert!(validate_slug("").is_err());
+        assert!(validate_slug(&"a".repeat(65)).is_err());
+        assert_eq!(public_url_host("https://Uptime.Example.com:8443/app").as_deref(), Some("uptime.example.com"));
+    }
+
+    #[test]
+    fn webhook_targets_must_be_public() {
+        assert!(is_public_webhook_target("https://hooks.example.com/uptime"));
+        assert!(is_public_webhook_target("http://203.0.114.10/hook"));
+        assert!(!is_public_webhook_target("http://localhost:8080/hook"));
+        assert!(!is_public_webhook_target("http://127.0.0.1/hook"));
+        assert!(!is_public_webhook_target("http://10.1.2.3/hook"));
+        assert!(!is_public_webhook_target("http://192.168.1.5/hook"));
+        assert!(!is_public_webhook_target("http://169.254.169.254/latest/meta-data"));
+        assert!(!is_public_webhook_target("http://100.64.0.1/hook"));
+        assert!(!is_public_webhook_target("http://[::1]/hook"));
+        assert!(!is_public_webhook_target("http://[fd00::1]/hook"));
+        assert!(!is_public_webhook_target("http://[::ffff:10.0.0.1]/hook"));
+        assert!(!is_public_webhook_target("http://db.internal/hook"));
+        assert!(!is_public_webhook_target("not a url"));
+    }
+
+    #[test]
+    fn page_meta_replaces_generic_tags_and_escapes() {
+        let index = r##"<html><head>
+    <title>Uptime: generic</title>
+    <meta
+      name="description"
+      content="Generic app description"
+    />
+    <meta name="theme-color" content="#0f1f10" />
+    <meta property="og:title" content="Uptime" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  </head><body><div id="root"></div></body></html>"##;
+        let html = inject_page_meta(
+            index,
+            &PageMeta {
+                title: "Acme <status> \"live\"",
+                description: "Tom & Jerry's services",
+                url: "https://status.acme.test/",
+                theme_color: "#ffffff",
+                favicon_url: Some("https://cdn.acme.test/f.png?a=1&b=2"),
+                image_url: None,
+                feed_url: Some("/status/acme/rss.xml"),
+            },
+        );
+        assert!(!html.contains("Generic app description"));
+        assert!(!html.contains("Uptime: generic"));
+        assert!(!html.contains("/favicon.svg"));
+        assert!(!html.contains("content=\"Uptime\""));
+        assert_eq!(html.matches("<title>").count(), 1);
+        assert!(html.contains("<title>Acme &lt;status&gt; &quot;live&quot;</title>"));
+        assert!(html.contains("content=\"Tom &amp; Jerry&#39;s services\""));
+        assert!(html.contains("<meta name=\"theme-color\" content=\"#ffffff\" />"));
+        assert!(html.contains("href=\"https://cdn.acme.test/f.png?a=1&amp;b=2\""));
+        assert!(html.contains("<link rel=\"canonical\" href=\"https://status.acme.test/\" />"));
+        assert!(html.contains("application/rss+xml"));
+        assert!(html.contains("<div id=\"root\"></div>"));
+        assert!(html.find("og:title").unwrap() < html.find("</head>").unwrap());
     }
 }
