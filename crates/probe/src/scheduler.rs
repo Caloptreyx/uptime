@@ -2,6 +2,7 @@ use crate::checks;
 use pulsegrid_shared::{CheckResultPayload, MonitorAssignment};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::{Mutex, Semaphore, mpsc};
 use tokio::task::JoinHandle;
@@ -9,9 +10,28 @@ use tracing::{debug, info};
 use uuid::Uuid;
 
 struct RunningMonitor {
-    revision: i64,
     assignment: MonitorAssignment,
+    /// Set while a check of this monitor is queued or running (scheduled or triggered).
+    busy: Arc<AtomicBool>,
     handle: JoinHandle<()>,
+}
+
+/// Marks a monitor busy until dropped, also when the task holding it is aborted.
+struct BusyGuard(Arc<AtomicBool>);
+
+impl BusyGuard {
+    /// `None` when a check of the monitor is already queued or running.
+    fn acquire(flag: &Arc<AtomicBool>) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self(flag.clone()))
+    }
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 pub struct MonitorScheduler {
@@ -36,10 +56,8 @@ impl MonitorScheduler {
     /// Reconciles active tasks immediately upon receiving a `SyncAssignments` push from the server.
     pub async fn sync(&self, assignments: Vec<MonitorAssignment>) {
         let mut tasks = self.tasks.lock().await;
-        let incoming: HashMap<Uuid, MonitorAssignment> = assignments
-            .into_iter()
-            .map(|a| (a.monitor_id, a))
-            .collect();
+        let incoming: HashMap<Uuid, MonitorAssignment> =
+            assignments.into_iter().map(|a| (a.monitor_id, a)).collect();
 
         // Cancel removed monitors
         let to_remove: Vec<Uuid> = tasks
@@ -57,7 +75,13 @@ impl MonitorScheduler {
         // Spawn new or updated monitors
         for (id, assignment) in incoming {
             let needs_spawn = match tasks.get(&id) {
-                Some(existing) if existing.revision == assignment.revision => false,
+                Some(existing)
+                    if existing.assignment.revision == assignment.revision
+                        && existing.assignment.restrict_private_targets
+                            == assignment.restrict_private_targets =>
+                {
+                    false
+                }
                 Some(_) => {
                     if let Some(old) = tasks.remove(&id) {
                         old.handle.abort();
@@ -68,7 +92,8 @@ impl MonitorScheduler {
             };
 
             if needs_spawn {
-                let handle = self.spawn_monitor_loop(assignment.clone());
+                let busy = Arc::new(AtomicBool::new(false));
+                let handle = self.spawn_monitor_loop(assignment.clone(), busy.clone());
                 info!(
                     monitor_id = %id,
                     name = %assignment.name,
@@ -78,8 +103,8 @@ impl MonitorScheduler {
                 tasks.insert(
                     id,
                     RunningMonitor {
-                        revision: assignment.revision,
                         assignment,
+                        busy,
                         handle,
                     },
                 );
@@ -87,24 +112,37 @@ impl MonitorScheduler {
         }
     }
 
-    /// Immediately runs an on-demand check for a specific monitor.
+    /// Immediately runs an on-demand check for a specific monitor. Dropped while a check of
+    /// that monitor is already queued or running.
     pub async fn trigger_now(&self, monitor_id: Uuid) {
-        let assignment = {
+        let (assignment, guard) = {
             let tasks = self.tasks.lock().await;
-            tasks.get(&monitor_id).map(|r| r.assignment.clone())
+            let Some(running) = tasks.get(&monitor_id) else {
+                return;
+            };
+            let Some(guard) = BusyGuard::acquire(&running.busy) else {
+                debug!(%monitor_id, "check already running; TriggerNow dropped");
+                return;
+            };
+            (running.assignment.clone(), guard)
         };
-        if let Some(assignment) = assignment {
-            let tx = self.result_tx.clone();
-            let sem = self.concurrency.clone();
-            tokio::spawn(async move {
-                let _permit = sem.acquire_owned().await.ok();
-                let res = checks::execute_with_retries(&assignment).await;
-                let _ = tx.send(res).await;
-            });
-        }
+        let tx = self.result_tx.clone();
+        let sem = self.concurrency.clone();
+        tokio::spawn(async move {
+            let _guard = guard;
+            let Ok(_permit) = sem.acquire_owned().await else {
+                return;
+            };
+            let res = checks::execute_with_retries(&assignment).await;
+            let _ = tx.send(res).await;
+        });
     }
 
-    fn spawn_monitor_loop(&self, assignment: MonitorAssignment) -> JoinHandle<()> {
+    fn spawn_monitor_loop(
+        &self,
+        assignment: MonitorAssignment,
+        busy: Arc<AtomicBool>,
+    ) -> JoinHandle<()> {
         let tx = self.result_tx.clone();
         let sem = self.concurrency.clone();
         let interval = Duration::from_secs(assignment.interval_secs.max(5));
@@ -119,16 +157,41 @@ impl MonitorScheduler {
 
             loop {
                 ticker.tick().await;
-                let _permit = match sem.clone().acquire_owned().await {
+                // A triggered check of this monitor is in progress; its result covers this tick.
+                let Some(guard) = BusyGuard::acquire(&busy) else {
+                    continue;
+                };
+                let permit = match sem.clone().acquire_owned().await {
                     Ok(p) => p,
                     Err(_) => break,
                 };
                 let result = checks::execute_with_retries(&assignment).await;
-                drop(_permit);
+                drop(permit);
+                drop(guard);
                 if tx.send(result).await.is_err() {
                     break;
                 }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn busy_guard_admits_one_check_at_a_time() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let first = BusyGuard::acquire(&flag).expect("idle monitor");
+        assert!(
+            BusyGuard::acquire(&flag).is_none(),
+            "second check must be dropped"
+        );
+        drop(first);
+        assert!(
+            BusyGuard::acquire(&flag).is_some(),
+            "free again after the check"
+        );
     }
 }

@@ -1,13 +1,31 @@
 use crate::checks::SingleCheckOutcome;
+use crate::checks::egress::Egress;
 use pulsegrid_shared::{CheckStatus, IcmpConfig, TimingBreakdown};
 use regex::Regex;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use tokio::process::Command;
 
-pub async fn check_icmp(cfg: &IcmpConfig, timeout: Duration) -> SingleCheckOutcome {
+static LOSS_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"([0-9]+(?:\.[0-9]+)?)%\s+packet loss").expect("valid regex"));
+static AVG_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"min/avg/max(?:/[a-z]+)?\s*=\s*[0-9.]+/([0-9.]+)/").expect("valid regex")
+});
+
+pub async fn check_icmp(cfg: &IcmpConfig, timeout: Duration, egress: Egress) -> SingleCheckOutcome {
     let start = Instant::now();
     let count = cfg.count.clamp(1, 10);
     let wait_secs = timeout.as_secs().clamp(1, 30);
+
+    // Restricted probes ping the address that passed the check, not the name again.
+    let target = if egress.is_restricted() {
+        match egress.resolve_one(&cfg.host, 0, timeout).await {
+            Ok(addr) => addr.ip().to_string(),
+            Err(e) => return SingleCheckOutcome::down(start.elapsed().as_secs_f32() * 1000.0, e),
+        }
+    } else {
+        cfg.host.clone()
+    };
 
     let output = match tokio::time::timeout(
         timeout + Duration::from_secs(2),
@@ -17,7 +35,9 @@ pub async fn check_icmp(cfg: &IcmpConfig, timeout: Duration) -> SingleCheckOutco
             .arg("-W")
             .arg(wait_secs.to_string())
             .arg("-n")
-            .arg(&cfg.host)
+            .arg("--")
+            .arg(&target)
+            .kill_on_drop(true)
             .output(),
     )
     .await
@@ -40,16 +60,14 @@ pub async fn check_icmp(cfg: &IcmpConfig, timeout: Duration) -> SingleCheckOutco
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
-    let loss_pct = Regex::new(r"([0-9]+(?:\.[0-9]+)?)%\s+packet loss")
-        .ok()
-        .and_then(|re| re.captures(&stdout))
+    let loss_pct = LOSS_RE
+        .captures(&stdout)
         .and_then(|c| c.get(1))
         .and_then(|m| m.as_str().parse::<f32>().ok())
         .unwrap_or(if output.status.success() { 0.0 } else { 100.0 });
 
-    let avg_ms = Regex::new(r"min/avg/max(?:/[a-z]+)?\s*=\s*[0-9.]+/([0-9.]+)/")
-        .ok()
-        .and_then(|re| re.captures(&stdout))
+    let avg_ms = AVG_RE
+        .captures(&stdout)
         .and_then(|c| c.get(1))
         .and_then(|m| m.as_str().parse::<f32>().ok())
         .unwrap_or_else(|| start.elapsed().as_secs_f32() * 1000.0);

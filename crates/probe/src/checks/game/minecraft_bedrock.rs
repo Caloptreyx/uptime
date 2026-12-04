@@ -1,26 +1,30 @@
 use crate::checks::SingleCheckOutcome;
+use crate::checks::egress::Egress;
 use pulsegrid_shared::{MinecraftBedrockConfig, TimingBreakdown};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::net::{UdpSocket, lookup_host};
+use tokio::net::UdpSocket;
 
 const RAKNET_MAGIC: [u8; 16] = [
     0x00, 0xff, 0xff, 0x00, 0xfe, 0xfe, 0xfe, 0xfe, 0xfd, 0xfd, 0xfd, 0xfd, 0x12, 0x34, 0x56, 0x78,
 ];
 
 /// Native RakNet Unconnected Ping (0x01) probe for Minecraft Bedrock servers.
-pub async fn check(cfg: &MinecraftBedrockConfig, timeout: Duration) -> SingleCheckOutcome {
+pub async fn check(
+    cfg: &MinecraftBedrockConfig,
+    timeout: Duration,
+    egress: Egress,
+) -> SingleCheckOutcome {
     let start = Instant::now();
-    let addr = match tokio::time::timeout(timeout, lookup_host((cfg.host.as_str(), cfg.port))).await
-    {
-        Ok(Ok(mut addrs)) => match addrs.next() {
-            Some(a) => a,
-            None => return SingleCheckOutcome::down(0.0, "DNS returned no addresses"),
-        },
-        Ok(Err(e)) => return SingleCheckOutcome::down(0.0, format!("DNS failed: {e}")),
-        Err(_) => return SingleCheckOutcome::down(0.0, "DNS timed out"),
+    let addr = match egress.resolve_one(&cfg.host, cfg.port, timeout).await {
+        Ok(a) => a,
+        Err(e) => return SingleCheckOutcome::down(start.elapsed().as_secs_f32() * 1000.0, e),
     };
 
-    let bind = if addr.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+    let bind = if addr.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
     let socket = match UdpSocket::bind(bind).await {
         Ok(s) => s,
         Err(e) => return SingleCheckOutcome::down(0.0, format!("UDP bind failed: {e}")),

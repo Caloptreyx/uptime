@@ -1,8 +1,7 @@
-use crate::AppState;
-use crate::api::monitors::generate_token;
 use crate::auth::{AuthContext, OrgRole};
+use crate::crypto::{generate_token, sha256_hex};
 use crate::error::{ApiError, ApiResult};
-use crate::hub::hash_worker_token;
+use crate::state::AppState;
 use axum::Json;
 use axum::extract::{Path, State};
 use chrono::{DateTime, Utc};
@@ -47,8 +46,7 @@ pub async fn list_workers(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> ApiResult<Json<Vec<WorkerDto>>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Member)?;
+    let org_id = auth.active_org(OrgRole::Member)?;
 
     let workers: Vec<WorkerDto> = sqlx::query_as(
         r#"
@@ -88,18 +86,24 @@ pub async fn create_worker(
             "region may only use letters, digits, '-', '_' and '.' (for example eu-central)".into(),
         ));
     }
+    // Heartbeat pushes are recorded under the region name `heartbeat`; a worker using it could
+    // report into that state.
+    if region.eq_ignore_ascii_case("heartbeat") {
+        return Err(ApiError::BadRequest(
+            "the region name `heartbeat` is reserved for heartbeat pushes".into(),
+        ));
+    }
 
     let target_org = if req.global {
         auth.require_server_admin()?;
         None
     } else {
-        let org_id = auth.active_org_id()?;
-        auth.require_org_role(&org_id, OrgRole::Admin)?;
+        let org_id = auth.active_org(OrgRole::Admin)?;
         Some(org_id)
     };
 
     let raw_token = generate_token("pgw");
-    let token_hash = hash_worker_token(&raw_token);
+    let token_hash = sha256_hex(&raw_token);
     let token_prefix = raw_token.chars().take(12).collect::<String>();
 
     let worker: WorkerDto = sqlx::query_as(
@@ -163,6 +167,8 @@ pub async fn delete_worker(
         .bind(id)
         .execute(&state.pool)
         .await?;
+    // A connected session would keep receiving assignments until it next reports.
+    state.hub.disconnect(id).await;
 
     Ok(Json(serde_json::json!({ "deleted": true })))
 }

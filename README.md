@@ -112,20 +112,31 @@ Or deploy [`docker-compose.probe.yml`](docker-compose.probe.yml) on Coolify / Do
 
 | Variable | Service | Description |
 | :--- | :--- | :--- |
-| `PUBLIC_URL` | `server`, `auth` | Public HTTPS URL (auto-detected from Coolify `SERVICE_URL_SERVER_4100`, Render, Railway; auto-added to CORS/trusted origins) |
+| `PUBLIC_URL` | `server`, `auth` | Public HTTPS URL (auto-detected from Coolify `SERVICE_URL_SERVER_4100`, Render, Railway; auto-added to CORS/trusted origins). The auth service reads `BETTER_AUTH_URL` first and the server reads `PUBLIC_URL` first; keep them equal if you set both |
+| `CORS_ORIGINS` | `server`, `auth` | Extra allowed browser origins, comma-separated; each entry is reduced to its origin (`https://Status.Example.com/app` → `https://status.example.com`) |
 | `DATABASE_URL` | `server`, `auth` | PostgreSQL + TimescaleDB connection string |
-| `BETTER_AUTH_SECRET` | `auth`, `server` | Random 32+ byte signing secret |
-| `BOOTSTRAP_WORKER_TOKEN` | `server`, `probe` | Token for the bundled global probe worker |
+| `BETTER_AUTH_SECRET` | `auth`, `server` | Random 32+ byte signing secret (`openssl rand -hex 32`). Unset or the `change_me…` example on a fresh install: the auth service generates one and stores it in the `uptime_auth_secret` table. Unset or the example on an install that already has accounts: the old value is kept (two-factor secrets are encrypted with it) and the auth log explains how to rotate |
+| `BOOTSTRAP_WORKER_TOKEN` | `server`, `probe` | Token for the bundled global probe worker, which receives every organization's monitors. A weak token (shorter than 32 characters, or the `pgw_change_me…` example) is accepted only on direct connections from private networks (the bundled probe container), never through a reverse proxy. Set a long random value (`echo pgw_$(openssl rand -hex 24)`) on both `server` and `probe`. Changing it replaces the old token (which stops working); unsetting it removes the bootstrap worker |
+| `PRIVATE_TARGETS` | `server` | Which organizations may point monitors on shared (global) probes and notification channels at loopback, private or link-local addresses: `admin-orgs` (default, organizations with a Server Admin member), `all` (single-tenant installs) or `none`. Probes enrolled by an organization itself are not restricted |
 | `PORT` / `SERVER_BIND` | `server` | HTTP listen port/bind address (default `0.0.0.0:4100`) |
 | `OIDC_CLIENT_ID` / `OIDC_DISCOVERY_URL` | `auth` | Enable OIDC/SSO login (Authentik, Keycloak, Pocket ID, Okta, Entra) |
 | `TWO_FACTOR_ISSUER` | `auth` | Authenticator app issuer name (default `Uptime`) |
-| `METRICS_TOKEN` | `server` | Optional bearer token for Prometheus `/metrics` |
+| `METRICS_TOKEN` | `server` | Bearer token for Prometheus `/metrics` (`Authorization: Bearer …`; `?token=` also works but ends up in proxy logs). Unset: `/metrics` answers only clients on private networks (Prometheus on the same Docker network or LAN) and returns 404 to everyone else |
+| `METRICS_PUBLIC` | `server` | `true` serves `/metrics` to anyone when `METRICS_TOKEN` is unset (the previous default). The output lists every organization's monitors and workers |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM` | `server` | Optional instance-level SMTP for status page email subscribers |
 | `DISABLE_SIGNUP` | `auth` | `true` makes registration invite-only: only the first account and emails with a pending invitation can sign up |
-| `STATUS_PAGE_ACCESS_SECRET` | `server` | Optional key for password-protected status page unlock cookies (defaults to `BETTER_AUTH_SECRET`) |
-| `TRUSTED_PROXIES` | `server` | Reverse proxies (IPs/CIDRs, or `private`) whose `X-Forwarded-For` / `X-Real-IP` set the client IP for the status page lockout and sign-in rate limits. Unset: the TCP peer is used. The compose files default to `private` (Traefik/Coolify, nginx on the host) |
+| `STATUS_PAGE_ACCESS_SECRET` | `server` | Optional key for password-protected status page unlock cookies (defaults to `BETTER_AUTH_SECRET`). Values shorter than 32 characters or the `change_me…` example are ignored; with neither usable the server picks a random key at start-up, so visitors re-enter page passwords after a restart |
+| `TRUSTED_PROXIES` | `server` | Reverse proxies (IPs/CIDRs, or `private`) whose `X-Forwarded-For` / `X-Real-IP` set the client IP for the status page lockout, sign-in rate limits and the `/metrics` private-network check. Unset: the TCP peer is used. The compose files default to `private` (Traefik/Coolify, nginx on the host) |
 
 See [`.env.example`](.env.example) for the complete list.
+
+### Security notes
+
+- **Secrets.** Set `BETTER_AUTH_SECRET`, `BOOTSTRAP_WORKER_TOKEN` and `POSTGRES_PASSWORD` to random values before exposing an instance. Changing `BETTER_AUTH_SECRET` later signs everyone out and makes existing two-factor enrolments unusable: those users need their 2FA reset and must enrol again.
+- **Upgrading an install that ran on the example secret.** The auth service keeps using it so nobody is locked out, and logs a `SECURITY` error on every start until you rotate it (set a new `BETTER_AUTH_SECRET` on both `auth` and `server`).
+- **`/metrics`.** Without `METRICS_TOKEN` it is served only to private-network clients. Docker's userland proxy (IPv6 or hairpin connections to a published port) makes outside clients appear to come from the Docker gateway, so set `METRICS_TOKEN` when port 4100 is published to the internet.
+- **`TRUSTED_PROXIES=private` with a published port.** The compose default trusts forwarding headers from private addresses. When clients reach port 4100 directly (no reverse proxy in front), set `TRUSTED_PROXIES=` (empty) so nobody connecting through the Docker gateway can choose their own client IP.
+- **API tokens.** Roles are `member`, `admin` and `owner`; a token never exceeds its creator's current role and stops working when the creator leaves the organization or is banned. Tokens cannot create other tokens.
 
 ---
 

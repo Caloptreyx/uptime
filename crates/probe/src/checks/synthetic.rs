@@ -1,25 +1,27 @@
-use crate::checks::SingleCheckOutcome;
+use crate::checks::egress::Egress;
 use crate::checks::http::{evaluate_json_assertion, lookup_json_path};
+use crate::checks::{MAX_BODY_BYTES, SingleCheckOutcome, error_chain, read_body_capped};
 use pulsegrid_shared::{CheckStatus, HttpSyntheticConfig, TimingBreakdown};
 use regex::Regex;
-use reqwest::Method;
+use reqwest::{Method, Url};
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 /// Executes a chained multi-step HTTP workflow with variable interpolation (`{{var}}`)
 /// and extraction from JSON paths, response headers, or regex captures.
-pub async fn check_synthetic(cfg: &HttpSyntheticConfig, timeout: Duration) -> SingleCheckOutcome {
+///
+/// Errors never contain response content or interpolated URLs: extracted values would
+/// otherwise be readable through the monitor's error message.
+pub async fn check_synthetic(
+    cfg: &HttpSyntheticConfig,
+    timeout: Duration,
+    egress: Egress,
+) -> SingleCheckOutcome {
     let total_start = Instant::now();
-    let redirect_policy = if cfg.follow_redirects {
-        reqwest::redirect::Policy::limited(10)
-    } else {
-        reqwest::redirect::Policy::none()
-    };
-
-    let client = match reqwest::Client::builder()
+    let client = match egress
+        .http_client(reqwest::Client::builder(), cfg.follow_redirects)
         .timeout(timeout)
-        .redirect(redirect_policy)
         .danger_accept_invalid_certs(!cfg.verify_tls)
         .user_agent("Uptime-Probe-Synthetic/1.0")
         .build()
@@ -34,7 +36,23 @@ pub async fn check_synthetic(cfg: &HttpSyntheticConfig, timeout: Duration) -> Si
 
     for (idx, step) in cfg.steps.iter().enumerate() {
         let step_start = Instant::now();
-        let url = interpolate(&step.url, &vars);
+        let url = match Url::parse(&interpolate(&step.url, &vars)) {
+            Ok(u) => u,
+            Err(e) => {
+                return fail_synthetic(
+                    total_start,
+                    step_reports,
+                    format!("step {} ('{}'): invalid URL: {e}", idx + 1, step.name),
+                );
+            }
+        };
+        if let Err(e) = egress.check_url(&url) {
+            return fail_synthetic(
+                total_start,
+                step_reports,
+                format!("step {} ('{}'): {e}", idx + 1, step.name),
+            );
+        }
         let method = match Method::from_str(&step.method.to_uppercase()) {
             Ok(m) => m,
             Err(e) => {
@@ -46,7 +64,7 @@ pub async fn check_synthetic(cfg: &HttpSyntheticConfig, timeout: Duration) -> Si
             }
         };
 
-        let mut req = client.request(method, &url);
+        let mut req = client.request(method, url);
         for (k, v) in &step.headers {
             req = req.header(k, interpolate(v, &vars));
         }
@@ -58,21 +76,21 @@ pub async fn check_synthetic(cfg: &HttpSyntheticConfig, timeout: Duration) -> Si
             Ok(r) => r,
             Err(e) => {
                 let step_ms = step_start.elapsed().as_secs_f32() * 1000.0;
+                let reason = error_chain(&e.without_url());
                 step_reports.push(serde_json::json!({
                     "step": idx + 1,
                     "name": step.name,
                     "ok": false,
                     "latency_ms": step_ms,
-                    "error": crate::checks::error_chain(&e),
+                    "error": reason,
                 }));
                 return fail_synthetic(
                     total_start,
                     step_reports,
                     format!(
-                        "step {} ('{}') request failed: {}",
+                        "step {} ('{}') request failed: {reason}",
                         idx + 1,
-                        step.name,
-                        crate::checks::error_chain(&e)
+                        step.name
                     ),
                 );
             }
@@ -91,16 +109,23 @@ pub async fn check_synthetic(cfg: &HttpSyntheticConfig, timeout: Duration) -> Si
             })
             .collect();
 
-        let body = match resp.text().await {
+        let body = match read_body_capped(resp).await {
             Ok(b) => b,
             Err(e) => {
                 return fail_synthetic(
                     total_start,
                     step_reports,
-                    format!("step {} ('{}') body read failed: {e}", idx + 1, step.name),
+                    format!(
+                        "step {} ('{}') body read failed: {}",
+                        idx + 1,
+                        step.name,
+                        error_chain(&e.without_url())
+                    ),
                 );
             }
         };
+        let body_truncated = body.truncated;
+        let body = String::from_utf8_lossy(&body.bytes).into_owned();
         let step_ms = step_start.elapsed().as_secs_f32() * 1000.0;
 
         if !step.expected_status_codes.is_empty() && !step.expected_status_codes.contains(&status) {
@@ -138,18 +163,32 @@ pub async fn check_synthetic(cfg: &HttpSyntheticConfig, timeout: Duration) -> Si
             return fail_synthetic(
                 total_start,
                 step_reports,
-                format!("step {} ('{}') missing keyword '{}'", idx + 1, step.name, kw),
+                format!(
+                    "step {} ('{}') missing keyword '{}'",
+                    idx + 1,
+                    step.name,
+                    kw
+                ),
             );
         }
 
-        let parsed_json: Option<serde_json::Value> = serde_json::from_str(&body).ok();
+        let parsed_json: Option<serde_json::Value> = if body_truncated {
+            None
+        } else {
+            serde_json::from_str(&body).ok()
+        };
 
         for assertion in &step.assertions {
             let Some(json) = &parsed_json else {
+                let reason = if body_truncated {
+                    format!("response body exceeds {} KiB", MAX_BODY_BYTES / 1024)
+                } else {
+                    "response is not valid JSON".to_string()
+                };
                 return fail_synthetic(
                     total_start,
                     step_reports,
-                    format!("step {} ('{}') response is not valid JSON", idx + 1, step.name),
+                    format!("step {} ('{}') {reason}", idx + 1, step.name),
                 );
             };
             if let Err(msg) = evaluate_json_assertion(json, assertion) {

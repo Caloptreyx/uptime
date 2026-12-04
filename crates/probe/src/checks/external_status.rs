@@ -1,4 +1,5 @@
-use crate::checks::SingleCheckOutcome;
+use crate::checks::egress::Egress;
+use crate::checks::{SingleCheckOutcome, read_json_capped};
 use pulsegrid_shared::{CheckStatus, ExternalStatusConfig, TimingBreakdown};
 use std::time::{Duration, Instant};
 
@@ -14,9 +15,18 @@ struct ParsedFeedStatus {
 pub async fn check_external_status(
     cfg: &ExternalStatusConfig,
     timeout: Duration,
+    egress: Egress,
 ) -> SingleCheckOutcome {
     let start = Instant::now();
-    let client = match reqwest::Client::builder()
+    let url = match reqwest::Url::parse(&cfg.url) {
+        Ok(u) => u,
+        Err(e) => return SingleCheckOutcome::down(0.0, format!("invalid feed URL: {e}")),
+    };
+    if let Err(e) = egress.check_url(&url) {
+        return SingleCheckOutcome::down(0.0, e);
+    }
+    let client = match egress
+        .http_client(reqwest::Client::builder(), true)
         .timeout(timeout)
         .user_agent("Uptime-Probe/1.0")
         .build()
@@ -25,7 +35,7 @@ pub async fn check_external_status(
         Err(e) => return SingleCheckOutcome::down(0.0, format!("http client build failed: {e}")),
     };
 
-    let resp = match client.get(&cfg.url).send().await {
+    let resp = match client.get(url).send().await {
         Ok(r) => r,
         Err(e) => {
             return SingleCheckOutcome::down(
@@ -46,12 +56,11 @@ pub async fn check_external_status(
         return out;
     }
 
-    let body: serde_json::Value = match resp.json().await {
+    let body = match read_json_capped(resp).await {
         Ok(v) => v,
         Err(e) => {
             let elapsed = start.elapsed().as_secs_f32() * 1000.0;
-            let mut out =
-                SingleCheckOutcome::down(elapsed, format!("invalid JSON from status feed: {e}"));
+            let mut out = SingleCheckOutcome::down(elapsed, format!("status feed: {e}"));
             out.status_code = Some(status_code);
             return out;
         }
@@ -69,9 +78,10 @@ pub async fn check_external_status(
 
     let error = match parsed.status {
         CheckStatus::Up => None,
-        CheckStatus::Degraded | CheckStatus::Down | CheckStatus::Maintenance | CheckStatus::Pending => {
-            Some(parsed.summary.clone())
-        }
+        CheckStatus::Degraded
+        | CheckStatus::Down
+        | CheckStatus::Maintenance
+        | CheckStatus::Pending => Some(parsed.summary.clone()),
     };
 
     SingleCheckOutcome {
@@ -102,7 +112,11 @@ fn parse_external_feed(
     // 1. Uptime /summary.json: { overall_status, components: [{ name, status }] }
     let is_uptime = hint == "uptime"
         || hint == "pulsegrid"
-        || (hint == "auto" && json.get("overall_status").and_then(|v| v.as_str()).is_some());
+        || (hint == "auto"
+            && json
+                .get("overall_status")
+                .and_then(|v| v.as_str())
+                .is_some());
     if is_uptime {
         if let Some(target) = comp_filter {
             if let Some(comps) = json.get("components").and_then(|v| v.as_array()) {
@@ -115,7 +129,10 @@ fn parse_external_feed(
                 let Some(c) = matched else {
                     return Err(format!("component '{target}' not found in Uptime feed"));
                 };
-                let raw_status = c.get("status").and_then(|v| v.as_str()).unwrap_or("pending");
+                let raw_status = c
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("pending");
                 let status = map_component_status(raw_status);
                 return Ok(ParsedFeedStatus {
                     provider: "uptime",
@@ -160,7 +177,10 @@ fn parse_external_feed(
                         "component '{target}' not found in Statuspage feed (use /api/v2/summary.json for components)"
                     ));
                 };
-                let raw_status = c.get("status").and_then(|v| v.as_str()).unwrap_or("unknown");
+                let raw_status = c
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
                 let status = map_component_status(raw_status);
                 return Ok(ParsedFeedStatus {
                     provider: "statuspage",
@@ -169,7 +189,9 @@ fn parse_external_feed(
                     component: Some(target.to_string()),
                 });
             }
-            return Err("Statuspage feed does not contain components[] (use /api/v2/summary.json)".into());
+            return Err(
+                "Statuspage feed does not contain components[] (use /api/v2/summary.json)".into(),
+            );
         }
 
         let indicator = json
@@ -263,7 +285,10 @@ fn map_overall_status(raw: &str) -> CheckStatus {
 fn map_component_status(raw: &str) -> CheckStatus {
     match raw.to_lowercase().as_str() {
         "operational" | "up" => CheckStatus::Up,
-        "degraded_performance" | "degraded" | "partial_outage" | "under_maintenance"
+        "degraded_performance"
+        | "degraded"
+        | "partial_outage"
+        | "under_maintenance"
         | "maintenance" => CheckStatus::Degraded,
         _ => CheckStatus::Down,
     }

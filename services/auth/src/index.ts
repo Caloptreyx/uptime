@@ -29,7 +29,9 @@ app.get("/health", async (c) => {
     await pool.query("SELECT 1");
     return c.json({ ok: true, service: "uptime-auth" });
   } catch (err) {
-    return c.json({ ok: false, error: String(err) }, 500);
+    // The error text can name the database host or user; it stays in the log.
+    console.error("[uptime-auth] Health check: database query failed:", err);
+    return c.json({ ok: false, database: "error" }, 500);
   }
 });
 
@@ -69,8 +71,15 @@ app.get("/internal/session", async (c) => {
   const userRecord = session.user as {
     role?: string;
     banned?: boolean;
+    banExpires?: Date | string | null;
     twoFactorEnabled?: boolean;
   };
+  // A timed ban that has run out no longer counts, even before Better Auth clears the flag.
+  const banExpires = userRecord.banExpires
+    ? new Date(userRecord.banExpires).getTime()
+    : null;
+  const banned =
+    Boolean(userRecord.banned) && (banExpires === null || banExpires > Date.now());
 
   // The session keeps its active organization after the user leaves or is removed from it;
   // fall back to a workspace they still belong to instead of failing every request with 403.
@@ -91,7 +100,7 @@ app.get("/internal/session", async (c) => {
       email: session.user.email,
       name: session.user.name,
       role: userRecord.role ?? "user",
-      banned: Boolean(userRecord.banned),
+      banned,
       twoFactorEnabled: Boolean(userRecord.twoFactorEnabled),
     },
     session: {

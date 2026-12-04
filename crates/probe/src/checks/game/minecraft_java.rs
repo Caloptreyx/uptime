@@ -1,15 +1,23 @@
 use crate::checks::SingleCheckOutcome;
+use crate::checks::egress::Egress;
 use pulsegrid_shared::{MinecraftJavaConfig, TimingBreakdown};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 /// Native Minecraft Java Edition Server List Ping (SLP) protocol implementation.
-pub async fn check(cfg: &MinecraftJavaConfig, timeout: Duration) -> SingleCheckOutcome {
+pub async fn check(
+    cfg: &MinecraftJavaConfig,
+    timeout: Duration,
+    egress: Egress,
+) -> SingleCheckOutcome {
     let start = Instant::now();
-    let target = format!("{}:{}", cfg.host, cfg.port);
+    let addrs = match egress.resolve(&cfg.host, cfg.port, timeout).await {
+        Ok(a) => a,
+        Err(e) => return SingleCheckOutcome::down(start.elapsed().as_secs_f32() * 1000.0, e),
+    };
 
-    let mut stream = match tokio::time::timeout(timeout, TcpStream::connect(&target)).await {
+    let mut stream = match tokio::time::timeout(timeout, TcpStream::connect(&addrs[..])).await {
         Ok(Ok(s)) => s,
         Ok(Err(e)) => {
             return SingleCheckOutcome::down(
@@ -85,10 +93,7 @@ pub async fn check(cfg: &MinecraftJavaConfig, timeout: Duration) -> SingleCheckO
     let json: serde_json::Value = match serde_json::from_slice(&raw_json) {
         Ok(v) => v,
         Err(e) => {
-            return SingleCheckOutcome::down(
-                total_ms,
-                format!("MC Java invalid status JSON: {e}"),
-            );
+            return SingleCheckOutcome::down(total_ms, format!("MC Java invalid status JSON: {e}"));
         }
     };
 
@@ -143,7 +148,7 @@ pub async fn check(cfg: &MinecraftJavaConfig, timeout: Duration) -> SingleCheckO
     )
 }
 
-fn write_varint(buf: &mut Vec<u8>, mut val: i32) {
+fn write_varint(buf: &mut Vec<u8>, val: i32) {
     let mut u = val as u32;
     loop {
         if (u & !0x7F) == 0 {
@@ -152,8 +157,6 @@ fn write_varint(buf: &mut Vec<u8>, mut val: i32) {
         }
         buf.push(((u & 0x7F) | 0x80) as u8);
         u >>= 7;
-        val = u as i32;
-        let _ = val;
     }
 }
 

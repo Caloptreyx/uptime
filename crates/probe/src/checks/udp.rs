@@ -1,36 +1,21 @@
 use crate::checks::SingleCheckOutcome;
+use crate::checks::egress::Egress;
 use pulsegrid_shared::{TimingBreakdown, UdpConfig};
 use std::time::{Duration, Instant};
-use tokio::net::{UdpSocket, lookup_host};
+use tokio::net::UdpSocket;
 
-pub async fn check_udp(cfg: &UdpConfig, timeout: Duration) -> SingleCheckOutcome {
+pub async fn check_udp(cfg: &UdpConfig, timeout: Duration, egress: Egress) -> SingleCheckOutcome {
     let start = Instant::now();
-    let addr = match tokio::time::timeout(timeout, lookup_host((cfg.host.as_str(), cfg.port))).await
-    {
-        Ok(Ok(mut addrs)) => match addrs.next() {
-            Some(a) => a,
-            None => {
-                return SingleCheckOutcome::down(
-                    start.elapsed().as_secs_f32() * 1000.0,
-                    "DNS returned no addresses",
-                );
-            }
-        },
-        Ok(Err(e)) => {
-            return SingleCheckOutcome::down(
-                start.elapsed().as_secs_f32() * 1000.0,
-                format!("DNS resolution failed: {e}"),
-            );
-        }
-        Err(_) => {
-            return SingleCheckOutcome::down(
-                start.elapsed().as_secs_f32() * 1000.0,
-                "DNS lookup timed out",
-            );
-        }
+    let addr = match egress.resolve_one(&cfg.host, cfg.port, timeout).await {
+        Ok(a) => a,
+        Err(e) => return SingleCheckOutcome::down(start.elapsed().as_secs_f32() * 1000.0, e),
     };
 
-    let bind_addr = if addr.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+    let bind_addr = if addr.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
     let socket = match UdpSocket::bind(bind_addr).await {
         Ok(s) => s,
         Err(e) => {

@@ -1,182 +1,30 @@
-use crate::AppState;
-use crate::api::monitors::generate_token;
-use crate::auth::{AuthContext, OrgRole, hash_api_token};
-use crate::error::{ApiError, ApiResult};
-use axum::Json;
-use axum::extract::{Path, State};
+//! Declarative monitor specs (`config/export`, `config/apply`) and importers for
+//! Uptime Kuma, UptimeKit and native Uptime JSON files.
+
 use chrono::{DateTime, Utc};
 use pulsegrid_shared::{
     DnsConfig, GrpcConfig, HeartbeatConfig, HttpConfig, HttpJsonConfig, HttpKeywordConfig,
-    IcmpConfig, JsonAssertion, JsonAssertionOp, MinecraftJavaConfig, MonitorConfig,
-    SourceA2sConfig, TcpConfig, TlsConfig,
+    IcmpConfig, JsonAssertion, JsonAssertionOp, MAX_INTERVAL_SECS, MAX_RETRIES, MAX_TIMEOUT_MS,
+    MIN_INTERVAL_SECS, MIN_TIMEOUT_MS, MinecraftJavaConfig, MonitorConfig, SourceA2sConfig,
+    TcpConfig, TlsConfig, default_confirm_failures, default_interval_secs,
+    default_quorum_min_regions, default_retries, default_timeout_ms,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
-use uuid::Uuid;
-
-// ---------------------------------------------------------------------------
-// Organization API Tokens (for CLI, CI/CD, and Terraform declarative sync)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Serialize, sqlx::FromRow)]
-pub struct ApiTokenDto {
-    pub id: Uuid,
-    pub name: String,
-    pub token_prefix: String,
-    pub role: String,
-    pub last_used_at: Option<DateTime<Utc>>,
-    pub expires_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct CreateApiTokenRequest {
-    pub name: String,
-    #[serde(default = "default_token_role")]
-    pub role: String,
-    pub expires_in_days: Option<i64>,
-}
-
-fn default_token_role() -> String {
-    "admin".into()
-}
-
-#[derive(Debug, Serialize)]
-pub struct CreateApiTokenResponse {
-    pub token: ApiTokenDto,
-    pub raw_token: String,
-}
-
-pub async fn list_api_tokens(
-    State(state): State<AppState>,
-    auth: AuthContext,
-) -> ApiResult<Json<Vec<ApiTokenDto>>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
-
-    let rows: Vec<ApiTokenDto> = sqlx::query_as(
-        r#"
-        SELECT id, name, token_prefix, role, last_used_at, expires_at, created_at
-        FROM api_tokens
-        WHERE org_id = $1
-        ORDER BY created_at DESC
-        "#,
-    )
-    .bind(&org_id)
-    .fetch_all(&state.pool)
-    .await?;
-
-    Ok(Json(rows))
-}
-
-pub async fn create_api_token(
-    State(state): State<AppState>,
-    auth: AuthContext,
-    Json(req): Json<CreateApiTokenRequest>,
-) -> ApiResult<Json<CreateApiTokenResponse>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
-    // Tokens act as their creator's membership (see `authenticate_api_token`), so a server admin
-    // must join the organization before issuing one for it.
-    let Some(creator_role) = auth.org_role(&org_id) else {
-        return Err(ApiError::BadRequest(
-            "join this organization before creating an API token for it".into(),
-        ));
-    };
-
-    let name = req.name.trim();
-    if name.is_empty() {
-        return Err(ApiError::BadRequest("token name is required".into()));
-    }
-    let role = match req.role.trim().to_lowercase().as_str() {
-        "member" | "read" => OrgRole::Member,
-        "admin" => OrgRole::Admin,
-        "owner" => OrgRole::Owner,
-        other => {
-            return Err(ApiError::BadRequest(format!(
-                "unknown token role '{other}'; use member, admin or owner"
-            )));
-        }
-    };
-    if role > creator_role {
-        return Err(ApiError::Forbidden(format!(
-            "you cannot create a token with a higher role than your own ({})",
-            creator_role.as_str()
-        )));
-    }
-    let role = role.as_str();
-
-    let expires_at = match req.expires_in_days {
-        None => None,
-        Some(days @ 1..=3650) => Some(Utc::now() + chrono::Duration::days(days)),
-        Some(_) => {
-            return Err(ApiError::BadRequest(
-                "expires_in_days must be between 1 and 3650, or omitted for a token that never expires"
-                    .into(),
-            ));
-        }
-    };
-
-    let raw_token = generate_token("pgk");
-    let token_hash = hash_api_token(&raw_token);
-    let token_prefix: String = raw_token.chars().take(12).collect();
-
-    let token: ApiTokenDto = sqlx::query_as(
-        r#"
-        INSERT INTO api_tokens (org_id, user_id, name, token_hash, token_prefix, role, expires_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
-        RETURNING id, name, token_prefix, role, last_used_at, expires_at, created_at
-        "#,
-    )
-    .bind(&org_id)
-    .bind(&auth.user.id)
-    .bind(name)
-    .bind(&token_hash)
-    .bind(&token_prefix)
-    .bind(role)
-    .bind(expires_at)
-    .fetch_one(&state.pool)
-    .await?;
-
-    Ok(Json(CreateApiTokenResponse { token, raw_token }))
-}
-
-pub async fn delete_api_token(
-    State(state): State<AppState>,
-    auth: AuthContext,
-    Path(id): Path<Uuid>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let org_id: String = sqlx::query_scalar("SELECT org_id FROM api_tokens WHERE id = $1")
-        .bind(id)
-        .fetch_one(&state.pool)
-        .await?;
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
-
-    sqlx::query("DELETE FROM api_tokens WHERE id = $1")
-        .bind(id)
-        .execute(&state.pool)
-        .await?;
-
-    Ok(Json(serde_json::json!({ "deleted": true })))
-}
-
-// ---------------------------------------------------------------------------
-// Declarative Config Export & Apply (GitOps / Terraform / CLI Sync)
-// ---------------------------------------------------------------------------
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeclarativeMonitorSpec {
     pub name: String,
     pub config: MonitorConfig,
-    #[serde(default = "default_interval")]
+    #[serde(default = "default_interval_secs")]
     pub interval_secs: i32,
-    #[serde(default = "default_timeout")]
+    #[serde(default = "default_timeout_ms")]
     pub timeout_ms: i32,
     #[serde(default = "default_retries")]
     pub retries: i16,
-    #[serde(default = "default_quorum")]
+    #[serde(default = "default_quorum_min_regions")]
     pub quorum_min_regions: i16,
-    #[serde(default = "default_confirm")]
+    #[serde(default = "default_confirm_failures")]
     pub confirm_failures: i16,
     #[serde(default)]
     pub assigned_regions: Vec<String>,
@@ -186,20 +34,23 @@ pub struct DeclarativeMonitorSpec {
     pub paused: bool,
 }
 
-fn default_interval() -> i32 {
-    60
+/// The case-insensitive key monitors are matched by in `config/apply` and import.
+pub fn name_key(name: &str) -> String {
+    name.trim().to_lowercase()
 }
-fn default_timeout() -> i32 {
-    10_000
-}
-fn default_retries() -> i16 {
-    1
-}
-fn default_quorum() -> i16 {
-    1
-}
-fn default_confirm() -> i16 {
-    2
+
+/// Name keys that occur more than once, sorted. `config/apply` matches monitors by name, so it
+/// cannot tell such monitors apart.
+pub fn duplicate_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut dupes: Vec<String> = names
+        .into_iter()
+        .map(name_key)
+        .filter(|k| !seen.insert(k.clone()))
+        .collect();
+    dupes.sort();
+    dupes.dedup();
+    dupes
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -209,285 +60,10 @@ pub struct DeclarativeConfigDocument {
     pub monitors: Vec<DeclarativeMonitorSpec>,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct ApplyConfigRequest {
-    pub monitors: Vec<DeclarativeMonitorSpec>,
-    #[serde(default)]
-    pub dry_run: bool,
-    #[serde(default)]
-    pub prune: bool,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ApplyConfigReport {
-    pub dry_run: bool,
-    pub created: Vec<String>,
-    pub updated: Vec<String>,
-    pub unchanged: Vec<String>,
-    pub deleted: Vec<String>,
-}
-
-#[derive(sqlx::FromRow)]
-struct ExistingMonitorRow {
-    id: Uuid,
-    name: String,
-    monitor_type: String,
-    config: serde_json::Value,
-    interval_secs: i32,
-    timeout_ms: i32,
-    retries: i16,
-    quorum_min_regions: i16,
-    confirm_failures: i16,
-    assigned_regions: Vec<String>,
-    tags: Vec<String>,
-    paused: bool,
-}
-
-pub async fn export_config(
-    State(state): State<AppState>,
-    auth: AuthContext,
-) -> ApiResult<Json<DeclarativeConfigDocument>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Member)?;
-
-    let rows: Vec<ExistingMonitorRow> = sqlx::query_as(
-        r#"
-        SELECT id, name, monitor_type, config, interval_secs, timeout_ms, retries,
-               quorum_min_regions, confirm_failures, assigned_regions, tags, paused
-        FROM monitors
-        WHERE org_id = $1
-        ORDER BY name ASC
-        "#,
-    )
-    .bind(&org_id)
-    .fetch_all(&state.pool)
-    .await?;
-
-    let mut monitors = Vec::with_capacity(rows.len());
-    for row in rows {
-        if let Ok(cfg) = serde_json::from_value::<MonitorConfig>(row.config) {
-            monitors.push(DeclarativeMonitorSpec {
-                name: row.name,
-                config: cfg,
-                interval_secs: row.interval_secs,
-                timeout_ms: row.timeout_ms,
-                retries: row.retries,
-                quorum_min_regions: row.quorum_min_regions,
-                confirm_failures: row.confirm_failures,
-                assigned_regions: row.assigned_regions,
-                tags: row.tags,
-                paused: row.paused,
-            });
-        }
-    }
-
-    Ok(Json(DeclarativeConfigDocument {
-        version: 1,
-        exported_at: Some(Utc::now()),
-        monitors,
-    }))
-}
-
-pub async fn apply_config(
-    State(state): State<AppState>,
-    auth: AuthContext,
-    Json(req): Json<ApplyConfigRequest>,
-) -> ApiResult<Json<ApplyConfigReport>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
-
-    // Validate every desired monitor up front so apply is atomic against invalid inputs
-    let mut seen_names = HashSet::new();
-    for spec in &req.monitors {
-        let trimmed = spec.name.trim();
-        if trimmed.is_empty() {
-            return Err(ApiError::BadRequest("every monitor must have a non-empty name".into()));
-        }
-        if !seen_names.insert(trimmed.to_lowercase()) {
-            return Err(ApiError::BadRequest(format!(
-                "duplicate monitor name in config: '{trimmed}'"
-            )));
-        }
-        spec.config
-            .validate()
-            .map_err(|e| ApiError::BadRequest(format!("{trimmed}: {e}")))?;
-    }
-
-    let existing_rows: Vec<ExistingMonitorRow> = sqlx::query_as(
-        r#"
-        SELECT id, name, monitor_type, config, interval_secs, timeout_ms, retries,
-               quorum_min_regions, confirm_failures, assigned_regions, tags, paused
-        FROM monitors
-        WHERE org_id = $1
-        "#,
-    )
-    .bind(&org_id)
-    .fetch_all(&state.pool)
-    .await?;
-
-    let mut existing_by_name: HashMap<String, ExistingMonitorRow> = existing_rows
-        .into_iter()
-        .map(|r| (r.name.to_lowercase(), r))
-        .collect();
-
-    let mut created = Vec::new();
-    let mut updated = Vec::new();
-    let mut unchanged = Vec::new();
-    let mut deleted = Vec::new();
-
-    for spec in req.monitors {
-        let name = spec.name.trim().to_string();
-        let key = name.to_lowercase();
-        let mtype = spec.config.monitor_type();
-        let config_json = serde_json::to_value(&spec.config)
-            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-        let interval = spec.interval_secs.clamp(10, 86_400);
-        let timeout = spec.timeout_ms.clamp(500, 60_000);
-        let retries = spec.retries.clamp(0, 5);
-        let quorum = spec.quorum_min_regions.clamp(1, 20);
-        let confirm = spec.confirm_failures.clamp(1, 10);
-        let regions: Vec<String> = spec
-            .assigned_regions
-            .iter()
-            .map(|r| r.trim().to_lowercase())
-            .filter(|r| !r.is_empty())
-            .collect();
-
-        if let Some(prev) = existing_by_name.remove(&key) {
-            let changed = prev.monitor_type != mtype.as_str()
-                || prev.config != config_json
-                || prev.interval_secs != interval
-                || prev.timeout_ms != timeout
-                || prev.retries != retries
-                || prev.quorum_min_regions != quorum
-                || prev.confirm_failures != confirm
-                || prev.assigned_regions != regions
-                || prev.tags != spec.tags
-                || prev.paused != spec.paused;
-
-            if changed {
-                if !req.dry_run {
-                    sqlx::query(
-                        r#"
-                        UPDATE monitors
-                        SET monitor_type = $2, config = $3, interval_secs = $4, timeout_ms = $5,
-                            retries = $6, quorum_min_regions = $7, confirm_failures = $8,
-                            assigned_regions = $9, tags = $10, paused = $11,
-                            revision = revision + 1, updated_at = NOW()
-                        WHERE id = $1
-                        "#,
-                    )
-                    .bind(prev.id)
-                    .bind(mtype.as_str())
-                    .bind(&config_json)
-                    .bind(interval)
-                    .bind(timeout)
-                    .bind(retries)
-                    .bind(quorum)
-                    .bind(confirm)
-                    .bind(&regions)
-                    .bind(&spec.tags)
-                    .bind(spec.paused)
-                    .execute(&state.pool)
-                    .await?;
-                }
-                updated.push(name);
-            } else {
-                unchanged.push(name);
-            }
-        } else {
-            if !req.dry_run {
-                let heartbeat_token = if mtype.is_passive() {
-                    Some(generate_token("pghb"))
-                } else {
-                    None
-                };
-                sqlx::query(
-                    r#"
-                    INSERT INTO monitors (
-                        org_id, name, monitor_type, config, interval_secs, timeout_ms,
-                        retries, quorum_min_regions, confirm_failures, assigned_regions,
-                        tags, paused, heartbeat_token
-                    )
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-                    "#,
-                )
-                .bind(&org_id)
-                .bind(&name)
-                .bind(mtype.as_str())
-                .bind(&config_json)
-                .bind(interval)
-                .bind(timeout)
-                .bind(retries)
-                .bind(quorum)
-                .bind(confirm)
-                .bind(&regions)
-                .bind(&spec.tags)
-                .bind(spec.paused)
-                .bind(&heartbeat_token)
-                .execute(&state.pool)
-                .await?;
-            }
-            created.push(name);
-        }
-    }
-
-    if req.prune {
-        for (_, leftover) in existing_by_name {
-            if !req.dry_run {
-                sqlx::query("DELETE FROM monitors WHERE id = $1")
-                    .bind(leftover.id)
-                    .execute(&state.pool)
-                    .await?;
-            }
-            deleted.push(leftover.name);
-        }
-        deleted.sort();
-    }
-
-    if !req.dry_run && (!created.is_empty() || !updated.is_empty() || !deleted.is_empty()) {
-        state.hub.sync_all_workers(&state.pool).await;
-    }
-
-    Ok(Json(ApplyConfigReport {
-        dry_run: req.dry_run,
-        created,
-        updated,
-        unchanged,
-        deleted,
-    }))
-}
-
-// ---------------------------------------------------------------------------
-// Uptime Kuma, UptimeKit & native Uptime JSON Importer
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Deserialize)]
-pub struct ImportMonitorsRequest {
-    #[serde(default = "default_import_format")]
-    pub format: String, // "auto" | "uptime_kuma" | "uptimekit" | "uptime"
-    pub payload: serde_json::Value,
-    #[serde(default)]
-    pub dry_run: bool,
-}
-
-fn default_import_format() -> String {
-    "auto".into()
-}
-
 #[derive(Debug, Serialize)]
 pub struct ImportSkippedItem {
     pub name: String,
     pub reason: String,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ImportMonitorsResponse {
-    pub format_detected: String,
-    pub dry_run: bool,
-    pub imported_count: usize,
-    pub monitors: Vec<DeclarativeMonitorSpec>,
-    pub skipped: Vec<ImportSkippedItem>,
 }
 
 pub fn parse_imported_monitors(
@@ -510,7 +86,9 @@ pub fn parse_imported_monitors(
                 .get("monitors")
                 .and_then(|v| v.as_array())
                 .or_else(|| payload.as_array())
-                .ok_or_else(|| "expected an Uptime JSON object with 'monitors' array".to_string())?;
+                .ok_or_else(|| {
+                    "expected an Uptime JSON object with 'monitors' array".to_string()
+                })?;
 
             for (idx, item) in list.iter().enumerate() {
                 match serde_json::from_value::<DeclarativeMonitorSpec>(item.clone()) {
@@ -595,7 +173,11 @@ pub fn parse_imported_monitors(
 }
 
 fn detect_import_format(payload: &serde_json::Value) -> Result<String, String> {
-    if payload.get("monitorList").and_then(|v| v.as_array()).is_some() {
+    if payload
+        .get("monitorList")
+        .and_then(|v| v.as_array())
+        .is_some()
+    {
         return Ok("uptime_kuma".into());
     }
     if let Some(arr) = payload.get("monitors").and_then(|v| v.as_array()) {
@@ -699,7 +281,9 @@ fn kuma_headers(item: &serde_json::Value) -> BTreeMap<String, String> {
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty());
     let is_basic = item.get("authMethod").and_then(|v| v.as_str()) == Some("basic");
-    let has_auth_header = headers.keys().any(|k| k.eq_ignore_ascii_case("authorization"));
+    let has_auth_header = headers
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("authorization"));
     if let (true, Some(user), false) = (is_basic, basic_user, has_auth_header) {
         let pass = item
             .get("basic_auth_pass")
@@ -724,19 +308,21 @@ fn convert_uptime_kuma_item(
         .get("interval")
         .and_then(|v| v.as_i64())
         .unwrap_or(60)
-        .clamp(10, 86_400) as i32;
+        .clamp(MIN_INTERVAL_SECS.into(), MAX_INTERVAL_SECS.into()) as i32;
     // Kuma stores the timeout in seconds, often as a float (e.g. 48 or 24.0).
     let timeout_ms = item
         .get("timeout")
         .and_then(|v| v.as_f64())
         .filter(|s| *s > 0.0)
-        .map(|s| ((s * 1000.0).round() as i64).clamp(1000, 60_000) as i32)
+        .map(|s| {
+            ((s * 1000.0).round() as i64).clamp(MIN_TIMEOUT_MS.into(), MAX_TIMEOUT_MS.into()) as i32
+        })
         .unwrap_or(10_000);
     let retries = item
         .get("maxretries")
         .and_then(|v| v.as_i64())
         .unwrap_or(1)
-        .clamp(0, 5) as i16;
+        .clamp(0, MAX_RETRIES.into()) as i16;
     let paused = item
         .get("active")
         .and_then(|v| v.as_bool())
@@ -764,8 +350,15 @@ fn convert_uptime_kuma_item(
                 .filter(|s| !s.is_empty())
                 .map(String::from),
             expected_status_codes: parse_status_codes(item.get("accepted_statuscodes")),
-            follow_redirects: item.get("maxredirects").and_then(|v| v.as_i64()).unwrap_or(10) > 0,
-            verify_tls: !item.get("ignoreTls").and_then(|v| v.as_bool()).unwrap_or(false),
+            follow_redirects: item
+                .get("maxredirects")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(10)
+                > 0,
+            verify_tls: !item
+                .get("ignoreTls")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
             degraded_latency_ms: None,
             check_tls_expiry_days: if item
                 .get("expiryNotification")
@@ -809,10 +402,7 @@ fn convert_uptime_kuma_item(
                 .trim_start_matches("$.")
                 .trim_start_matches('$')
                 .to_string();
-            let expected = item
-                .get("expectedValue")
-                .cloned()
-                .filter(|v| !v.is_null());
+            let expected = item.get("expectedValue").cloned().filter(|v| !v.is_null());
             let op = if expected.is_some() {
                 JsonAssertionOp::Eq
             } else {
@@ -958,7 +548,11 @@ fn convert_uptime_kuma_item(
                     .into(),
             );
         }
-        other => return Err(format!("Uptime Kuma type '{other}' is not supported for import")),
+        other => {
+            return Err(format!(
+                "Uptime Kuma type '{other}' is not supported for import"
+            ));
+        }
     };
 
     Ok(DeclarativeMonitorSpec {
@@ -991,13 +585,13 @@ fn convert_uptimekit_item(
         .or_else(|| item.get("intervalSeconds"))
         .and_then(|v| v.as_i64())
         .unwrap_or(60)
-        .clamp(10, 86_400) as i32;
+        .clamp(MIN_INTERVAL_SECS.into(), MAX_INTERVAL_SECS.into()) as i32;
     let timeout_ms = item
         .get("timeout")
         .and_then(|v| v.as_i64())
         .map(|v| if v < 200 { v * 1000 } else { v })
         .unwrap_or(10_000)
-        .clamp(500, 60_000) as i32;
+        .clamp(MIN_TIMEOUT_MS.into(), MAX_TIMEOUT_MS.into()) as i32;
     let paused = item
         .get("paused")
         .and_then(|v| v.as_bool())
@@ -1168,7 +762,11 @@ fn convert_uptimekit_item(
             grace_secs: 60,
             description: None,
         }),
-        other => return Err(format!("UptimeKit type '{other}' is not supported for import")),
+        other => {
+            return Err(format!(
+                "UptimeKit type '{other}' is not supported for import"
+            ));
+        }
     };
 
     Ok(DeclarativeMonitorSpec {
@@ -1188,7 +786,7 @@ fn convert_uptimekit_item(
 /// Moves specs whose name is blank, already exists in the organization, or repeats an earlier
 /// entry of the same file into `skipped`, so importing a backup twice never creates duplicate
 /// monitors (which would also break `config/apply`, keyed by name).
-fn skip_duplicate_names(
+pub fn skip_duplicate_names(
     specs: Vec<DeclarativeMonitorSpec>,
     existing_names: &HashSet<String>,
     skipped: &mut Vec<ImportSkippedItem>,
@@ -1196,7 +794,7 @@ fn skip_duplicate_names(
     let mut seen = HashSet::new();
     let mut kept = Vec::with_capacity(specs.len());
     for spec in specs {
-        let key = spec.name.trim().to_lowercase();
+        let key = name_key(&spec.name);
         let reason = if key.is_empty() {
             Some("monitor name is required")
         } else if existing_names.contains(&key) {
@@ -1215,79 +813,6 @@ fn skip_duplicate_names(
         }
     }
     kept
-}
-
-pub async fn import_monitors(
-    State(state): State<AppState>,
-    auth: AuthContext,
-    Json(req): Json<ImportMonitorsRequest>,
-) -> ApiResult<Json<ImportMonitorsResponse>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
-
-    let (format_detected, parsed, mut skipped) =
-        parse_imported_monitors(&req.format, &req.payload).map_err(ApiError::BadRequest)?;
-
-    let existing_names: HashSet<String> =
-        sqlx::query_scalar::<_, String>("SELECT name FROM monitors WHERE org_id = $1")
-            .bind(&org_id)
-            .fetch_all(&state.pool)
-            .await?
-            .into_iter()
-            .map(|n| n.trim().to_lowercase())
-            .collect();
-    let valid = skip_duplicate_names(parsed, &existing_names, &mut skipped);
-
-    let mut imported_count = 0usize;
-    if !req.dry_run {
-        for spec in &valid {
-            let mtype = spec.config.monitor_type();
-            let config_json = serde_json::to_value(&spec.config)
-                .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-            let heartbeat_token = if mtype.is_passive() {
-                Some(generate_token("pghb"))
-            } else {
-                None
-            };
-            sqlx::query(
-                r#"
-                INSERT INTO monitors (
-                    org_id, name, monitor_type, config, interval_secs, timeout_ms,
-                    retries, quorum_min_regions, confirm_failures, assigned_regions,
-                    tags, paused, heartbeat_token
-                )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-                "#,
-            )
-            .bind(&org_id)
-            .bind(spec.name.trim())
-            .bind(mtype.as_str())
-            .bind(&config_json)
-            .bind(spec.interval_secs.clamp(10, 86_400))
-            .bind(spec.timeout_ms.clamp(500, 60_000))
-            .bind(spec.retries.clamp(0, 5))
-            .bind(spec.quorum_min_regions.clamp(1, 20))
-            .bind(spec.confirm_failures.clamp(1, 10))
-            .bind(&spec.assigned_regions)
-            .bind(&spec.tags)
-            .bind(spec.paused)
-            .bind(&heartbeat_token)
-            .execute(&state.pool)
-            .await?;
-            imported_count += 1;
-        }
-        if imported_count > 0 {
-            state.hub.sync_all_workers(&state.pool).await;
-        }
-    }
-
-    Ok(Json(ImportMonitorsResponse {
-        format_detected,
-        dry_run: req.dry_run,
-        imported_count,
-        monitors: valid,
-        skipped,
-    }))
 }
 
 #[cfg(test)]
@@ -1416,5 +941,12 @@ mod tests {
         assert_eq!(skipped.len(), 2);
         assert!(skipped[0].reason.contains("already exists"));
         assert!(skipped[1].reason.contains("same name"));
+    }
+
+    #[test]
+    fn finds_duplicate_existing_names_case_insensitively() {
+        let names = ["API", "Docs", "api ", "Web", "docs", "DOCS"];
+        assert_eq!(duplicate_names(names), vec!["api", "docs"]);
+        assert!(duplicate_names(["a", "b"]).is_empty());
     }
 }

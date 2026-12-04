@@ -3,7 +3,27 @@ use clap::{Parser, Subcommand};
 use reqwest::{Client, Response};
 use serde_json::Value;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Writes an export readable only by the current user: it can contain credential headers.
+fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        opts.mode(0o600);
+        let mut file = opts.open(path)?;
+        // `mode` only applies to new files; tighten an existing one too.
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.write_all(contents)
+    }
+    #[cfg(not(unix))]
+    {
+        opts.open(path)?.write_all(contents)
+    }
+}
 
 /// Uptime CLI: declarative GitOps/Terraform-style monitor config sync and import tool.
 #[derive(Parser, Debug)]
@@ -65,10 +85,9 @@ enum Commands {
 }
 
 fn read_json_file(path: &PathBuf) -> Result<Value> {
-    let raw = fs::read_to_string(path)
-        .with_context(|| format!("failed to read {}", path.display()))?;
-    serde_json::from_str(&raw)
-        .with_context(|| format!("invalid JSON in {}", path.display()))
+    let raw =
+        fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?;
+    serde_json::from_str(&raw).with_context(|| format!("invalid JSON in {}", path.display()))
 }
 
 /// Extracts the monitor list from an exported config (`{"monitors": [...]}`) or a bare array,
@@ -78,9 +97,12 @@ fn config_monitors(doc: Value, path: &PathBuf) -> Result<Value> {
         Value::Object(mut obj) => obj.remove("monitors").unwrap_or(Value::Null),
         other => other,
     };
-    if !monitors.is_array() || monitors.as_array().is_some_and(|list| {
-        list.iter().any(|m| m.get("config").and_then(|c| c.get("type")).is_none())
-    }) {
+    if !monitors.is_array()
+        || monitors.as_array().is_some_and(|list| {
+            list.iter()
+                .any(|m| m.get("config").and_then(|c| c.get("type")).is_none())
+        })
+    {
         bail!(
             "{} is not an Uptime config file (expected a \"monitors\" list like `uptime export` writes). \
              To bring in an Uptime Kuma or UptimeKit backup, run `uptime import --file {}`.",
@@ -106,7 +128,10 @@ async fn ensure_success(resp: Response, action: &str) -> Result<Response> {
 }
 
 fn print_apply_report(report: &Value) {
-    let dry = report.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
+    let dry = report
+        .get("dry_run")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let header = if dry { "Plan (dry-run)" } else { "Applied" };
     println!("{header}:");
     for (key, sym) in [
@@ -142,7 +167,9 @@ async fn main() -> Result<()> {
     let raw_token = cli
         .token
         .or_else(|| env_opt("PULSEGRID_TOKEN"))
-        .ok_or_else(|| anyhow::anyhow!("API token is required (--token, UPTIME_TOKEN, or PULSEGRID_TOKEN)"))?;
+        .ok_or_else(|| {
+            anyhow::anyhow!("API token is required (--token, UPTIME_TOKEN, or PULSEGRID_TOKEN)")
+        })?;
     let base = raw_url.trim_end_matches('/');
     let client = Client::new();
     let auth_header = format!("Bearer {}", raw_token.trim());
@@ -157,7 +184,8 @@ async fn main() -> Result<()> {
             let doc: Value = ensure_success(resp, "export").await?.json().await?;
             let formatted = serde_json::to_string_pretty(&doc)?;
             if let Some(path) = out {
-                fs::write(&path, format!("{formatted}\n"))?;
+                write_private(&path, format!("{formatted}\n").as_bytes())
+                    .with_context(|| format!("writing {}", path.display()))?;
                 eprintln!("Exported configuration to {}", path.display());
             } else {
                 println!("{formatted}");
@@ -219,7 +247,10 @@ async fn main() -> Result<()> {
                 .and_then(|v| v.as_str())
                 .unwrap_or("unknown");
             let count = if dry_run {
-                report.get("monitors").and_then(|v| v.as_array()).map(|a| a.len())
+                report
+                    .get("monitors")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.len())
             } else {
                 report
                     .get("imported_count")
@@ -246,4 +277,23 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn exports_are_written_owner_only() {
+        let path = std::env::temp_dir().join(format!("uptime-export-{}.json", std::process::id()));
+        fs::write(&path, "old").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&path, b"{}").unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let body = fs::read_to_string(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(mode, 0o600);
+        assert_eq!(body, "{}");
+    }
 }
