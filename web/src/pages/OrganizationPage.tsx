@@ -1,23 +1,16 @@
-import {
-  Building2,
-  Link2,
-  LogOut,
-  MailPlus,
-  MoreHorizontal,
-  Trash2,
-  UserMinus,
-  Users,
-} from "lucide-react";
+import { Building2, Link2, LogOut, Trash2, UserMinus, Users } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ArrowGlyph } from "../components/BrandMark";
 import { Dialog } from "../components/Dialog";
 import { EmptyState } from "../components/EmptyState";
-import { Menu, type MenuEntry } from "../components/Menu";
 import { PageHeader } from "../components/PageHeader";
+import { StatusGlyph } from "../components/StatusBadge";
 import type { AuthMeResponse } from "../lib/api";
 import { authClient } from "../lib/auth-client";
+import { formatDateTime } from "../lib/format";
 import { relativeTime } from "../lib/time";
+import "../styles/settings.css";
 
 type Role = "owner" | "admin" | "member";
 
@@ -38,6 +31,7 @@ interface OrgInvitation {
   role: string;
   status: string;
   expiresAt?: string | Date;
+  inviterId?: string;
 }
 
 interface InvitationDetails {
@@ -94,6 +88,18 @@ function authErrorText(
 /** Uptime sends no invitation emails, so admins share this link; it opens this page. */
 const inviteLink = (id: string) =>
   `${window.location.origin}/organization?invitation=${encodeURIComponent(id)}`;
+
+/** ISO text for a Better Auth date that may arrive as a string or a Date. */
+const iso = (d: string | Date) => new Date(d).toISOString();
+
+function initialsOf(text: string): string {
+  return text
+    .split(/\s+/)
+    .map((p) => p[0])
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
+}
 
 /** Accept or decline an invitation opened from a shared link (`?invitation=<id>`). */
 function InvitationPanel({ invitationId, onDone }: { invitationId: string; onDone: () => void }) {
@@ -165,69 +171,102 @@ function InvitationPanel({ invitationId, onDone }: { invitationId: string; onDon
   };
 
   return (
-    <section aria-labelledby="invitation-title" className="pg-panel p-5 sm:p-6">
-      <h2 id="invitation-title" className="pg-section-title">
-        {details ? `Join ${details.organizationName}` : "Workspace invitation"}
-      </h2>
-      {details === null && error === null && (
-        <div className="mt-3 space-y-2" aria-busy="true">
-          <div className="pg-skeleton h-4 w-72 max-w-full" />
-          <div className="pg-skeleton h-4 w-48" />
-        </div>
-      )}
-      {details && (
-        <p className="mt-2 text-[14px]" style={{ color: "var(--p-muted)" }}>
-          {details.inviterEmail} invited {details.email} to join as{" "}
-          {roleLabel(details.role).toLowerCase()}. The invitation expires{" "}
-          {relativeTime(new Date(details.expiresAt).toISOString())}.
-        </p>
-      )}
-      {error && (
-        <p role="alert" className="mt-3 text-[14px]" style={{ color: "var(--st-down)" }}>
-          {error}
-        </p>
-      )}
-      <div className="mt-4 flex flex-col-reverse gap-2 sm:flex-row">
-        {needsVerifiedEmail && (
-          <button
-            type="button"
-            disabled={verifyMail !== "idle"}
-            onClick={sendVerificationLink}
-            className="pg-btn pg-btn--primary"
-          >
-            {verifyMail === "sending"
-              ? "Sending..."
-              : verifyMail === "sent"
-                ? "Link sent, check your email"
-                : "Send verification link"}
-          </button>
+    <section aria-labelledby="invitation-title" className="pg-panel">
+      <div className="pg-panel__head">
+        <span className="text-[12.5px] font-medium" style={{ color: "var(--p-accent)" }}>
+          Invitation
+        </span>
+        {details && (
+          <span className="pg-muted text-[12.5px]" title={formatDateTime(iso(details.expiresAt))}>
+            Expires {relativeTime(iso(details.expiresAt))}
+          </span>
         )}
-        {details ? (
-          <>
-            <button
-              type="button"
-              disabled={busy !== null}
-              onClick={() => respond(true)}
-              className="pg-btn pg-btn--primary"
-            >
-              <span>{busy === "accept" ? "Joining..." : "Accept invitation"}</span>
-              {busy !== "accept" && <ArrowGlyph />}
-            </button>
-            <button
-              type="button"
-              disabled={busy !== null}
-              onClick={() => respond(false)}
-              className="pg-btn pg-btn--secondary"
-            >
-              {busy === "decline" ? "Declining..." : "Decline"}
-            </button>
-          </>
-        ) : (
-          error && (
-            <button type="button" onClick={onDone} className="pg-btn pg-btn--secondary">
-              Dismiss
-            </button>
-          )
+      </div>
+      <div className="pg-panel__body space-y-4">
+        <div className="flex items-start gap-3">
+          <span className="pg-org-tile" aria-hidden="true">
+            {details ? initialsOf(details.organizationName) : <Building2 className="h-4 w-4" />}
+          </span>
+          <div className="min-w-0">
+            <h2 id="invitation-title" className="text-[18px] leading-snug">
+              {details ? `Join ${details.organizationName}` : "Workspace invitation"}
+            </h2>
+            {details ? (
+              <p className="pg-muted mt-1 text-[13.5px] leading-relaxed">
+                {details.inviterEmail} invited you to share its monitors, incidents and status
+                pages.
+              </p>
+            ) : (
+              error === null && (
+                <div className="mt-2 space-y-2" aria-busy="true" aria-label="Loading invitation">
+                  <div className="pg-skeleton h-4 w-64 max-w-full" />
+                  <div className="pg-skeleton h-4 w-40" />
+                </div>
+              )
+            )}
+          </div>
+        </div>
+
+        {details && (
+          <dl className="pg-dl border-t pt-4" style={{ borderColor: "var(--p-line)" }}>
+            <dt>Invited by</dt>
+            <dd>{details.inviterEmail}</dd>
+            <dt>Sent to</dt>
+            <dd>{details.email}</dd>
+            <dt>Role</dt>
+            <dd>{roleLabel(details.role)}</dd>
+          </dl>
+        )}
+
+        {error && (
+          <div role="alert" className="pg-notice" data-tone="down">
+            <StatusGlyph state="down" size={9} />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {(details || error) && (
+          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+            {needsVerifiedEmail && (
+              <button
+                type="button"
+                disabled={verifyMail !== "idle"}
+                onClick={sendVerificationLink}
+                className="pg-btn pg-btn--primary"
+              >
+                {verifyMail === "sending"
+                  ? "Sending..."
+                  : verifyMail === "sent"
+                    ? "Link sent, check your email"
+                    : "Send verification link"}
+              </button>
+            )}
+            {details ? (
+              <>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => respond(true)}
+                  className="pg-btn pg-btn--primary"
+                >
+                  <span>{busy === "accept" ? "Joining..." : "Accept invitation"}</span>
+                  {busy !== "accept" && <ArrowGlyph />}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => respond(false)}
+                  className="pg-btn pg-btn--secondary"
+                >
+                  {busy === "decline" ? "Declining..." : "Decline"}
+                </button>
+              </>
+            ) : (
+              <button type="button" onClick={onDone} className="pg-btn pg-btn--secondary">
+                Dismiss
+              </button>
+            )}
+          </div>
         )}
       </div>
     </section>
@@ -235,7 +274,15 @@ function InvitationPanel({ invitationId, onDone }: { invitationId: string; onDon
 }
 
 /** First-run state for accounts that belong to no workspace yet. */
-function NoWorkspace({ invitationId, onInvitationDone }: { invitationId: string | null; onInvitationDone: () => void }) {
+function NoWorkspace({
+  me,
+  invitationId,
+  onInvitationDone,
+}: {
+  me: AuthMeResponse;
+  invitationId: string | null;
+  onInvitationDone: () => void;
+}) {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -266,53 +313,84 @@ function NoWorkspace({ invitationId, onInvitationDone }: { invitationId: string 
     window.location.assign("/");
   };
 
+  const firstName = me.user.name?.split(/\s+/)[0];
+
   return (
-    <div className="pg-enter space-y-6">
+    <div className="pg-enter pg-settings space-y-6">
       <PageHeader
-        title="Organization"
+        eyebrow={<span className="pg-muted text-[12.5px] font-medium">You are not in a workspace yet</span>}
+        title={firstName ? `Welcome, ${firstName}` : "Welcome to Uptime"}
         description="Monitors, incidents and status pages live in a workspace. Join one you were invited to, or create your own."
       />
-      {invitationId && <InvitationPanel invitationId={invitationId} onDone={onInvitationDone} />}
-      <section aria-labelledby="create-ws-title" className="pg-panel p-5 sm:p-6">
-        <div className="flex items-start gap-3">
-          <Building2 className="mt-0.5 h-5 w-5 shrink-0" style={{ color: "var(--p-accent)" }} aria-hidden="true" />
-          <div>
-            <h2 id="create-ws-title" className="pg-section-title">
-              You are not in a workspace yet
-            </h2>
-            <p className="mt-1 text-[14px]" style={{ color: "var(--p-muted)" }}>
-              If a teammate invited you, open the invitation link they shared while signed in
-              as this account. Otherwise create a workspace; you become its owner.
-            </p>
-          </div>
-        </div>
-        <form onSubmit={handleCreate} className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
-          <div className="w-full sm:max-w-sm">
-            <label htmlFor="ws-name" className="pg-label">
-              Workspace name
-            </label>
-            <input
-              id="ws-name"
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Platform team"
-              aria-invalid={error ? true : undefined}
-              aria-describedby={error ? "ws-error" : undefined}
-              className="pg-input"
-            />
-          </div>
-          <button type="submit" disabled={busy} className="pg-btn pg-btn--primary">
-            <span>{busy ? "Creating..." : "Create workspace"}</span>
-            {!busy && <ArrowGlyph />}
-          </button>
-        </form>
-        {error && (
-          <p id="ws-error" role="alert" className="mt-3 text-[14px]" style={{ color: "var(--st-down)" }}>
-            {error}
-          </p>
+      <div className="pg-welcome">
+        {invitationId ? (
+          <InvitationPanel invitationId={invitationId} onDone={onInvitationDone} />
+        ) : (
+          <section aria-labelledby="join-ws-title" className="pg-panel">
+            <div className="pg-panel__head">
+              <h2 id="join-ws-title" className="pg-section-title">
+                Join a team workspace
+              </h2>
+              <Users className="pg-muted h-4 w-4" aria-hidden="true" />
+            </div>
+            <ol className="pg-panel__body space-y-3 text-[13.5px] leading-relaxed">
+              <li className="flex gap-3">
+                <span className="pg-welcome__step" aria-hidden="true">1</span>
+                <span>
+                  Ask an owner or admin of the workspace to invite{" "}
+                  <strong className="font-medium">{me.user.email}</strong>.
+                </span>
+              </li>
+              <li className="flex gap-3">
+                <span className="pg-welcome__step" aria-hidden="true">2</span>
+                <span>
+                  Open the invitation link they share while signed in as this account. Uptime
+                  does not email invitations, so the link comes from your teammate.
+                </span>
+              </li>
+            </ol>
+          </section>
         )}
-      </section>
+
+        <section aria-labelledby="create-ws-title" className="pg-panel">
+          <div className="pg-panel__head">
+            <h2 id="create-ws-title" className="pg-section-title">
+              Create a workspace
+            </h2>
+            <Building2 className="pg-muted h-4 w-4" aria-hidden="true" />
+          </div>
+          <form onSubmit={handleCreate} className="pg-panel__body space-y-4" noValidate>
+            <p className="pg-muted text-[13.5px] leading-relaxed">
+              Start your own workspace for monitors and status pages. You become its owner and
+              can invite teammates later.
+            </p>
+            <div>
+              <label htmlFor="ws-name" className="pg-label">
+                Workspace name
+              </label>
+              <input
+                id="ws-name"
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Platform team"
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? "ws-error" : undefined}
+                className="pg-input"
+              />
+              {error && (
+                <p id="ws-error" role="alert" className="pg-field-error">
+                  {error}
+                </p>
+              )}
+            </div>
+            <button type="submit" disabled={busy} className="pg-btn pg-btn--primary w-full sm:w-auto">
+              <span>{busy ? "Creating..." : "Create workspace"}</span>
+              {!busy && <ArrowGlyph />}
+            </button>
+          </form>
+        </section>
+      </div>
     </div>
   );
 }
@@ -329,7 +407,11 @@ export function OrganizationPage({ me }: { me: AuthMeResponse }) {
   const [inviteMsg, setInviteMsg] = useState<{ text: string; ok: boolean } | null>(null);
   const [createdLink, setCreatedLink] = useState<string | null>(null);
   const [linkCopied, setLinkCopied] = useState(false);
-  const [rowNotice, setRowNotice] = useState<{ text: string; ok: boolean } | null>(null);
+  const [rowNotice, setRowNotice] = useState<{
+    text: string;
+    ok: boolean;
+    where: "members" | "invitations";
+  } | null>(null);
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [confirmError, setConfirmError] = useState<string | null>(null);
@@ -369,24 +451,30 @@ export function OrganizationPage({ me }: { me: AuthMeResponse }) {
     );
   };
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reload when the workspace changes
-  useEffect(() => {
+  const reload = () => {
     loadMembers().catch((err) => {
       setLoadError(err instanceof Error ? err.message : "Could not load members");
       setMembers((prev) => prev ?? []);
     });
-  }, [activeOrg?.organizationId]);
+  };
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reload when the workspace changes
+  useEffect(reload, [activeOrg?.organizationId]);
 
   if (!activeOrg) {
-    return <NoWorkspace invitationId={invitationId} onInvitationDone={clearInvitationParam} />;
+    return <NoWorkspace me={me} invitationId={invitationId} onInvitationDone={clearInvitationParam} />;
   }
 
-  const copyLink = async (link: string, onCopied: () => void) => {
+  const copyLink = async (
+    link: string,
+    onCopied: () => void,
+    where: "members" | "invitations" = "invitations",
+  ) => {
     try {
       await navigator.clipboard.writeText(link);
       onCopied();
     } catch {
-      setRowNotice({ text: `Copy failed. The invite link is ${link}`, ok: false });
+      setRowNotice({ text: `Copy failed. The invite link is ${link}`, ok: false, where });
     }
   };
 
@@ -427,7 +515,7 @@ export function OrganizationPage({ me }: { me: AuthMeResponse }) {
       organizationId: activeOrg.organizationId,
     });
     if (res.error) {
-      setRowNotice({ text: authErrorText(res.error, "Role update failed"), ok: false });
+      setRowNotice({ text: authErrorText(res.error, "Role update failed"), ok: false, where: "members" });
     } else {
       await loadMembers();
     }
@@ -487,283 +575,358 @@ export function OrganizationPage({ me }: { me: AuthMeResponse }) {
             action: "Leave workspace",
           };
 
-  return (
-    <div className="pg-enter space-y-6">
-      <PageHeader
-        title={activeOrg.name}
-        description="Invite teammates and choose what each of them can change in this workspace."
-      />
+  const memberByUser = new Map((members ?? []).map((m) => [m.userId, m]));
+  const notice = (where: "members" | "invitations") =>
+    rowNotice?.where === where ? rowNotice : null;
+  const membersNotice = notice("members");
+  const invitationsNotice = notice("invitations");
 
-      {invitationId && <InvitationPanel invitationId={invitationId} onDone={clearInvitationParam} />}
-
-      {canManage && (
-        <section aria-labelledby="invite-title" className="pg-panel p-5 sm:p-6">
-          <h2 id="invite-title" className="pg-section-title">
-            Invite a teammate
-          </h2>
-          <form onSubmit={handleInvite} className="mt-4 space-y-3">
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,1fr)_200px_auto] md:items-end">
-              <div>
-                <label htmlFor="org-invite-email" className="pg-label">
-                  Email address
-                </label>
-                <input
-                  id="org-invite-email"
-                  type="email"
-                  required
-                  autoComplete="off"
-                  value={inviteEmail}
-                  onChange={(e) => setInviteEmail(e.target.value)}
-                  placeholder="teammate@company.example"
-                  className="pg-input"
-                />
-              </div>
-              <div>
-                <label htmlFor="org-invite-role" className="pg-label">
-                  Role
-                </label>
-                <select
-                  id="org-invite-role"
-                  value={inviteRole}
-                  onChange={(e) => setInviteRole(e.target.value as Role)}
-                  className="pg-select"
-                >
-                  {assignableRoles.map((r) => (
-                    <option key={r.value} value={r.value}>
-                      {r.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <button type="submit" disabled={inviting} className="pg-btn pg-btn--primary">
-                <span>{inviting ? "Creating..." : "Create invite"}</span>
-                {!inviting && <ArrowGlyph />}
-              </button>
-            </div>
-            {inviteMsg && (
-              <p
-                role={inviteMsg.ok ? "status" : "alert"}
-                className="text-[14px]"
-                style={{ color: inviteMsg.ok ? "var(--st-up)" : "var(--st-down)" }}
-              >
-                {inviteMsg.text}
-              </p>
-            )}
-            {createdLink && (
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <label htmlFor="org-invite-link" className="sr-only">
-                  Invite link
-                </label>
-                <input
-                  id="org-invite-link"
-                  type="text"
-                  readOnly
-                  value={createdLink}
-                  onFocus={(e) => e.currentTarget.select()}
-                  className="pg-input min-w-0 flex-1 font-mono text-[13px]"
-                />
-                <button
-                  type="button"
-                  onClick={() => copyLink(createdLink, () => setLinkCopied(true))}
-                  className="pg-btn pg-btn--secondary shrink-0"
-                >
-                  <Link2 className="h-4 w-4" aria-hidden="true" />
-                  <span>{linkCopied ? "Copied" : "Copy link"}</span>
-                </button>
-              </div>
-            )}
-          </form>
-        </section>
-      )}
-
-      <section aria-labelledby="members-title" className="pg-panel overflow-hidden">
-        <div className="flex items-baseline justify-between gap-2 px-5 py-4">
-          <h2 id="members-title" className="pg-section-title">
-            Members
-          </h2>
-          {members && (
-            <span className="font-mono text-[13px] tabular-nums" style={{ color: "var(--p-muted)" }}>
-              {members.length}
-            </span>
-          )}
+  const membersPanel = (
+    <section aria-labelledby="members-title" className="pg-panel overflow-hidden">
+      <div className="pg-panel__head">
+        <h2 id="members-title" className="pg-section-title flex items-baseline gap-2">
+          Members
+          {members && <span className="pg-count">{members.length}</span>}
+        </h2>
+      </div>
+      {loadError && (
+        <div role="alert" className="pg-panel-msg" data-tone="down">
+          <span>{loadError}</span>
+          <button type="button" onClick={reload} className="pg-btn pg-btn--secondary pg-btn--compact">
+            Try again
+          </button>
         </div>
-        {(loadError || rowNotice) && (
-          <p
-            role={loadError || !rowNotice?.ok ? "alert" : "status"}
-            className="px-5 pb-3 text-[14px]"
-            style={{ color: loadError || !rowNotice?.ok ? "var(--st-down)" : "var(--st-up)" }}
-          >
-            {loadError ?? rowNotice?.text}
-          </p>
-        )}
-        {members === null ? (
-          <ul aria-busy="true" aria-label="Loading members">
-            {[0, 1].map((i) => (
-              <li key={i} className="flex items-center gap-3 border-t px-5 py-4" style={{ borderColor: "var(--p-line)" }}>
-                <div className="pg-skeleton h-9 w-9 rounded-full" />
-                <div className="space-y-2">
-                  <div className="pg-skeleton h-4 w-40" />
-                  <div className="pg-skeleton h-3.5 w-56" />
-                </div>
-              </li>
-            ))}
-          </ul>
-        ) : members.length === 0 ? (
-          <div className="border-t p-4" style={{ borderColor: "var(--p-line)" }}>
-            <EmptyState icon={Users} title="No members">
-              Invite a teammate to share monitors, incidents and status pages.
-            </EmptyState>
-          </div>
-        ) : (
-          <ul className="divide-y border-t" style={{ borderColor: "var(--p-line)" }}>
+      )}
+      {membersNotice && (
+        <div
+          role={membersNotice.ok ? "status" : "alert"}
+          className="pg-panel-msg"
+          data-tone={membersNotice.ok ? "up" : "down"}
+        >
+          {membersNotice.text}
+        </div>
+      )}
+      {members === null ? (
+        <ul aria-busy="true" aria-label="Loading members">
+          {[0, 1, 2].map((i) => (
+            <li
+              key={i}
+              className="flex items-center gap-3 border-b px-4 py-2.5 last:border-b-0"
+              style={{ borderColor: "var(--p-line)" }}
+            >
+              <div className="pg-skeleton h-[30px] w-[30px] rounded-full" />
+              <div className="flex-1 space-y-1.5">
+                <div className="pg-skeleton h-3.5 w-36" />
+                <div className="pg-skeleton h-3 w-52 max-w-full" />
+              </div>
+              <div className="pg-skeleton hidden h-7 w-28 sm:block" />
+            </li>
+          ))}
+        </ul>
+      ) : members.length === 0 ? (
+        <EmptyState icon={Users} title="No members">
+          Invite a teammate to share monitors, incidents and status pages.
+        </EmptyState>
+      ) : (
+        <table className="pg-table pg-rtable">
+          <thead>
+            <tr>
+              <th scope="col" className="pl-4">Member</th>
+              <th scope="col">Role</th>
+              <th scope="col">Joined</th>
+              <th scope="col">
+                <span className="sr-only">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
             {members.map((m) => {
               const isSelf = m.userId === me.user.id;
               // Only owners can change or remove another owner.
               const canManageRow = canManage && !isSelf && (isOwner || m.role !== "owner");
-              const initials = (m.user.name || m.user.email)
-                .split(/\s+/)
-                .map((p) => p[0])
-                .join("")
-                .slice(0, 2)
-                .toUpperCase();
-              const items: MenuEntry[] = isSelf
-                ? [
-                    {
-                      label: "Leave workspace",
-                      icon: LogOut,
-                      danger: true,
-                      onSelect: () => openConfirm({ kind: "leave" }),
-                    },
-                  ]
-                : [
-                    { heading: "Role" },
-                    ...assignableRoles.map((r) => ({
-                      label: r.label,
-                      checked: m.role === r.value,
-                      onSelect: () => {
-                        if (m.role !== r.value) void handleRoleChange(m.id, r.value);
-                      },
-                    })),
-                    { separator: true },
-                    {
-                      label: "Remove from workspace",
-                      icon: UserMinus,
-                      danger: true,
-                      onSelect: () => openConfirm({ kind: "remove", member: m }),
-                    },
-                  ];
               return (
-                <li
-                  key={m.id}
-                  className="flex items-center gap-3 px-5 py-3.5"
-                  style={{ borderColor: "var(--p-line)" }}
-                >
-                  <span
-                    aria-hidden="true"
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border text-[13px] font-medium"
-                    style={{ borderColor: "var(--p-line-strong)", color: "var(--p-muted)" }}
-                  >
-                    {initials}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="truncate text-[15px] font-medium">{m.user.name}</span>
-                      {isSelf && (
-                        <span className="text-[13px]" style={{ color: "var(--p-muted)" }}>
-                          (you)
-                        </span>
-                      )}
+                <tr key={m.id}>
+                  <td className="pg-cell-lead pl-4">
+                    <div className="pg-cell-person">
+                      <span className="pg-avatar" aria-hidden="true">
+                        {initialsOf(m.user.name || m.user.email)}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-baseline gap-1.5">
+                          <span className="truncate font-medium">{m.user.name}</span>
+                          {isSelf && <span className="pg-muted shrink-0 text-[12.5px]">(you)</span>}
+                        </div>
+                        <span className="pg-cell-sub">{m.user.email}</span>
+                      </div>
                     </div>
-                    <div className="truncate text-[14px]" style={{ color: "var(--p-muted)" }}>
-                      {m.user.email}
-                    </div>
-                  </div>
-                  <span className="pg-chip shrink-0 capitalize">{roleLabel(m.role)}</span>
-                  {isSelf || canManageRow ? (
-                    <Menu
-                      label={isSelf ? "Your membership" : `Manage ${m.user.name}`}
-                      triggerLabel={isSelf ? "Your membership" : `Manage ${m.user.name}`}
-                      triggerClassName="pg-icon-btn"
-                      align="end"
-                      items={items}
-                    >
-                      <MoreHorizontal className="h-4 w-4" />
-                    </Menu>
-                  ) : (
-                    <span className="hidden w-[38px] sm:block" aria-hidden="true" />
-                  )}
-                </li>
+                  </td>
+                  <td data-label={canManageRow ? undefined : "Role"}>
+                    {canManageRow ? (
+                      <select
+                        value={m.role}
+                        aria-label={`Role for ${m.user.name}`}
+                        onChange={(e) => void handleRoleChange(m.id, e.target.value as Role)}
+                        className="pg-select pg-cell-select"
+                      >
+                        {assignableRoles.map((r) => (
+                          <option key={r.value} value={r.value}>
+                            {r.label}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      roleLabel(m.role)
+                    )}
+                  </td>
+                  <td data-label="Joined" className="pg-muted">
+                    {m.createdAt ? (
+                      <span title={formatDateTime(iso(m.createdAt))}>{relativeTime(iso(m.createdAt))}</span>
+                    ) : (
+                      "Unknown"
+                    )}
+                  </td>
+                  <td className="pg-cell-act">
+                    {canManageRow && (
+                      <button
+                        type="button"
+                        onClick={() => openConfirm({ kind: "remove", member: m })}
+                        aria-label={`Remove ${m.user.name} from the workspace`}
+                        data-tip="Remove member"
+                        data-tip-side="top"
+                        className="pg-icon-btn"
+                      >
+                        <UserMinus />
+                      </button>
+                    )}
+                  </td>
+                </tr>
               );
             })}
-          </ul>
-        )}
-      </section>
-
-      {invitations.length > 0 && (
-        <section aria-labelledby="invites-title" className="pg-panel overflow-hidden">
-          <div className="flex items-baseline justify-between gap-2 px-5 py-4">
-            <h2 id="invites-title" className="pg-section-title">
-              Pending invitations
-            </h2>
-            <span className="font-mono text-[13px] tabular-nums" style={{ color: "var(--p-muted)" }}>
-              {invitations.length}
-            </span>
-          </div>
-          <ul className="divide-y border-t" style={{ borderColor: "var(--p-line)" }}>
-            {invitations.map((inv) => (
-              <li
-                key={inv.id}
-                className="flex items-center gap-3 px-5 py-3.5"
-                style={{ borderColor: "var(--p-line)" }}
-              >
-                <span
-                  aria-hidden="true"
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-dashed"
-                  style={{ borderColor: "var(--p-line-strong)", color: "var(--p-muted)" }}
-                >
-                  <MailPlus className="h-4 w-4" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-[15px]">{inv.email}</div>
-                  {inv.expiresAt && (
-                    <div className="text-[13px]" style={{ color: "var(--p-muted)" }}>
-                      Expires {relativeTime(new Date(inv.expiresAt).toISOString())}
-                    </div>
-                  )}
-                </div>
-                <span className="pg-chip shrink-0">{roleLabel(inv.role)}</span>
-                {canManage && (
-                  <Menu
-                    label={`Actions for invitation to ${inv.email}`}
-                    triggerLabel={`More actions for ${inv.email}`}
-                    triggerClassName="pg-icon-btn"
-                    align="end"
-                    items={[
-                      {
-                        label: "Copy invite link",
-                        icon: Link2,
-                        onSelect: () =>
-                          copyLink(inviteLink(inv.id), () =>
-                            setRowNotice({ text: `Invite link for ${inv.email} copied.`, ok: true }),
-                          ),
-                      },
-                      { separator: true },
-                      {
-                        label: "Cancel invitation",
-                        icon: Trash2,
-                        danger: true,
-                        onSelect: () => openConfirm({ kind: "cancel", invitation: inv }),
-                      },
-                    ]}
-                  >
-                    <MoreHorizontal className="h-4 w-4" />
-                  </Menu>
-                )}
-              </li>
-            ))}
-          </ul>
-        </section>
+          </tbody>
+        </table>
       )}
+    </section>
+  );
+
+  const invitationsPanel = (invitations.length > 0 || canManage) && members !== null && (
+    <section aria-labelledby="invites-title" className="pg-panel overflow-hidden">
+      <div className="pg-panel__head">
+        <h2 id="invites-title" className="pg-section-title flex items-baseline gap-2">
+          Pending invitations
+          <span className="pg-count">{invitations.length}</span>
+        </h2>
+      </div>
+      {invitationsNotice && (
+        <div
+          role={invitationsNotice.ok ? "status" : "alert"}
+          className="pg-panel-msg break-all"
+          data-tone={invitationsNotice.ok ? "up" : "down"}
+        >
+          {invitationsNotice.text}
+        </div>
+      )}
+      {invitations.length === 0 ? (
+        <p className="pg-muted px-4 py-3 text-[13px]">
+          No open invitations. New invites show here until someone accepts them.
+        </p>
+      ) : (
+        <table className="pg-table pg-rtable">
+          <thead>
+            <tr>
+              <th scope="col" className="pl-4">Email</th>
+              <th scope="col">Role</th>
+              <th scope="col">Invited by</th>
+              <th scope="col">Expires</th>
+              {canManage && (
+                <th scope="col">
+                  <span className="sr-only">Actions</span>
+                </th>
+              )}
+            </tr>
+          </thead>
+          <tbody>
+            {invitations.map((inv) => {
+              const inviter = inv.inviterId ? memberByUser.get(inv.inviterId) : undefined;
+              return (
+                <tr key={inv.id}>
+                  <td className="pg-cell-lead pl-4">
+                    <span className="block truncate font-medium">{inv.email}</span>
+                  </td>
+                  <td data-label="Role">{roleLabel(inv.role)}</td>
+                  <td data-label="Invited by" className="pg-muted">
+                    {inviter ? inviter.user.name || inviter.user.email : "A former member"}
+                  </td>
+                  <td data-label="Expires" className="pg-muted">
+                    {inv.expiresAt ? (
+                      <span title={formatDateTime(iso(inv.expiresAt))}>{relativeTime(iso(inv.expiresAt))}</span>
+                    ) : (
+                      "Never"
+                    )}
+                  </td>
+                  {canManage && (
+                    <td className="pg-cell-act">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          copyLink(inviteLink(inv.id), () =>
+                            setRowNotice({
+                              text: `Invite link for ${inv.email} copied.`,
+                              ok: true,
+                              where: "invitations",
+                            }),
+                          )
+                        }
+                        aria-label={`Copy invite link for ${inv.email}`}
+                        data-tip="Copy invite link"
+                        data-tip-side="top"
+                        className="pg-icon-btn"
+                      >
+                        <Link2 />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openConfirm({ kind: "cancel", invitation: inv })}
+                        aria-label={`Cancel invitation for ${inv.email}`}
+                        data-tip="Cancel invitation"
+                        data-tip-side="top"
+                        className="pg-icon-btn"
+                      >
+                        <Trash2 />
+                      </button>
+                    </td>
+                  )}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+    </section>
+  );
+
+  const invitePanel = canManage && (
+    <section aria-labelledby="invite-title" className="pg-panel">
+      <div className="pg-panel__head">
+        <h2 id="invite-title" className="pg-section-title">
+          Invite a teammate
+        </h2>
+      </div>
+      <form onSubmit={handleInvite} className="pg-panel__body space-y-4">
+        <div className="pg-invite-fields">
+          <div>
+            <label htmlFor="org-invite-email" className="pg-label">
+              Email address
+            </label>
+            <input
+              id="org-invite-email"
+              type="email"
+              required
+              autoComplete="off"
+              value={inviteEmail}
+              onChange={(e) => setInviteEmail(e.target.value)}
+              placeholder="teammate@company.example"
+              className="pg-input"
+            />
+          </div>
+          <div>
+            <label htmlFor="org-invite-role" className="pg-label">
+              Role
+            </label>
+            <select
+              id="org-invite-role"
+              value={inviteRole}
+              onChange={(e) => setInviteRole(e.target.value as Role)}
+              aria-describedby="org-invite-hint"
+              className="pg-select"
+            >
+              {assignableRoles.map((r) => (
+                <option key={r.value} value={r.value}>
+                  {r.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <p id="org-invite-hint" className="pg-hint !mt-2">
+          Uptime does not send invitation emails. You get a link to share.
+        </p>
+        <button type="submit" disabled={inviting} className="pg-btn pg-btn--primary w-full">
+          <span>{inviting ? "Creating..." : "Create invite"}</span>
+          {!inviting && <ArrowGlyph />}
+        </button>
+        {inviteMsg && (
+          <div role={inviteMsg.ok ? "status" : "alert"} className="pg-notice" data-tone={inviteMsg.ok ? "up" : "down"}>
+            <StatusGlyph state={inviteMsg.ok ? "up" : "down"} size={9} />
+            <span>{inviteMsg.text}</span>
+          </div>
+        )}
+        {createdLink && (
+          <div className="space-y-2">
+            <label htmlFor="org-invite-link" className="pg-label">
+              Invite link
+            </label>
+            <input
+              id="org-invite-link"
+              type="text"
+              readOnly
+              value={createdLink}
+              onFocus={(e) => e.currentTarget.select()}
+              className="pg-input font-mono text-[12.5px]"
+            />
+            <button
+              type="button"
+              onClick={() => copyLink(createdLink, () => setLinkCopied(true), "members")}
+              className="pg-btn pg-btn--secondary w-full"
+            >
+              <Link2 aria-hidden="true" />
+              <span>{linkCopied ? "Copied" : "Copy link"}</span>
+            </button>
+          </div>
+        )}
+      </form>
+    </section>
+  );
+
+  return (
+    <div className="pg-enter pg-settings space-y-6">
+      <PageHeader
+        eyebrow={<span className="pg-muted text-[12.5px] font-medium">Workspace</span>}
+        title={activeOrg.name}
+        description={
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            {activeOrg.slug && <span className="pg-chip">{activeOrg.slug}</span>}
+            {myRole && (
+              <span>
+                You are {myRole === "owner" ? "an owner" : myRole === "admin" ? "an admin" : "a member"}
+              </span>
+            )}
+            {members && members.length > 0 && (
+              <span>
+                <span className="pg-num" style={{ color: "var(--p-ink)" }}>
+                  {members.length}
+                </span>{" "}
+                {members.length === 1 ? "member" : "members"}
+              </span>
+            )}
+          </span>
+        }
+        actions={
+          <button type="button" onClick={() => openConfirm({ kind: "leave" })} className="pg-btn pg-btn--secondary">
+            <LogOut aria-hidden="true" />
+            <span>Leave workspace</span>
+          </button>
+        }
+      />
+
+      {invitationId && <InvitationPanel invitationId={invitationId} onDone={clearInvitationParam} />}
+
+      <div className={canManage ? "pg-split" : "space-y-4"}>
+        <div className="min-w-0 space-y-4">
+          {membersPanel}
+          {invitationsPanel}
+        </div>
+        {invitePanel}
+      </div>
 
       <Dialog
         open={pending !== null}
@@ -772,9 +935,10 @@ export function OrganizationPage({ me }: { me: AuthMeResponse }) {
         description={pending ? confirmCopy.description : undefined}
       >
         {confirmError && (
-          <p role="alert" className="mb-3 text-[14px]" style={{ color: "var(--st-down)" }}>
-            {confirmError}
-          </p>
+          <div role="alert" className="pg-notice mb-4" data-tone="down">
+            <StatusGlyph state="down" size={9} />
+            <span>{confirmError}</span>
+          </div>
         )}
         <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <button type="button" onClick={() => setPending(null)} className="pg-btn pg-btn--secondary">

@@ -4,25 +4,41 @@ import { Dialog } from "../components/Dialog";
 import { EmptyState } from "../components/EmptyState";
 import { Menu } from "../components/Menu";
 import { PageHeader } from "../components/PageHeader";
+import { StatusGlyph } from "../components/StatusBadge";
 import { type AdminOrg, type AdminStats, type AdminUser, api } from "../lib/api";
+import { formatCount, formatDateTime } from "../lib/format";
 import { relativeTime } from "../lib/time";
+import "../styles/settings.css";
 
 type PendingAction = { kind: "ban" | "role"; user: AdminUser };
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+function initialsOf(text: string): string {
+  return text
+    .split(/\s+/)
+    .map((p) => p[0])
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
+}
 
-function Tag({ tone, children }: { tone: "warn" | "down"; children: string }) {
+function TableSkeleton({ rows, label }: { rows: number; label: string }) {
   return (
-    <span
-      className="rounded-[4px] border px-2 py-0.5 text-[12px] font-medium"
-      style={{
-        color: `var(--st-${tone})`,
-        borderColor: `var(--st-${tone}-line)`,
-        backgroundColor: `var(--st-${tone}-bg)`,
-      }}
-    >
-      {children}
-    </span>
+    <ul aria-busy="true" aria-label={label}>
+      {Array.from({ length: rows }, (_, i) => (
+        <li
+          key={i}
+          className="flex items-center gap-4 border-b px-4 py-2.5 last:border-b-0"
+          style={{ borderColor: "var(--p-line)" }}
+        >
+          <div className="pg-skeleton h-[30px] w-[30px] rounded-full" />
+          <div className="flex-1 space-y-1.5">
+            <div className="pg-skeleton h-3.5 w-36" />
+            <div className="pg-skeleton h-3 w-52 max-w-full" />
+          </div>
+          <div className="pg-skeleton hidden h-3.5 w-20 sm:block" />
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -84,28 +100,31 @@ export function AdminPage({ currentUserId }: { currentUserId: string }) {
     }
   };
 
-  const statItems = [
-    { label: "Users", value: stats ? String(stats.total_users) : null },
-    { label: "Organizations", value: stats ? String(stats.total_organizations) : null },
-    { label: "Monitors", value: stats ? String(stats.total_monitors) : null },
+  const kpis = [
+    { label: "Users", value: stats ? formatCount(stats.total_users) : null },
+    { label: "Organizations", value: stats ? formatCount(stats.total_organizations) : null },
+    { label: "Monitors", value: stats ? formatCount(stats.total_monitors) : null },
     {
       label: "Probes online",
-      value: stats ? `${stats.online_workers} / ${stats.total_workers}` : null,
+      value: stats ? formatCount(stats.online_workers) : null,
+      unit: stats ? `of ${formatCount(stats.total_workers)}` : null,
+      meta:
+        stats && stats.total_workers > stats.online_workers
+          ? `${stats.total_workers - stats.online_workers} offline`
+          : null,
     },
-    {
-      label: "Checks, last 24h",
-      value: stats ? stats.checks_last_24h.toLocaleString() : null,
-    },
+    { label: "Checks, last 24 hours", value: stats ? formatCount(stats.checks_last_24h) : null },
   ];
 
   const pendingUser = pending?.user;
   const promoting = pendingUser?.role !== "admin";
 
   return (
-    <div className="pg-enter space-y-6">
+    <div className="pg-enter pg-settings space-y-6">
       <PageHeader
         eyebrow={
-          <span className="text-[13px] font-medium" style={{ color: "var(--st-warn)" }}>
+          <span className="pg-state" data-state="degraded">
+            <StatusGlyph state="degraded" size={9} />
             Instance admin
           </span>
         }
@@ -114,37 +133,35 @@ export function AdminPage({ currentUserId }: { currentUserId: string }) {
       />
 
       {error && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border px-4 py-3 text-[14px]"
-          style={{
-            borderColor: "var(--st-down-line)",
-            backgroundColor: "var(--st-down-bg)",
-            color: "var(--st-down)",
-          }}
-        >
-          <span>{error}</span>
+        <div role="alert" className="pg-notice items-center justify-between" data-tone="down">
+          <span className="flex items-center gap-2">
+            <StatusGlyph state="down" size={9} />
+            {error}
+          </span>
           <button type="button" onClick={load} className="pg-btn pg-btn--secondary pg-btn--compact">
             Try again
           </button>
         </div>
       )}
 
-      {/* Stats strip */}
+      {/* Instance totals */}
       <section aria-label="Instance totals" className="pg-panel overflow-hidden">
-        <dl className="grid grid-cols-2 gap-px sm:grid-cols-3 lg:grid-cols-5" style={{ backgroundColor: "var(--p-line)" }}>
-          {statItems.map((s, i) => (
-            <div
-              key={s.label}
-              className={`p-5 ${i === statItems.length - 1 ? "col-span-2 sm:col-span-1" : ""}`}
-              style={{ backgroundColor: "var(--p-surface)" }}
-            >
-              <dt className="text-[13px]" style={{ color: "var(--p-muted)" }}>
-                {s.label}
-              </dt>
-              <dd className="mt-2 font-mono text-[26px] font-medium leading-none tabular-nums">
-                {s.value ?? <span className="pg-skeleton inline-block h-[26px] w-14 align-middle" />}
+        <dl className="pg-kpi-row">
+          {kpis.map((k) => (
+            <div key={k.label} className="pg-kpi">
+              <dt className="pg-kpi__label">{k.label}</dt>
+              <dd className="pg-kpi__value">
+                {k.value ?? <span className="pg-skeleton inline-block h-[24px] w-14 align-middle" />}
+                {k.value && k.unit && <span className="pg-unit"> {k.unit}</span>}
               </dd>
+              {k.meta && (
+                <dd className="pg-kpi__meta">
+                  <span className="pg-state" data-state="down">
+                    <StatusGlyph state="down" size={8} />
+                    {k.meta}
+                  </span>
+                </dd>
+              )}
             </div>
           ))}
         </dl>
@@ -152,215 +169,187 @@ export function AdminPage({ currentUserId }: { currentUserId: string }) {
 
       {/* Users */}
       <section aria-labelledby="admin-users-title" className="pg-panel overflow-hidden">
-        <div className="flex items-baseline justify-between gap-2 px-5 py-4">
-          <h2 id="admin-users-title" className="pg-section-title">
+        <div className="pg-panel__head">
+          <h2 id="admin-users-title" className="pg-section-title flex items-baseline gap-2">
             Users
+            {users && <span className="pg-count">{users.length}</span>}
           </h2>
-          {users && (
-            <span className="font-mono text-[13px] tabular-nums" style={{ color: "var(--p-muted)" }}>
-              {users.length}
-            </span>
-          )}
         </div>
-        <div
-          className="hidden grid-cols-[minmax(0,2fr)_minmax(0,1fr)_100px_120px_44px] gap-4 border-t px-5 py-2.5 text-[13px] md:grid"
-          style={{ borderColor: "var(--p-line)", color: "var(--p-muted)" }}
-          aria-hidden="true"
-        >
-          <span>User</span>
-          <span>Access</span>
-          <span>Workspaces</span>
-          <span>Joined</span>
-          <span />
-        </div>
-        {users === null ? (
-          <ul aria-busy="true" aria-label="Loading users">
-            {[0, 1, 2].map((i) => (
-              <li key={i} className="space-y-2 border-t px-5 py-4" style={{ borderColor: "var(--p-line)" }}>
-                <div className="pg-skeleton h-4 w-40" />
-                <div className="pg-skeleton h-3.5 w-60 max-w-full" />
-              </li>
-            ))}
-          </ul>
-        ) : users.length === 0 ? (
-          <div className="border-t p-4" style={{ borderColor: "var(--p-line)" }}>
-            <EmptyState icon={Users} title="No users">
-              People appear here once they register on this instance.
-            </EmptyState>
+        {actionError && !pending && (
+          <div role="alert" className="pg-panel-msg" data-tone="down">
+            {actionError}
           </div>
+        )}
+        {users === null ? (
+          error ? null : <TableSkeleton rows={3} label="Loading users" />
+        ) : users.length === 0 ? (
+          <EmptyState icon={Users} title="No users">
+            People appear here once they register on this instance.
+          </EmptyState>
         ) : (
-          <ul className="divide-y border-t" style={{ borderColor: "var(--p-line)" }}>
-            {users.map((u) => {
-              const isSelf = u.id === currentUserId;
-              return (
-                <li
-                  key={u.id}
-                  className="relative flex flex-wrap items-center gap-x-4 gap-y-1.5 px-5 py-4 md:grid md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_100px_120px_44px] md:gap-4"
-                  style={{ borderColor: "var(--p-line)" }}
-                >
-                  <div className="w-full min-w-0 pr-12 md:w-auto md:pr-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="truncate text-[15px] font-medium">{u.name}</span>
-                      {isSelf && (
-                        <span className="text-[13px]" style={{ color: "var(--p-muted)" }}>
-                          (you)
+          <table className="pg-table pg-rtable">
+            <thead>
+              <tr>
+                <th scope="col" className="pl-4">User</th>
+                <th scope="col">Access</th>
+                <th scope="col">Status</th>
+                <th scope="col" className="pg-cell-num">Workspaces</th>
+                <th scope="col">Joined</th>
+                <th scope="col">
+                  <span className="sr-only">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {users.map((u) => {
+                const isSelf = u.id === currentUserId;
+                return (
+                  <tr key={u.id}>
+                    <td className="pg-cell-lead pl-4">
+                      <div className="pg-cell-person">
+                        <span className="pg-avatar" aria-hidden="true">
+                          {initialsOf(u.name || u.email)}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex items-baseline gap-1.5">
+                            <span className="truncate font-medium">{u.name}</span>
+                            {isSelf && <span className="pg-muted shrink-0 text-[12.5px]">(you)</span>}
+                          </div>
+                          <span className="pg-cell-sub">{u.email}</span>
+                        </div>
+                      </div>
+                    </td>
+                    <td data-label="Access">
+                      {u.role === "admin" ? (
+                        <span className="pg-badge" data-state="degraded">
+                          <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                          Server admin
+                        </span>
+                      ) : (
+                        <span className="pg-muted">User</span>
+                      )}
+                    </td>
+                    <td data-label="Status">
+                      {u.banned ? (
+                        <span className="pg-state" data-state="down">
+                          <StatusGlyph state="down" size={9} />
+                          Banned
+                        </span>
+                      ) : (
+                        <span className="pg-state" data-state="up">
+                          <StatusGlyph state="up" size={9} />
+                          Active
                         </span>
                       )}
-                    </div>
-                    <div className="truncate text-[14px]" style={{ color: "var(--p-muted)" }}>
-                      {u.email}
-                    </div>
-                  </div>
-                  <div className="flex w-full flex-wrap items-center gap-1.5 md:w-auto">
-                    {u.role === "admin" ? (
-                      <Tag tone="warn">Server admin</Tag>
-                    ) : (
-                      <span className="text-[14px]" style={{ color: "var(--p-muted)" }}>
-                        User
-                      </span>
-                    )}
-                    {u.banned && <Tag tone="down">Banned</Tag>}
-                  </div>
-                  <div className="text-[14px] md:font-mono md:tabular-nums" style={{ color: "var(--p-muted)" }}>
-                    <span className="md:hidden">{plural(u.org_count, "workspace")}</span>
-                    <span className="hidden md:inline">{u.org_count}</span>
-                  </div>
-                  <div
-                    className="text-[14px]"
-                    style={{ color: "var(--p-muted)" }}
-                    title={new Date(u.created_at).toLocaleString()}
-                  >
-                    <span className="md:hidden">Joined </span>
-                    {relativeTime(u.created_at)}
-                  </div>
-                  <div className="absolute right-3 top-3 md:static">
-                    {!isSelf && (
-                      <Menu
-                        label={`Actions for ${u.name}`}
-                        triggerLabel={`More actions for ${u.name}`}
-                        triggerClassName="pg-icon-btn"
-                        align="end"
-                        items={[
-                          u.role === "admin"
-                            ? {
-                                label: "Remove server admin",
-                                icon: ShieldOff,
-                                onSelect: () => {
-                                  setActionError(null);
-                                  setPending({ kind: "role", user: u });
+                    </td>
+                    <td data-label="Workspaces" className="pg-cell-num">
+                      {formatCount(u.org_count)}
+                    </td>
+                    <td data-label="Joined" className="pg-muted">
+                      <span title={formatDateTime(u.created_at)}>{relativeTime(u.created_at)}</span>
+                    </td>
+                    <td className="pg-cell-act">
+                      {!isSelf && (
+                        <Menu
+                          label={`Actions for ${u.name}`}
+                          triggerLabel={`More actions for ${u.name}`}
+                          triggerClassName="pg-icon-btn"
+                          align="end"
+                          items={[
+                            u.role === "admin"
+                              ? {
+                                  label: "Remove server admin",
+                                  icon: ShieldOff,
+                                  onSelect: () => {
+                                    setActionError(null);
+                                    setPending({ kind: "role", user: u });
+                                  },
+                                }
+                              : {
+                                  label: "Make server admin",
+                                  icon: ShieldCheck,
+                                  onSelect: () => {
+                                    setActionError(null);
+                                    setPending({ kind: "role", user: u });
+                                  },
                                 },
-                              }
-                            : {
-                                label: "Make server admin",
-                                icon: ShieldCheck,
-                                onSelect: () => {
-                                  setActionError(null);
-                                  setPending({ kind: "role", user: u });
+                            { separator: true },
+                            u.banned
+                              ? {
+                                  label: "Unban user",
+                                  icon: UserCheck,
+                                  onSelect: () => run(() => toggleBan(u)),
+                                }
+                              : {
+                                  label: "Ban user",
+                                  icon: Ban,
+                                  danger: true,
+                                  onSelect: () => {
+                                    setActionError(null);
+                                    setPending({ kind: "ban", user: u });
+                                  },
                                 },
-                              },
-                          { separator: true },
-                          u.banned
-                            ? {
-                                label: "Unban user",
-                                icon: UserCheck,
-                                onSelect: () => run(() => toggleBan(u)),
-                              }
-                            : {
-                                label: "Ban user",
-                                icon: Ban,
-                                danger: true,
-                                onSelect: () => {
-                                  setActionError(null);
-                                  setPending({ kind: "ban", user: u });
-                                },
-                              },
-                        ]}
-                      >
-                        <MoreHorizontal className="h-4 w-4" />
-                      </Menu>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-        {actionError && !pending && (
-          <p role="alert" className="border-t px-5 py-3 text-[14px]" style={{ borderColor: "var(--p-line)", color: "var(--st-down)" }}>
-            {actionError}
-          </p>
+                          ]}
+                        >
+                          <MoreHorizontal className="h-4 w-4" />
+                        </Menu>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         )}
       </section>
 
       {/* Organizations */}
       <section aria-labelledby="admin-orgs-title" className="pg-panel overflow-hidden">
-        <div className="flex items-baseline justify-between gap-2 px-5 py-4">
-          <h2 id="admin-orgs-title" className="pg-section-title">
+        <div className="pg-panel__head">
+          <h2 id="admin-orgs-title" className="pg-section-title flex items-baseline gap-2">
             Organizations
+            {orgs && <span className="pg-count">{orgs.length}</span>}
           </h2>
-          {orgs && (
-            <span className="font-mono text-[13px] tabular-nums" style={{ color: "var(--p-muted)" }}>
-              {orgs.length}
-            </span>
-          )}
-        </div>
-        <div
-          className="hidden grid-cols-[minmax(0,2fr)_minmax(0,1fr)_100px_100px_120px] gap-4 border-t px-5 py-2.5 text-[13px] md:grid"
-          style={{ borderColor: "var(--p-line)", color: "var(--p-muted)" }}
-          aria-hidden="true"
-        >
-          <span>Name</span>
-          <span>Slug</span>
-          <span>Members</span>
-          <span>Monitors</span>
-          <span>Created</span>
         </div>
         {orgs === null ? (
-          <ul aria-busy="true" aria-label="Loading organizations">
-            {[0, 1].map((i) => (
-              <li key={i} className="space-y-2 border-t px-5 py-4" style={{ borderColor: "var(--p-line)" }}>
-                <div className="pg-skeleton h-4 w-44" />
-                <div className="pg-skeleton h-3.5 w-28" />
-              </li>
-            ))}
-          </ul>
+          error ? null : <TableSkeleton rows={2} label="Loading organizations" />
         ) : orgs.length === 0 ? (
-          <div className="border-t p-4" style={{ borderColor: "var(--p-line)" }}>
-            <EmptyState icon={Building2} title="No organizations">
-              Workspaces appear here once someone creates one.
-            </EmptyState>
-          </div>
+          <EmptyState icon={Building2} title="No organizations">
+            Workspaces appear here once someone creates one.
+          </EmptyState>
         ) : (
-          <ul className="divide-y border-t" style={{ borderColor: "var(--p-line)" }}>
-            {orgs.map((o) => (
-              <li
-                key={o.id}
-                className="flex flex-wrap items-center gap-x-4 gap-y-1 px-5 py-4 md:grid md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_100px_100px_120px] md:gap-4"
-                style={{ borderColor: "var(--p-line)" }}
-              >
-                <span className="w-full truncate text-[15px] font-medium md:w-auto">{o.name}</span>
-                <span className="truncate font-mono text-[13px]" style={{ color: "var(--p-muted)" }}>
-                  {o.slug ?? "No slug"}
-                </span>
-                <span className="text-[14px] md:font-mono md:tabular-nums" style={{ color: "var(--p-muted)" }}>
-                  <span className="md:hidden">{plural(o.member_count, "member")}</span>
-                  <span className="hidden md:inline">{o.member_count}</span>
-                </span>
-                <span className="text-[14px] md:font-mono md:tabular-nums" style={{ color: "var(--p-muted)" }}>
-                  <span className="md:hidden">{plural(o.monitor_count, "monitor")}</span>
-                  <span className="hidden md:inline">{o.monitor_count}</span>
-                </span>
-                <span
-                  className="text-[14px]"
-                  style={{ color: "var(--p-muted)" }}
-                  title={new Date(o.created_at).toLocaleString()}
-                >
-                  <span className="md:hidden">Created </span>
-                  {relativeTime(o.created_at)}
-                </span>
-              </li>
-            ))}
-          </ul>
+          <table className="pg-table pg-rtable">
+            <thead>
+              <tr>
+                <th scope="col" className="pl-4">Name</th>
+                <th scope="col">Slug</th>
+                <th scope="col" className="pg-cell-num">Members</th>
+                <th scope="col" className="pg-cell-num">Monitors</th>
+                <th scope="col" className="pr-4">Created</th>
+              </tr>
+            </thead>
+            <tbody>
+              {orgs.map((o) => (
+                <tr key={o.id}>
+                  <td className="pg-cell-lead pl-4">
+                    <span className="block truncate font-medium">{o.name}</span>
+                  </td>
+                  <td data-label="Slug">
+                    {o.slug ? <span className="pg-chip">{o.slug}</span> : <span className="pg-muted">No slug</span>}
+                  </td>
+                  <td data-label="Members" className="pg-cell-num">
+                    {formatCount(o.member_count)}
+                  </td>
+                  <td data-label="Monitors" className="pg-cell-num">
+                    {formatCount(o.monitor_count)}
+                  </td>
+                  <td data-label="Created" className="pg-muted pr-4">
+                    <span title={formatDateTime(o.created_at)}>{relativeTime(o.created_at)}</span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         )}
       </section>
 
@@ -385,9 +374,10 @@ export function AdminPage({ currentUserId }: { currentUserId: string }) {
         }
       >
         {actionError && (
-          <p role="alert" className="mb-3 text-[14px]" style={{ color: "var(--st-down)" }}>
-            {actionError}
-          </p>
+          <div role="alert" className="pg-notice mb-4" data-tone="down">
+            <StatusGlyph state="down" size={9} />
+            <span>{actionError}</span>
+          </div>
         )}
         <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <button type="button" onClick={() => setPending(null)} className="pg-btn pg-btn--secondary">
