@@ -791,7 +791,8 @@
 
   .pg-menu-item:focus-visible,
   .pg-menu-item[data-highlighted="true"] {
-    outline: none;
+    outline: 2px solid var(--p-action);
+    outline-offset: -2px;
     background-color: var(--p-hover);
   }
 

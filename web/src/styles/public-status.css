@@ -1,0 +1,226 @@
+/* Public status page layouts (Board, Rows, Newspaper, Calendar). Colours come from the palette. */
+
+.ps-root {
+  min-height: 100dvh;
+  background: var(--p-bg);
+  color: var(--p-ink);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+/* Margins, not padding: the box edges are the content edges, so every block shares two lines. */
+.ps-wrap {
+  width: calc(100% - 32px);
+  margin-inline: auto;
+}
+@media (min-width: 640px) {
+  .ps-wrap {
+    width: calc(100% - 56px);
+  }
+}
+
+/* Day marks */
+.ps-bars {
+  outline-offset: 3px;
+  border-radius: var(--r-sm);
+}
+.ps-bars:focus-visible {
+  outline: 2px solid var(--p-accent);
+}
+.ps-bars__day {
+  display: block;
+  transition: opacity var(--m-in) var(--ease);
+}
+.ps-bars:hover .ps-bars__day:not([data-active]),
+.ps-bars:focus-visible .ps-bars__day:not([data-active]) {
+  opacity: 0.55;
+}
+.ps-tip {
+  position: absolute;
+  z-index: var(--z-menu, 50);
+  pointer-events: none;
+  white-space: nowrap;
+  padding: 8px 10px;
+  border: 1px solid var(--p-line-strong);
+  border-radius: var(--r-md);
+  background: var(--p-surface);
+  color: var(--p-ink);
+  font-size: 13px;
+  line-height: 1.4;
+  box-shadow: var(--p-shadow);
+}
+
+/* Board: components left, sticky timeline right */
+.ps-board {
+  display: grid;
+  gap: 24px;
+}
+@media (min-width: 1024px) {
+  .ps-board {
+    grid-template-columns: minmax(0, 1fr) 360px;
+    align-items: start;
+  }
+  .ps-board__aside {
+    position: sticky;
+    top: 20px;
+  }
+}
+
+.ps-band {
+  border-block: 1px solid var(--ps-tone-line);
+  background: color-mix(in srgb, var(--ps-tone) 11%, var(--p-bg));
+}
+
+.ps-comp-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "name pct"
+    "bars bars";
+  gap: 8px 16px;
+  align-items: center;
+  padding: 10px 16px;
+}
+@media (min-width: 768px) {
+  .ps-comp-row {
+    grid-template-columns: minmax(0, 15rem) minmax(0, 1fr) 4.5rem;
+    grid-template-areas: "name bars pct";
+    min-height: 44px;
+    padding-block: 8px;
+  }
+}
+
+/* Rows: one 36px row per component */
+.ps-row {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) auto;
+  grid-template-areas:
+    "glyph name state"
+    ". bars pct";
+  gap: 6px 10px;
+  align-items: center;
+  padding: 8px 14px;
+}
+@media (min-width: 720px) {
+  .ps-row {
+    grid-template-columns: 12px minmax(0, 1fr) 4.5rem minmax(0, 18rem) 7.5rem;
+    grid-template-areas: "glyph name pct bars state";
+    min-height: 36px;
+    padding-block: 0;
+  }
+}
+
+/* Newspaper */
+.ps-headline {
+  font-size: clamp(38px, 7.4vw, 84px);
+  line-height: 0.98;
+  letter-spacing: -0.045em;
+  font-weight: 500;
+  text-wrap: balance;
+}
+.ps-rule-double {
+  border-top: 3px double var(--p-line-strong);
+}
+.ps-paper-sec {
+  display: grid;
+  gap: 12px 32px;
+}
+@media (min-width: 860px) {
+  .ps-paper-sec {
+    grid-template-columns: 15rem minmax(0, 1fr);
+  }
+}
+.ps-paper-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "name state"
+    "bars pct";
+  gap: 6px 16px;
+  align-items: center;
+  padding-block: 10px;
+}
+@media (min-width: 720px) {
+  .ps-paper-row {
+    grid-template-columns: minmax(0, 1fr) 8rem 4.5rem minmax(0, 14rem);
+    grid-template-areas: "name state pct bars";
+  }
+}
+
+/* Calendar */
+.ps-cal-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "name pct"
+    "bars bars";
+  gap: 10px 16px;
+  align-items: center;
+  padding: 12px 16px;
+}
+@media (min-width: 720px) {
+  .ps-cal-row {
+    grid-template-columns: minmax(0, 11rem) minmax(0, 1fr) 4.5rem;
+    grid-template-areas: "name bars pct";
+  }
+}
+
+.ps-area-name { grid-area: name; min-width: 0; }
+.ps-area-bars { grid-area: bars; min-width: 0; }
+.ps-area-pct { grid-area: pct; text-align: right; }
+.ps-area-state { grid-area: state; justify-self: end; }
+.ps-area-glyph { grid-area: glyph; display: flex; }
+
+/* Vertical update timeline (Calendar, Newspaper) */
+.ps-steps > li {
+  position: relative;
+  padding-left: 22px;
+  padding-bottom: 14px;
+}
+.ps-steps > li:last-child {
+  padding-bottom: 0;
+}
+.ps-steps > li::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 7px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 2px solid var(--ps-step, var(--p-muted));
+  background: var(--p-surface);
+}
+.ps-steps > li:first-child::before {
+  background: var(--ps-step, var(--p-muted));
+}
+.ps-steps > li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 18px;
+  bottom: 0;
+  width: 1px;
+  background: var(--p-line-strong);
+}
+
+.ps-code {
+  display: block;
+  white-space: pre-wrap;
+  word-break: break-all;
+  padding: 8px 10px;
+  border: 1px solid var(--p-line);
+  border-radius: var(--r-md);
+  background: var(--p-surface-2);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
+/* Unstyled borders take the palette hairline, not the text colour. */
+@layer base {
+  .ps-root *,
+  .ps-root ::before,
+  .ps-root ::after {
+    border-color: var(--p-line);
+  }
+}
