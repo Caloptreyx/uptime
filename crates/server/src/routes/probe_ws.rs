@@ -467,20 +467,20 @@ mod tests {
         assert!(token_allowed_from(placeholder, ip("172.18.0.5"), false));
         assert!(token_allowed_from(placeholder, ip("127.0.0.1"), false));
         // Anyone on the internet, directly or through a reverse proxy.
-        assert!(!token_allowed_from(placeholder, ip("203.0.113.9"), false));
+        assert!(!token_allowed_from(placeholder, ip("8.8.4.4"), false));
         assert!(!token_allowed_from(placeholder, ip("10.0.0.2"), true));
         // Short tokens count as weak too.
-        assert!(!token_allowed_from("pgw_0123456789abcdef", ip("198.51.100.4"), false));
+        assert!(!token_allowed_from("pgw_0123456789abcdef", ip("9.9.9.9"), false));
         // Generated worker tokens work from anywhere.
         let generated = "pgw_3f9a1c0b7e2d4f6a8b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e";
-        assert!(token_allowed_from(generated, ip("198.51.100.4"), true));
+        assert!(token_allowed_from(generated, ip("9.9.9.9"), true));
     }
 
     #[test]
     fn proxy_headers_mark_a_request_forwarded() {
         let mut headers = HeaderMap::new();
         assert!(!is_forwarded(&headers));
-        headers.insert("x-forwarded-for", "198.51.100.4".parse().unwrap());
+        headers.insert("x-forwarded-for", "9.9.9.9".parse().unwrap());
         assert!(is_forwarded(&headers));
     }
 }

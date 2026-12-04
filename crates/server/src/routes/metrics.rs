@@ -397,7 +397,7 @@ mod tests {
                 Some("s3cret"),
                 Some("s3cret"),
                 false,
-                ip("203.0.113.9"),
+                ip("8.8.4.4"),
                 false
             ),
             MetricsAccess::Allowed
@@ -428,7 +428,7 @@ mod tests {
             MetricsAccess::Allowed
         );
         assert_eq!(
-            metrics_access(None, None, false, ip("203.0.113.9"), false),
+            metrics_access(None, None, false, ip("8.8.4.4"), false),
             MetricsAccess::Hidden
         );
         assert_eq!(
@@ -442,7 +442,7 @@ mod tests {
         );
         // METRICS_PUBLIC=true restores the open endpoint.
         assert_eq!(
-            metrics_access(None, None, true, ip("203.0.113.9"), true),
+            metrics_access(None, None, true, ip("8.8.4.4"), true),
             MetricsAccess::Allowed
         );
     }
@@ -451,11 +451,11 @@ mod tests {
     fn forwarding_headers_from_untrusted_peers_are_detected() {
         let mut h = HeaderMap::new();
         assert!(!forwarded_by_untrusted_peer(false, &h));
-        h.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+        h.insert("x-forwarded-for", HeaderValue::from_static("8.8.4.4"));
         assert!(forwarded_by_untrusted_peer(false, &h));
         assert!(!forwarded_by_untrusted_peer(true, &h));
         let mut fwd = HeaderMap::new();
-        fwd.insert("forwarded", HeaderValue::from_static("for=203.0.113.9"));
+        fwd.insert("forwarded", HeaderValue::from_static("for=8.8.4.4"));
         assert!(forwarded_by_untrusted_peer(false, &fwd));
     }
 }
