@@ -1540,7 +1540,7 @@ mod tests {
             Some((failures - 1).max(0)),
             confirm,
         );
-        should_alert_degraded(old, &region_views(&fresh), confirms, confirm)
+        should_alert_degraded(old, &region_views(fresh.iter().copied()), confirms, confirm)
     }
 
     #[test]
