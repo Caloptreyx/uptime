@@ -279,24 +279,20 @@ pub async fn delete_tag(
     auth: AuthContext,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let row: (String, String) =
-        sqlx::query_as("SELECT org_id, name FROM monitor_tags WHERE id = $1")
-            .bind(id)
-            .fetch_one(&state.pool)
-            .await?;
-    auth.require_org_role(&row.0, OrgRole::Admin)?;
+    let org_id = require_owned(&state.pool, &auth, Owned::MonitorTag, id, OrgRole::Admin).await?;
 
-    sqlx::query("DELETE FROM monitor_tags WHERE id = $1")
+    let mut tx = state.pool.begin().await?;
+    let name: String = sqlx::query_scalar("DELETE FROM monitor_tags WHERE id = $1 RETURNING name")
         .bind(id)
-        .execute(&state.pool)
+        .fetch_one(&mut *tx)
         .await?;
-
-    // Also remove tag from any monitors in this org
+    // Also remove the tag from the organization's monitors.
     sqlx::query("UPDATE monitors SET tags = array_remove(tags, $2) WHERE org_id = $1")
-        .bind(&row.0)
-        .bind(&row.1)
-        .execute(&state.pool)
+        .bind(&org_id)
+        .bind(&name)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
 
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
