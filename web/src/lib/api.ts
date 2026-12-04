@@ -130,7 +130,7 @@ export interface MonitorHistoryResponse {
 
 export interface RegionPercentileRow {
   region: string;
-  total_checks: number;
+  checks_24h: number;
   uptime_24h: number | null;
   avg_ms: number | null;
   p50_ms: number | null;

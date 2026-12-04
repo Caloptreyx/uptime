@@ -21,7 +21,7 @@ export const MONITOR_TYPES: MonitorTypeMeta[] = [
   },
   {
     type: "http_keyword",
-    label: "HTTP Keyword",
+    label: "HTTP keyword",
     shortCode: "Keyword",
     category: "Web & Synthetic",
     description:
@@ -37,7 +37,7 @@ export const MONITOR_TYPES: MonitorTypeMeta[] = [
   },
   {
     type: "http_synthetic",
-    label: "Multi-Step Synthetic",
+    label: "Multi-step synthetic",
     shortCode: "Synthetic",
     category: "Web & Synthetic",
     description:
@@ -45,7 +45,7 @@ export const MONITOR_TYPES: MonitorTypeMeta[] = [
   },
   {
     type: "tcp",
-    label: "TCP Port",
+    label: "TCP port",
     shortCode: "TCP",
     category: "Network & Protocol",
     description:
@@ -53,7 +53,7 @@ export const MONITOR_TYPES: MonitorTypeMeta[] = [
   },
   {
     type: "udp",
-    label: "UDP Datagram",
+    label: "UDP datagram",
     shortCode: "UDP",
     category: "Network & Protocol",
     description:
@@ -61,14 +61,14 @@ export const MONITOR_TYPES: MonitorTypeMeta[] = [
   },
   {
     type: "icmp",
-    label: "ICMP Ping",
+    label: "ICMP ping",
     shortCode: "Ping",
     category: "Network & Protocol",
     description: "Host reachability, average RTT, and packet loss percentage.",
   },
   {
     type: "grpc",
-    label: "gRPC Health",
+    label: "gRPC health",
     shortCode: "gRPC",
     category: "Network & Protocol",
     description:
@@ -76,7 +76,7 @@ export const MONITOR_TYPES: MonitorTypeMeta[] = [
   },
   {
     type: "dns",
-    label: "DNS Record",
+    label: "DNS record",
     shortCode: "DNS",
     category: "Network & Protocol",
     description:
@@ -99,7 +99,7 @@ export const MONITOR_TYPES: MonitorTypeMeta[] = [
   },
   {
     type: "source_a2s",
-    label: "Valve Source / A2S",
+    label: "Valve Source (A2S)",
     shortCode: "Source",
     category: "Game Servers",
     description:
@@ -107,14 +107,14 @@ export const MONITOR_TYPES: MonitorTypeMeta[] = [
   },
   {
     type: "fivem",
-    label: "FiveM Server",
+    label: "FiveM server",
     shortCode: "FiveM",
     category: "Game Servers",
     description: "Queries dynamic.json for hostname, online clients, and map.",
   },
   {
     type: "heartbeat",
-    label: "Heartbeat / Cron Push",
+    label: "Heartbeat (cron push)",
     shortCode: "Push",
     category: "Security & Push",
     description:
@@ -122,7 +122,7 @@ export const MONITOR_TYPES: MonitorTypeMeta[] = [
   },
   {
     type: "tls",
-    label: "SSL / TLS Expiry",
+    label: "TLS certificate expiry",
     shortCode: "TLS",
     category: "Security & Push",
     description:
@@ -130,7 +130,7 @@ export const MONITOR_TYPES: MonitorTypeMeta[] = [
   },
   {
     type: "rdap",
-    label: "Domain Expiry (RDAP)",
+    label: "Domain expiry (RDAP)",
     shortCode: "Domain",
     category: "Security & Push",
     description:
@@ -138,7 +138,7 @@ export const MONITOR_TYPES: MonitorTypeMeta[] = [
   },
   {
     type: "external_status",
-    label: "External Status Feed",
+    label: "External status page",
     shortCode: "Feed",
     category: "Web & Synthetic",
     description:

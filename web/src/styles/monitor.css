@@ -1,0 +1,539 @@
+/* Monitor detail and monitor form. Tokens only; light and dark follow <html data-scheme>. */
+@layer components {
+  .mon-scope {
+    /* Chart series: the accent and quieter steps of it, so they never read as a state. */
+    --mon-s-main: var(--p-accent);
+    --mon-s-band: color-mix(in srgb, var(--p-accent) 22%, transparent);
+    --mon-s-tail: var(--p-muted);
+    --mon-ph-dns: var(--p-accent);
+    --mon-ph-tcp: color-mix(in srgb, var(--p-accent) 62%, var(--p-surface));
+    --mon-ph-tls: color-mix(in srgb, var(--p-accent) 36%, var(--p-surface));
+    --mon-ph-ttfb: color-mix(in srgb, var(--p-muted) 70%, var(--p-surface));
+    --mon-ph-rest: color-mix(in srgb, var(--p-muted) 32%, var(--p-surface));
+  }
+
+  /* ---------- Header ---------- */
+  .mon-target {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 24px;
+    padding: 0 8px;
+    border: 1px solid var(--p-line);
+    border-radius: var(--r-sm);
+    background-color: var(--p-surface-2);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    color: var(--p-ink);
+  }
+
+  .mon-target__verb {
+    color: var(--p-muted);
+  }
+
+  .mon-target__text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mon-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 14px;
+    font-size: 13px;
+    color: var(--p-muted);
+  }
+
+  /* ---------- Banner: a state, a sentence, the cause ---------- */
+  .mon-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 10px 14px;
+    padding: 12px 16px;
+    border: 1px solid var(--p-line);
+    border-radius: var(--r-lg);
+    background-color: var(--p-surface);
+    font-size: 13.5px;
+  }
+
+  .mon-banner[data-state="down"] { background-color: var(--st-down-bg); border-color: var(--st-down-line); }
+  .mon-banner[data-state="degraded"] { background-color: var(--st-warn-bg); border-color: var(--st-warn-line); }
+  .mon-banner[data-state="paused"] { background-color: var(--st-paused-bg); border-color: var(--st-paused-line); }
+
+  .mon-banner details > summary {
+    cursor: pointer;
+    color: var(--p-muted);
+    font-size: 12.5px;
+    list-style: none;
+  }
+
+  .mon-banner details > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .mon-banner pre {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--p-line);
+    border-radius: var(--r-md);
+    background-color: var(--p-bg);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  /* ---------- KPI row: hairline-ruled cells in one panel ---------- */
+  .mon-kpis {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1px;
+    overflow: hidden;
+    background-color: var(--p-line);
+  }
+
+  .mon-kpis > * {
+    background-color: var(--p-surface);
+  }
+
+  /* Two columns: an odd last figure takes the whole row instead of leaving a hole. */
+  .mon-kpis > :last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+
+  @container (min-width: 560px) {
+    .mon-kpis {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .mon-kpis > :last-child:nth-child(odd) {
+      grid-column: auto;
+    }
+  }
+
+  @container (min-width: 900px) {
+    .mon-kpis {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
+
+    .mon-kpis--3 {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+
+  /* ---------- Main grid: chart column and a 320px side column ---------- */
+  .mon-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+  }
+
+  .mon-side {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+
+  @container (min-width: 640px) {
+    .mon-side {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @container (min-width: 940px) {
+    .mon-grid {
+      grid-template-columns: minmax(0, 1fr) 300px;
+    }
+
+    .mon-side {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  @container (min-width: 1100px) {
+    .mon-grid {
+      grid-template-columns: minmax(0, 1fr) 320px;
+    }
+  }
+
+  /* Key and value rows in side cards */
+  .mon-dl {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 7px 16px;
+    font-size: 13px;
+  }
+
+  .mon-dl dt {
+    color: var(--p-muted);
+    white-space: nowrap;
+  }
+
+  .mon-dl dd {
+    min-width: 0;
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
+
+  .mon-meter {
+    position: relative;
+    height: 4px;
+    overflow: hidden;
+    border-radius: 1px;
+    background-color: var(--st-empty);
+  }
+
+  .mon-meter > span {
+    position: absolute;
+    inset: 0 auto 0 0;
+    border-radius: 1px;
+  }
+
+  /* Chart legend */
+  .mon-legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 14px;
+    font-size: 12.5px;
+    color: var(--p-muted);
+  }
+
+  .mon-legend li {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .mon-swatch {
+    display: inline-block;
+    width: 12px;
+    height: 8px;
+    border-radius: 1px;
+  }
+
+  .mon-swatch--line {
+    height: 2px;
+  }
+
+  .mon-swatch--dash {
+    height: 0;
+    border-top: 2px dashed var(--mon-s-tail);
+    background: none !important;
+  }
+
+  .mon-tooltip {
+    min-width: 150px;
+    padding: 8px 10px;
+    border: 1px solid var(--p-line-strong);
+    border-radius: var(--r-md);
+    background-color: var(--p-surface-2);
+    box-shadow: var(--p-shadow);
+    font-size: 12.5px;
+  }
+
+  .mon-tooltip li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    margin-top: 3px;
+  }
+
+  /* 90-day strip with day ticks */
+  .mon-days {
+    display: flex;
+    align-items: stretch;
+    gap: 2px;
+    height: 30px;
+  }
+
+  .mon-days > span {
+    flex: 1 1 0;
+    min-width: 1px;
+    border-radius: 1px;
+    background-color: var(--st-empty);
+  }
+
+  .mon-days > span[data-state="up"] { background-color: color-mix(in srgb, var(--st-up) 72%, transparent); }
+  .mon-days > span[data-state="degraded"] { background-color: var(--st-warn); }
+  .mon-days > span[data-state="down"] { background-color: var(--st-down); }
+
+  @media (max-width: 767px) {
+    .mon-days {
+      gap: 1px;
+    }
+  }
+
+  /* ---------- Phase bar: DNS, TCP, TLS, first byte, rest ---------- */
+  .mon-phase {
+    display: flex;
+    height: 8px;
+    min-width: 2px;
+    overflow: hidden;
+    border-radius: 1px;
+  }
+
+  .mon-phase > span {
+    height: 100%;
+  }
+
+  .mon-phase > span + span {
+    border-left: 1px solid var(--p-surface);
+  }
+
+  /* ---------- Tables that stack on phones ---------- */
+  .mon-table td.mon-num,
+  .mon-table th.mon-num {
+    text-align: right;
+  }
+
+  .mon-table tr[data-failed="true"] td {
+    background-color: color-mix(in srgb, var(--st-down-bg) 70%, transparent);
+  }
+
+  @media (max-width: 767px) {
+    .mon-table thead,
+    .mon-table colgroup {
+      display: none;
+    }
+
+    .mon-table,
+    .mon-table tbody {
+      display: block;
+    }
+
+    .mon-table tr {
+      display: grid;
+      gap: 4px 12px;
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--p-line);
+    }
+
+    .mon-table tbody tr:last-child {
+      border-bottom: 0;
+    }
+
+    .mon-table td {
+      display: block;
+      height: auto;
+      padding: 0;
+      border: 0 !important;
+      min-width: 0;
+    }
+
+    .mon-table td.mon-num {
+      text-align: left;
+    }
+
+    .mon-table [data-cell="hide-sm"] {
+      display: none;
+    }
+
+    /* Regions: name and state, then the figures in a ruled row */
+    .mon-regions tr {
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas:
+        "region state"
+        "probe probe"
+        "figs figs";
+    }
+
+    .mon-regions [data-cell="region"] { grid-area: region; }
+    .mon-regions [data-cell="state"] { grid-area: state; }
+    .mon-regions [data-cell="probe"] { grid-area: probe; }
+    .mon-regions [data-cell="figs"] { grid-area: figs; }
+
+    /* Check log: time, result, latency and phases, then the error */
+    .mon-log tr {
+      grid-template-columns: auto auto minmax(0, 1fr) 64px;
+      align-items: center;
+      grid-template-areas:
+        "time result latency phases"
+        "detail detail detail detail";
+    }
+
+    .mon-log [data-cell="time"] { grid-area: time; }
+    .mon-log [data-cell="result"] { grid-area: result; }
+    .mon-log [data-cell="latency"] { grid-area: latency; text-align: right; }
+    .mon-log [data-cell="phases"] { grid-area: phases; }
+    .mon-log [data-cell="detail"] { grid-area: detail; }
+    .mon-log [data-cell="detail"]:empty { display: none; }
+  }
+
+  @media (min-width: 768px) {
+    .mon-regions [data-cell="figs"] {
+      display: none;
+    }
+  }
+
+  /* ---------- Monitor form ---------- */
+  .mon-form-section {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    padding: 20px 16px;
+    border-top: 1px solid var(--p-line);
+  }
+
+  .mon-form-section:first-child {
+    border-top: 0;
+  }
+
+  @container (min-width: 760px) {
+    .mon-form-section {
+      grid-template-columns: 220px minmax(0, 1fr);
+      gap: 32px;
+      padding: 24px;
+    }
+
+    .mon-form-section__aside {
+      position: sticky;
+      top: 72px;
+      align-self: start;
+    }
+  }
+
+  /* Ruled lists: kinds, regions and channels; two columns when the field column is wide */
+  .mon-kinds,
+  .mon-options {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    border: 1px solid var(--p-line);
+    border-radius: var(--r-md);
+    overflow: hidden;
+    background-color: var(--p-bg);
+  }
+
+  @container (min-width: 620px) {
+    .mon-kinds,
+    .mon-options[data-cols="2"] {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .mon-kinds > :nth-child(odd),
+    .mon-options[data-cols="2"] > :nth-child(odd) {
+      border-right: 1px solid var(--p-line);
+    }
+
+    .mon-kinds > :nth-last-child(2):nth-child(odd),
+    .mon-options[data-cols="2"] > :nth-last-child(2):nth-child(odd) {
+      border-bottom: 0;
+    }
+  }
+
+  .mon-kind {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 2px 10px;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--p-line);
+    background-color: var(--p-bg);
+    cursor: pointer;
+    transition: background-color var(--m-out) var(--ease);
+  }
+
+  .mon-kind:last-child {
+    border-bottom: 0;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .mon-kind:hover {
+      background-color: var(--p-hover);
+    }
+  }
+
+  .mon-kind:has(input:checked) {
+    background-color: var(--p-active);
+  }
+
+  .mon-kind:has(input:focus-visible) {
+    outline: 2px solid var(--p-action);
+    outline-offset: -2px;
+  }
+
+  .mon-kind__dot {
+    width: 14px;
+    height: 14px;
+    margin-top: 2px;
+    border: 1.5px solid var(--p-line-strong);
+    border-radius: 50%;
+  }
+
+  .mon-kind:has(input:checked) .mon-kind__dot {
+    border: 4px solid var(--p-action);
+  }
+
+  .mon-kind__desc {
+    grid-column: 2 / 4;
+    font-size: 12.5px;
+    line-height: 1.4;
+    color: var(--p-muted);
+  }
+
+  .mon-option {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 40px;
+    padding: 6px 12px;
+    background-color: var(--p-bg);
+    border-bottom: 1px solid var(--p-line);
+    font-size: 13.5px;
+    cursor: pointer;
+  }
+
+  .mon-option:last-child {
+    border-bottom: 0;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .mon-option:hover {
+      background-color: var(--p-hover);
+    }
+  }
+
+  @media (max-width: 767px) {
+    .mon-option {
+      min-height: 48px;
+    }
+  }
+
+  /* Sticky action bar at the foot of the form */
+  .mon-actionbar {
+    position: sticky;
+    bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom));
+    z-index: var(--z-sticky);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 16px;
+    padding: 12px 16px;
+    border-top: 1px solid var(--p-line);
+    border-radius: 0 0 var(--r-lg) var(--r-lg);
+    background-color: color-mix(in srgb, var(--p-surface) 92%, transparent);
+    backdrop-filter: blur(8px);
+  }
+
+  @media (min-width: 768px) {
+    .mon-actionbar {
+      bottom: 0;
+    }
+  }
+
+  @container (min-width: 760px) {
+    .mon-actionbar {
+      padding: 12px 24px;
+    }
+  }
+}
