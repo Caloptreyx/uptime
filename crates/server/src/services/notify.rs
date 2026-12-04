@@ -170,6 +170,8 @@ struct ChannelRow {
 struct SubscriberTargetRow {
     slug: String,
     page_title: String,
+    /// Only a verified custom domain (the queries below return NULL otherwise): an unverified
+    /// one does not serve the page.
     custom_domain: Option<String>,
     subscriber_type: String,
     email: Option<String>,
@@ -488,7 +490,8 @@ async fn load_subscriber_targets(
     if let Some(page_id) = notice.status_page_id {
         sqlx::query_as(
             r#"
-            SELECT sp.slug, sp.title AS page_title, sp.custom_domain,
+            SELECT sp.slug, sp.title AS page_title,
+                   CASE WHEN sp.custom_domain_verified_at IS NOT NULL THEN sp.custom_domain END AS custom_domain,
                    s.subscriber_type, s.email, s.webhook_url, s.webhook_secret, s.unsubscribe_token
             FROM status_page_subscribers s
             JOIN status_pages sp ON sp.id = s.status_page_id
@@ -501,7 +504,8 @@ async fn load_subscriber_targets(
     } else if let Some(monitor_id) = notice.monitor_id {
         sqlx::query_as(
             r#"
-            SELECT DISTINCT sp.slug, sp.title AS page_title, sp.custom_domain,
+            SELECT DISTINCT sp.slug, sp.title AS page_title,
+                   CASE WHEN sp.custom_domain_verified_at IS NOT NULL THEN sp.custom_domain END AS custom_domain,
                    s.subscriber_type, s.email, s.webhook_url, s.webhook_secret, s.unsubscribe_token
             FROM status_page_subscribers s
             JOIN status_pages sp ON sp.id = s.status_page_id
@@ -519,7 +523,8 @@ async fn load_subscriber_targets(
     } else {
         sqlx::query_as(
             r#"
-            SELECT sp.slug, sp.title AS page_title, sp.custom_domain,
+            SELECT sp.slug, sp.title AS page_title,
+                   CASE WHEN sp.custom_domain_verified_at IS NOT NULL THEN sp.custom_domain END AS custom_domain,
                    s.subscriber_type, s.email, s.webhook_url, s.webhook_secret, s.unsubscribe_token
             FROM status_page_subscribers s
             JOIN status_pages sp ON sp.id = s.status_page_id

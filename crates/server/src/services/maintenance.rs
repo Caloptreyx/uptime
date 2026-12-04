@@ -2,7 +2,8 @@
 //! status page subscribers when a window starts and ends.
 
 use crate::services::checks::{
-    RegionStateRow, compute_quorum_status_refs, filter_fresh_regions, region_freshness_window_secs,
+    RegionStateRow, compute_quorum_status, filter_fresh_reporters, region_freshness_window_secs,
+    region_views,
 };
 use crate::services::notify::{SubscriberNotice, notify_status_page_subscribers};
 use crate::state::AppState;
@@ -246,17 +247,17 @@ async fn leave_maintenance(
         return Ok(None);
     };
 
-    let regions: Vec<RegionStateRow> = sqlx::query_as(
-        "SELECT region, status, consecutive_failures, last_checked_at FROM monitor_region_state WHERE monitor_id = $1",
+    let reporters: Vec<RegionStateRow> = sqlx::query_as(
+        "SELECT region, reporter, status, consecutive_failures, last_checked_at FROM monitor_region_state WHERE monitor_id = $1",
     )
     .bind(monitor_id)
     .fetch_all(&mut *tx)
     .await?;
     let max_age =
         region_freshness_window_secs(monitor.interval_secs, monitor.timeout_ms, monitor.retries);
-    let fresh = filter_fresh_regions(&regions, "", Utc::now(), max_age);
-    let restored = compute_quorum_status_refs(
-        &fresh,
+    let fresh = filter_fresh_reporters(&reporters, None, Utc::now(), max_age);
+    let restored = compute_quorum_status(
+        &region_views(fresh.iter().copied()),
         monitor.quorum_min_regions.max(1) as usize,
         monitor.confirm_failures.max(1) as i32,
     );

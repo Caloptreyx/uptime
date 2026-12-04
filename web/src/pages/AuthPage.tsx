@@ -1,6 +1,6 @@
-import { Eye, EyeOff, KeyRound, ShieldCheck } from "lucide-react";
+import { Eye, EyeOff, KeyRound, MailCheck, ShieldCheck } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ArrowGlyph, BrandMark } from "../components/BrandMark";
 import { type AuthProvidersResponse, api } from "../lib/api";
 import { authClient } from "../lib/auth-client";
@@ -23,7 +23,7 @@ const CAPABILITIES = [
   },
 ];
 
-function FormError({ children, id }: { children: ReactNode; id?: string }) {
+export function FormError({ children, id }: { children: ReactNode; id?: string }) {
   return (
     <div
       id={id}
@@ -39,6 +39,36 @@ function FormError({ children, id }: { children: ReactNode; id?: string }) {
     </div>
   );
 }
+
+function FormNotice({ children }: { children: ReactNode }) {
+  return (
+    <div
+      role="status"
+      className="rounded-[4px] border px-3.5 py-2.5 text-[14px] leading-[1.5]"
+      style={{
+        borderColor: "var(--st-up-line)",
+        backgroundColor: "var(--st-up-bg)",
+        color: "var(--st-up)",
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
+/**
+ * Where the emailed verification link returns the browser. Better Auth signs the user in and
+ * redirects here, appending `error=<code>` when the link is expired or invalid; this page then
+ * finishes the sign-in or explains the error, and continues to `next`.
+ */
+function verificationCallbackURL(next: string): string {
+  return `/login?verified=1&next=${encodeURIComponent(next)}`;
+}
+
+const VERIFY_LINK_ERRORS: Record<string, string> = {
+  TOKEN_EXPIRED: "This verification link has expired. Sign in to get a new one.",
+  INVALID_TOKEN: "This verification link is not valid. Sign in to get a new one.",
+};
 
 /** Where to land after signing in: the protected page that sent the user here, else Overview. */
 function redirectTarget(state: unknown): string {
@@ -66,7 +96,11 @@ export function AuthPage({
 }) {
   const navigate = useNavigate();
   const location = useLocation();
-  const afterAuth = redirectTarget(location.state);
+  const searchParams = new URLSearchParams(location.search);
+  const nextParam = searchParams.get("next");
+  const verifiedLanding = searchParams.get("verified") === "1";
+  const verifyLinkError = searchParams.get("error");
+  const afterAuth = redirectTarget(location.state ?? (nextParam ? { from: nextParam } : null));
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -74,13 +108,26 @@ export function AuthPage({
   const [loading, setLoading] = useState(false);
   const [ssoPending, setSsoPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   // OIDC / Social providers discovered from auth service
   const [providers, setProviders] = useState<AuthProvidersResponse["providers"]>(
     [],
   );
   const [passwordEnabled, setPasswordEnabled] = useState(true);
+  const [passwordReset, setPasswordReset] = useState(false);
   const [inviteOnly, setInviteOnly] = useState(false);
+  const [emailVerification, setEmailVerification] = useState(false);
+  const [passwordSignup, setPasswordSignup] = useState(true);
+  const [signupClosedReason, setSignupClosedReason] =
+    useState<AuthProvidersResponse["passwordSignupClosedReason"]>(null);
+
+  // Email verification step: after a sign-up that needs it, or a sign-in by an unverified account
+  const [verification, setVerification] = useState<{
+    email: string;
+    reason: "signup" | "signin";
+  } | null>(null);
+  const [resend, setResend] = useState<"idle" | "sending" | "sent">("idle");
 
   // TOTP 2FA verification step
   const [needsTwoFactor, setNeedsTwoFactor] = useState(false);
@@ -89,12 +136,17 @@ export function AuthPage({
   const [trustDevice, setTrustDevice] = useState(true);
 
   useEffect(() => {
-    // `inviteOnly` comes from the auth service (DISABLE_SIGNUP); older services omit it.
+    // `inviteOnly`, `emailVerification` and `passwordSignup` come from the auth service;
+    // older services omit them.
     api<AuthProvidersResponse>("/api/auth/providers")
       .then((res) => {
         setProviders(res.providers ?? []);
         setPasswordEnabled(res.passwordEnabled !== false);
+        setPasswordReset(res.passwordReset === true);
         setInviteOnly(res.inviteOnly === true);
+        setEmailVerification(res.emailVerification === true);
+        setPasswordSignup(res.passwordSignup !== false);
+        setSignupClosedReason(res.passwordSignupClosedReason ?? null);
       })
       .catch(() => {});
   }, []);
@@ -104,9 +156,49 @@ export function AuthPage({
     setError(null);
   }, [mode]);
 
+  // Back from a password reset: every session was signed out.
+  const resetLanding = searchParams.get("reset") === "1";
+  useEffect(() => {
+    if (resetLanding) {
+      setNotice("Your password was changed and every device was signed out. Sign in with the new password.");
+    }
+  }, [resetLanding]);
+
+  // Back from an emailed verification link: Better Auth has already signed the user in.
+  useEffect(() => {
+    if (!verifiedLanding) return;
+    if (verifyLinkError) {
+      setError(
+        VERIFY_LINK_ERRORS[verifyLinkError] ??
+          "This verification link could not be used. Sign in to get a new one.",
+      );
+      return;
+    }
+    let cancelled = false;
+    const signInPrompt = "Your email address is verified. Sign in to continue.";
+    authClient
+      .getSession()
+      .then(async (res) => {
+        if (cancelled) return;
+        if (res.data?.session) {
+          await onSuccess();
+          navigate(afterAuth, { replace: true });
+        } else {
+          setNotice(signInPrompt);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setNotice(signInPrompt);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [verifiedLanding, verifyLinkError, afterAuth, navigate, onSuccess]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setNotice(null);
     setLoading(true);
     try {
       if (mode === "register") {
@@ -114,9 +206,17 @@ export function AuthPage({
           email,
           password,
           name: name.trim() || email.split("@")[0],
+          callbackURL: verificationCallbackURL(afterAuth),
         });
         if (res.error) {
           setError(res.error.message || "Registration failed");
+          return;
+        }
+        // With email verification on, sign-up returns no session until the link is opened.
+        if (!res.data?.token) {
+          setVerification({ email, reason: "signup" });
+          setResend("idle");
+          setPassword("");
           return;
         }
       } else {
@@ -125,6 +225,12 @@ export function AuthPage({
           password,
         });
         if (res.error) {
+          if (res.error.code === "EMAIL_NOT_VERIFIED") {
+            setVerification({ email, reason: "signin" });
+            setResend("idle");
+            setPassword("");
+            return;
+          }
           setError(res.error.message || "Invalid email or password");
           return;
         }
@@ -140,6 +246,29 @@ export function AuthPage({
       setError(err instanceof Error ? err.message : "Authentication failed");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (!verification) return;
+    setError(null);
+    setResend("sending");
+    try {
+      const res = await authClient.sendVerificationEmail({
+        email: verification.email,
+        callbackURL: verificationCallbackURL(afterAuth),
+      });
+      if (res.error) {
+        setResend("idle");
+        setError(res.error.message || "Could not send a new verification link");
+        return;
+      }
+      setResend("sent");
+      // Allow another request after a short pause, in case the mail does not arrive.
+      window.setTimeout(() => setResend("idle"), 30_000);
+    } catch (err) {
+      setResend("idle");
+      setError(err instanceof Error ? err.message : "Could not send a new verification link");
     }
   };
 
@@ -191,6 +320,8 @@ export function AuthPage({
 
   const isRegister = mode === "register";
   const errorId = "auth-error";
+  // The register page hides the password form when the auth service has closed password sign-up.
+  const showPasswordForm = passwordEnabled && (!isRegister || passwordSignup);
 
   return (
     <div
@@ -305,6 +436,75 @@ export function AuthPage({
                 </button>
               </div>
             </>
+          ) : verification ? (
+            <>
+              <div
+                className="mb-3 inline-flex items-center gap-2 text-[13px] font-medium"
+                style={{ color: "var(--p-accent)" }}
+              >
+                <MailCheck className="h-4 w-4" aria-hidden="true" />
+                <span>Email verification</span>
+              </div>
+              <h1 className="text-[24px] leading-[1.15] tracking-[-0.03em]">
+                {verification.reason === "signup" ? "Check your email" : "Verify your email address"}
+              </h1>
+              <p
+                className="mt-2 text-[14px] leading-[1.55]"
+                style={{ color: "var(--p-muted)" }}
+              >
+                {verification.reason === "signup" ? "We sent a verification link to " : "The address "}
+                <strong className="font-medium" style={{ color: "var(--p-ink)" }}>
+                  {verification.email}
+                </strong>
+                {verification.reason === "signup"
+                  ? ". Open it to confirm the address and finish creating your account. The link expires in 1 hour."
+                  : " is not verified yet. Send a new verification link and open it to finish signing in."}
+              </p>
+
+              <div className="mt-6 space-y-4">
+                {resend === "sent" && (
+                  <FormNotice>
+                    A new verification link is on its way. It can take a minute to arrive; check
+                    your spam folder too.
+                  </FormNotice>
+                )}
+                {error && <FormError id={errorId}>{error}</FormError>}
+                <button
+                  type="button"
+                  onClick={handleResendVerification}
+                  disabled={resend !== "idle"}
+                  aria-busy={resend === "sending"}
+                  className={`pg-btn ${verification.reason === "signin" ? "pg-btn--primary" : "pg-btn--secondary"} w-full`}
+                >
+                  {resend === "sending"
+                    ? "Sending..."
+                    : resend === "sent"
+                      ? "Link sent"
+                      : verification.reason === "signup"
+                        ? "Resend link"
+                        : "Send a new link"}
+                </button>
+              </div>
+
+              <div
+                className="mt-6 border-t pt-4 text-[14px]"
+                style={{ borderColor: "var(--p-line)" }}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVerification(null);
+                    setResend("idle");
+                    setError(null);
+                    if (isRegister) navigate("/login", { state: location.state });
+                  }}
+                  className="bg-transparent p-0 text-[14px] hover:underline"
+                  style={{ color: "var(--p-muted)" }}
+                >
+                  Back to sign in
+                </button>
+              </div>
+            </>
           ) : (
             <>
               <h1 className="text-[24px] leading-[1.15] tracking-[-0.03em]">
@@ -315,11 +515,23 @@ export function AuthPage({
                 style={{ color: "var(--p-muted)" }}
               >
                 {isRegister
-                  ? inviteOnly
-                    ? "This instance is invitation-only. Register with the email address your invitation was sent to, then open the invitation link."
-                    : "On a new instance the first account becomes the server admin and owns the default workspace. Later accounts join a workspace by invitation or create their own."
+                  ? `${
+                      inviteOnly
+                        ? "This instance is invitation-only. Register with the email address your invitation was sent to, then open the invitation link."
+                        : "On a new instance the first account becomes the server admin and owns the default workspace. Later accounts join a workspace by invitation or create their own."
+                    }${
+                      emailVerification && passwordSignup
+                        ? " We email you a link to confirm the address before you can sign in."
+                        : ""
+                    }`
                   : "Use your workspace credentials to reach monitors, probes and incidents."}
               </p>
+
+              {notice && (
+                <div className="mt-4">
+                  <FormNotice>{notice}</FormNotice>
+                </div>
+              )}
 
               {/* OIDC / SSO / social sign-in when configured */}
               {providers.length > 0 && (
@@ -341,7 +553,7 @@ export function AuthPage({
                       </span>
                     </button>
                   ))}
-                  {passwordEnabled && (
+                  {showPasswordForm && (
                     <div
                       className="flex items-center gap-3 pt-2 text-[13px]"
                       style={{ color: "var(--p-muted)" }}
@@ -362,7 +574,7 @@ export function AuthPage({
                 </div>
               )}
 
-              {passwordEnabled && (
+              {showPasswordForm && (
                 <form
                   onSubmit={handleSubmit}
                   className={`${providers.length > 0 ? "mt-4" : "mt-6"} space-y-4`}
@@ -408,9 +620,20 @@ export function AuthPage({
                   </div>
 
                   <div>
-                    <label htmlFor="auth-password" className="pg-label">
-                      Password
-                    </label>
+                    <div className="flex items-baseline justify-between gap-3">
+                      <label htmlFor="auth-password" className="pg-label">
+                        Password
+                      </label>
+                      {!isRegister && passwordReset && (
+                        <Link
+                          to="/forgot-password"
+                          state={{ email: email.trim() }}
+                          className="pg-link text-[13px]"
+                        >
+                          Forgot password?
+                        </Link>
+                      )}
+                    </div>
                     <div className="relative">
                       <input
                         id="auth-password"
@@ -482,7 +705,22 @@ export function AuthPage({
                 </p>
               )}
 
-              {!passwordEnabled && error && (
+              {isRegister && passwordEnabled && !passwordSignup && (
+                <p
+                  className={`${providers.length > 0 ? "mt-4" : "mt-6"} text-[14px] leading-[1.55]`}
+                  style={{ color: "var(--p-muted)" }}
+                >
+                  {signupClosedReason === "invite_only_without_email_verification"
+                    ? `Password sign-up is closed: this instance cannot send email, so it cannot confirm that an invited address is yours. ${
+                        providers.length > 0
+                          ? "Continue with single sign-on using the invited address, or ask an administrator to configure SMTP."
+                          : "Ask an administrator to configure SMTP or a single sign-on provider."
+                      }`
+                    : "Password sign-up is closed on this instance."}
+                </p>
+              )}
+
+              {!showPasswordForm && error && (
                 <div className="mt-4">
                   <FormError id={errorId}>{error}</FormError>
                 </div>

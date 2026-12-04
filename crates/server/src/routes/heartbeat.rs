@@ -84,7 +84,7 @@ pub async fn ingest_heartbeat(
               OR last_heartbeat_at <= $2 - INTERVAL '1 second'
               OR (
                   SELECT s.status FROM monitor_region_state s
-                  WHERE s.monitor_id = $1 AND s.region = 'heartbeat'
+                  WHERE s.monitor_id = $1 AND s.region = 'heartbeat' AND s.worker_id IS NULL
               ) IS DISTINCT FROM $4
           )
         "#,

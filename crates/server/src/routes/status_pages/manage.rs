@@ -3,7 +3,14 @@
 use super::public::invalidate_public_status_cache;
 use super::*;
 use crate::repositories::ownership::{Owned, require_owned};
+use crate::services::domain_verification::{self, lookup_txt, mismatch_message, new_token};
+use crate::services::rate_limit::RateLimiter;
 use std::collections::HashSet;
+use std::time::Duration;
+
+/// Each check sends DNS queries from the server, so one page gets a few per minute.
+static VERIFY_DOMAIN_LIMITER: LazyLock<RateLimiter<Uuid>> =
+    LazyLock::new(|| RateLimiter::new(5, Duration::from_secs(60)));
 
 pub async fn list_status_pages(
     State(state): State<AppState>,
@@ -45,6 +52,7 @@ pub async fn create_status_page(
     }
     let custom_domain = normalize_domain(req.custom_domain.as_deref())?;
     ensure_custom_domain_available(&state, custom_domain.as_deref(), None).await?;
+    let domain_token = custom_domain.as_ref().map(|_| new_token());
     let accent_color = validate_accent_color(req.accent_color.as_deref())?;
     let theme = normalize_theme(&req.theme);
     let layout_theme = normalize_layout_theme(&req.layout_theme);
@@ -71,9 +79,9 @@ pub async fn create_status_page(
             layout_theme, bar_style, bar_days,
             sections_collapsible_default, sections_collapsed_default,
             accent_color, logo_url, favicon_url, custom_css, footer_text, hide_powered_by,
-            published, password_hash, uptime_precision
+            published, password_hash, uptime_precision, custom_domain_token
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
         RETURNING {STATUS_PAGE_DTO_COLUMNS}
         "#
     ))
@@ -97,6 +105,7 @@ pub async fn create_status_page(
     .bind(req.published)
     .bind(&password_hash)
     .bind(uptime_precision)
+    .bind(&domain_token)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -150,22 +159,27 @@ pub async fn update_status_page(
         }
         None => existing.description,
     };
-    // The editor sends the domain on every save; an unchanged one is kept as stored, even when
-    // it predates the current validation rules (IP addresses are no longer accepted).
+    // The editor sends the domain on every save; an unchanged one is kept as stored, with its
+    // verification, even when it predates the current validation rules (IP addresses are no
+    // longer accepted). A new domain gets a new token and must be verified again.
     let domain_unchanged = clean_domain(req.custom_domain.as_deref()).is_some_and(|cleaned| {
         existing
             .custom_domain
             .as_deref()
             .is_some_and(|stored| stored.eq_ignore_ascii_case(&cleaned))
     });
-    let custom_domain = match req.custom_domain.as_deref() {
-        Some(_) if domain_unchanged => existing.custom_domain,
-        Some(raw) => {
+    let (custom_domain, domain_token, domain_verified_at) = match req.custom_domain.as_deref() {
+        Some(raw) if !domain_unchanged => {
             let domain = normalize_domain(Some(raw))?;
             ensure_custom_domain_available(&state, domain.as_deref(), Some(id)).await?;
-            domain
+            let token = domain.as_ref().map(|_| new_token());
+            (domain, token, None)
         }
-        None => existing.custom_domain,
+        _ => (
+            existing.custom_domain,
+            existing.custom_domain_token,
+            existing.custom_domain_verified_at,
+        ),
     };
     let theme = match req.theme.as_deref() {
         Some(t) => normalize_theme(t).to_string(),
@@ -277,6 +291,8 @@ pub async fn update_status_page(
             published = $17,
             password_hash = $18,
             uptime_precision = $19,
+            custom_domain_token = $20,
+            custom_domain_verified_at = $21,
             updated_at = NOW()
         WHERE id = $1
         RETURNING {STATUS_PAGE_DTO_COLUMNS}
@@ -301,11 +317,89 @@ pub async fn update_status_page(
     .bind(published)
     .bind(&password_hash)
     .bind(uptime_precision)
+    .bind(&domain_token)
+    .bind(domain_verified_at)
     .fetch_one(&state.pool)
     .await?;
 
     invalidate_public_status_cache();
     Ok(Json(updated))
+}
+
+/// `POST /api/v1/status-pages/{id}/verify-domain`: looks up the page's TXT record now and, when
+/// it holds the page's token, marks the custom domain verified so it starts serving the page.
+pub async fn verify_custom_domain(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<StatusPageDto>> {
+    require_owned(&state.pool, &auth, Owned::StatusPage, id, OrgRole::Admin).await?;
+
+    let (domain, token, verified_at): (Option<String>, Option<String>, Option<DateTime<Utc>>) =
+        sqlx::query_as(
+            "SELECT custom_domain, custom_domain_token, custom_domain_verified_at \
+             FROM status_pages WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(&state.pool)
+        .await?;
+    let Some(domain) = domain else {
+        return Err(ApiError::BadRequest(
+            "This status page has no custom domain to verify".into(),
+        ));
+    };
+    if verified_at.is_none() {
+        // Pages always get a token together with their domain (migration 0008 issued one to
+        // domains set before it).
+        let token = token
+            .ok_or_else(|| ApiError::Internal("custom domain has no verification token".into()))?;
+        ensure_custom_domain_available(&state, Some(domain.as_str()), Some(id)).await?;
+        if !VERIFY_DOMAIN_LIMITER.check(id) {
+            return Err(ApiError::TooManyRequests(
+                "Too many verification attempts for this page. Wait a minute and try again.".into(),
+            ));
+        }
+
+        let name = domain_verification::record_name(&domain);
+        let expected = domain_verification::record_value(&token);
+        let lookup = lookup_txt(&name).await;
+        if let Some(message) = mismatch_message(&name, &expected, &lookup) {
+            return Err(ApiError::BadRequest(message));
+        }
+
+        // Only if the domain is still the one checked: an edit during the lookup issued a new
+        // token. The unique index on verified domains settles a race with another page.
+        let marked = sqlx::query(
+            "UPDATE status_pages SET custom_domain_verified_at = NOW(), updated_at = NOW() \
+             WHERE id = $1 AND custom_domain = $2 AND custom_domain_token = $3 \
+             AND custom_domain_verified_at IS NULL",
+        )
+        .bind(id)
+        .bind(&domain)
+        .bind(&token)
+        .execute(&state.pool)
+        .await
+        .map_err(|e| match ApiError::from(e) {
+            ApiError::Conflict(_) => ApiError::Conflict(format!(
+                "{domain} is already verified for another status page"
+            )),
+            other => other,
+        })?;
+        if marked.rows_affected() == 0 {
+            return Err(ApiError::Conflict(
+                "The custom domain changed while it was being verified. Try again.".into(),
+            ));
+        }
+        invalidate_public_status_cache();
+    }
+
+    let page: StatusPageDto = sqlx::query_as(&format!(
+        "SELECT {STATUS_PAGE_DTO_COLUMNS} FROM status_pages WHERE id = $1"
+    ))
+    .bind(id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Json(page))
 }
 
 #[derive(Debug, sqlx::FromRow)]

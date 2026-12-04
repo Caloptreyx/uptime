@@ -9,6 +9,19 @@ import {
 } from "better-auth/plugins";
 import { randomBytes } from "node:crypto";
 import { Pool } from "pg";
+import {
+  passwordChangedMail,
+  passwordResetMail,
+  sendMailInBackground,
+  smtp,
+  verificationMail,
+} from "./mailer.js";
+import {
+  RESET_TOKEN_TTL_SECONDS,
+  passwordResetGuard,
+  passwordResetOptions,
+  postgresLimitCounter,
+} from "./password-reset.js";
 
 const databaseUrl =
   process.env.DATABASE_URL ||
@@ -287,8 +300,108 @@ if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
 
 export const enabledAuthProviders = publicProviders;
 
-/** `DISABLE_SIGNUP=true`: only the first account and people with a pending invitation can register. */
+/**
+ * `DISABLE_SIGNUP=true`: only the first account and people with a pending invitation can
+ * register. Invited people register by password only when their address can be verified
+ * (SMTP configured); otherwise they use single sign-on or a social provider.
+ */
 export const inviteOnlySignup = process.env.DISABLE_SIGNUP === "true";
+
+/** `DISABLE_PASSWORD_AUTH=true` turns email/password sign-in and sign-up off entirely. */
+export const passwordAuthEnabled = process.env.DISABLE_PASSWORD_AUTH !== "true";
+
+/**
+ * Better Auth email verification is on exactly when the auth service can send mail. Then a
+ * password account must confirm its address before it can sign in, and invitations can only be
+ * viewed, accepted or declined from a verified address, so registering someone else's invited
+ * address no longer lets you join their workspace.
+ */
+export const emailVerificationEnabled = smtp !== null;
+
+const VERIFICATION_LINK_TTL_SECONDS = 60 * 60;
+
+/**
+ * Password reset by email needs mail and password sign-in. Without SMTP the dashboard hides
+ * "Forgot password?" and Better Auth refuses the reset endpoints.
+ */
+export const passwordResetEnabled = emailVerificationEnabled && passwordAuthEnabled;
+
+/** Per-IP and per-address reset limits, in Postgres so every auth replica shares them. */
+export const resetLimitCounter = postgresLimitCounter(pool);
+
+/** Records when verification was first enabled, so the backfill below runs exactly once. */
+const EMAIL_VERIFICATION_MARKER_TABLE = "uptime_auth_email_verification";
+
+/**
+ * The first boot with email verification on marks every existing user as verified, so turning
+ * SMTP on does not lock out accounts that registered while there was no way to verify them.
+ * One transaction under an advisory lock creates the marker table, claims the single marker
+ * row and runs the update, so concurrent replicas cannot both backfill (or race the CREATE).
+ * Returns how many users were marked, or null when the backfill had already happened.
+ */
+export async function backfillVerifiedEmailsOnce(): Promise<number | null> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtext('uptime:email-verification-backfill'))",
+    );
+    await client.query(
+      `CREATE TABLE IF NOT EXISTS ${EMAIL_VERIFICATION_MARKER_TABLE} (
+         id SMALLINT PRIMARY KEY CHECK (id = 1),
+         enabled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+         backfilled_users INTEGER NOT NULL DEFAULT 0
+       )`,
+    );
+    const claimed = await client.query(
+      `INSERT INTO ${EMAIL_VERIFICATION_MARKER_TABLE} (id) VALUES (1)
+       ON CONFLICT (id) DO NOTHING RETURNING id`,
+    );
+    if (claimed.rowCount === 0) {
+      await client.query("COMMIT");
+      return null;
+    }
+    const updated = await client.query(
+      `UPDATE "user" SET "emailVerified" = TRUE, "updatedAt" = NOW()
+       WHERE "emailVerified" IS NOT TRUE`,
+    );
+    const count = updated.rowCount ?? 0;
+    await client.query(
+      `UPDATE ${EMAIL_VERIFICATION_MARKER_TABLE} SET backfilled_users = $1 WHERE id = 1`,
+      [count],
+    );
+    await client.query("COMMIT");
+    return count;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export type PasswordSignupState =
+  | { open: true }
+  | {
+      open: false;
+      reason: "password_auth_disabled" | "invite_only_without_email_verification";
+    };
+
+/**
+ * Whether the email/password sign-up form can create an account right now. Invite-only
+ * instances without SMTP accept a password sign-up only for the very first account: an
+ * invitation is bound to an email address, and without verification anyone could register
+ * that address by password and accept the invitation in its owner's place.
+ */
+export async function passwordSignupState(): Promise<PasswordSignupState> {
+  if (!passwordAuthEnabled) {
+    return { open: false, reason: "password_auth_disabled" };
+  }
+  if (inviteOnlySignup && !emailVerificationEnabled && (await hasUsers())) {
+    return { open: false, reason: "invite_only_without_email_verification" };
+  }
+  return { open: true };
+}
 
 const plugins = [
   admin({
@@ -303,6 +416,10 @@ const plugins = [
     // keys, so deleting one through the raw API would leave its monitors running and its
     // status pages public. Keep deletion off until a cleanup flow exists.
     disableOrganizationDeletion: true,
+    // An invitation belongs to an email address; only someone who proved they own it may see,
+    // accept or decline it. Without SMTP nobody could verify, so the gate stays off and
+    // invite-only instances close password sign-up instead (see passwordSignupState).
+    requireEmailVerificationOnInvitation: emailVerificationEnabled,
   }),
   twoFactor({
     issuer: process.env.TWO_FACTOR_ISSUER || process.env.TOTP_ISSUER || "Uptime",
@@ -319,9 +436,64 @@ export const auth = betterAuth({
   database: pool,
   trustedOrigins,
   emailAndPassword: {
-    enabled: process.env.DISABLE_PASSWORD_AUTH !== "true",
+    enabled: passwordAuthEnabled,
     autoSignIn: true,
     minPasswordLength: 8,
+    // Sign-up then returns no session; the dashboard tells the user to check their inbox.
+    requireEmailVerification: emailVerificationEnabled,
+    ...(passwordResetEnabled
+      ? passwordResetOptions({
+          sendResetLink: (to, url) =>
+            sendMailInBackground(
+              passwordResetMail({
+                to,
+                url,
+                appName: "Uptime",
+                expiresInMinutes: RESET_TOKEN_TTL_SECONDS / 60,
+              }),
+              "password reset",
+            ),
+          afterReset: async (user) => {
+            // Opening the emailed link proved the address is theirs.
+            await pool.query(
+              `UPDATE "user" SET "emailVerified" = TRUE, "updatedAt" = NOW()
+               WHERE id = $1 AND "emailVerified" IS NOT TRUE`,
+              [user.id],
+            );
+            sendMailInBackground(
+              passwordChangedMail({ to: user.email, appName: "Uptime" }),
+              "password changed",
+            );
+          },
+        })
+      : {}),
+  },
+  ...(passwordResetEnabled
+    ? { hooks: { before: passwordResetGuard(resetLimitCounter) } }
+    : {}),
+  emailVerification: {
+    sendOnSignUp: emailVerificationEnabled,
+    // Off: a sign-in by an unverified account fails with EMAIL_NOT_VERIFIED and the dashboard
+    // offers a "send a new link" button, which also carries the dashboard callback URL (the
+    // sign-in request cannot: a callbackURL there makes the client redirect on success).
+    // This avoids a mail on every attempt; Better Auth's resend endpoint handles the rest.
+    sendOnSignIn: false,
+    autoSignInAfterVerification: true,
+    expiresIn: VERIFICATION_LINK_TTL_SECONDS,
+    // Left unset without SMTP, so the resend endpoint reports that verification is off.
+    sendVerificationEmail: emailVerificationEnabled
+      ? async ({ user, url }) => {
+          sendMailInBackground(
+            verificationMail({
+              to: user.email,
+              url,
+              appName: "Uptime",
+              expiresInMinutes: VERIFICATION_LINK_TTL_SECONDS / 60,
+            }),
+            "verification",
+          );
+        }
+      : undefined,
   },
   socialProviders,
   session: {
@@ -332,9 +504,19 @@ export const auth = betterAuth({
   databaseHooks: {
     user: {
       create: {
-        before: async (user) => {
+        before: async (user, context) => {
           // The first account can always register (it becomes the server admin in `after`).
           if (inviteOnlySignup && (await hasUsers())) {
+            // Without verification, a password sign-up proves nothing about the address, so it
+            // must not be able to claim someone's invitation. SSO and social sign-ups (other
+            // paths) still go through the invitation check below.
+            if (context?.path === "/sign-up/email" && !emailVerificationEnabled) {
+              throw new APIError("FORBIDDEN", {
+                message:
+                  "Password sign-up on this invitation-only instance is closed because email addresses cannot be verified (SMTP is not configured). Use single sign-on, or ask an admin to configure SMTP.",
+                code: "SIGNUP_PASSWORD_CLOSED",
+              });
+            }
             // Invite-only instances still let invited people create their account, so the
             // invitation link a workspace admin shares keeps working.
             const { rows: invites } = await pool.query(

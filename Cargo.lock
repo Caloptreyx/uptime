@@ -1868,6 +1868,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "hex",
+ "hickory-resolver",
  "hmac",
  "http",
  "lettre",
