@@ -19,6 +19,7 @@ pub mod workers;
 use crate::auth::proxy::proxy_better_auth;
 use crate::state::AppState;
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, COOKIE};
 use axum::http::{HeaderName, HeaderValue, Method};
 use axum::routing::{any, delete, get, patch, post, put};
@@ -142,7 +143,9 @@ fn api_router(state: AppState) -> Router {
         // Public Heartbeat / Cron Push ingest
         .route(
             "/api/v1/heartbeat/{token}",
-            get(heartbeat::ingest_heartbeat).post(heartbeat::ingest_heartbeat),
+            get(heartbeat::ingest_heartbeat)
+                .post(heartbeat::ingest_heartbeat)
+                .layer(DefaultBodyLimit::max(heartbeat::MAX_BODY_BYTES)),
         )
         // Distributed Probe Workers
         .route(
@@ -184,7 +187,8 @@ fn api_router(state: AppState) -> Router {
         )
         .route(
             "/api/v1/integrations/alertmanager/webhook",
-            post(alertmanager::ingest_alertmanager_webhook),
+            post(alertmanager::ingest_alertmanager_webhook)
+                .layer(DefaultBodyLimit::max(alertmanager::MAX_BODY_BYTES)),
         )
         // Scheduled Maintenance Windows
         .route(
@@ -247,8 +251,14 @@ fn api_router(state: AppState) -> Router {
             post(status_pages::subscribers::subscribe_status_page),
         )
         .route(
+            "/status/{slug}/confirm/{token}",
+            get(status_pages::subscribers::confirm_subscription)
+                .post(status_pages::subscribers::confirm_subscription_confirmed),
+        )
+        .route(
             "/status/{slug}/unsubscribe/{token}",
-            get(status_pages::subscribers::unsubscribe_status_page),
+            get(status_pages::subscribers::unsubscribe_status_page)
+                .post(status_pages::subscribers::unsubscribe_status_page_confirmed),
         )
         .route(
             "/status/{slug}/summary.json",

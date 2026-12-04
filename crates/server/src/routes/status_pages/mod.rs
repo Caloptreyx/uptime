@@ -11,7 +11,7 @@ use crate::state::AppState;
 use crate::crypto::{constant_time_eq, generate_token};
 use crate::routes::monitors::DailyUptimeBar;
 use crate::auth::{AuthContext, OrgRole};
-use crate::client_ip::ClientIp;
+use crate::client_ip::{ClientIp, peer_ip};
 use crate::services::maintenance::sync_maintenance_windows;
 use crate::error::{ApiError, ApiResult};
 use crate::services::notify::{SubscriberNotice, notify_status_page_subscribers};
@@ -29,7 +29,7 @@ use axum::http::header::{
     HOST,
     SET_COOKIE,
 };
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
@@ -38,13 +38,39 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::LazyLock;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use uuid::Uuid;
 
 type HmacSha256 = Hmac<Sha256>;
 
+/// Failed unlock attempts one client may make per lockout window.
 const MAX_AUTH_ATTEMPTS: i32 = 5;
-const AUTH_LOCKOUT_MINUTES: i64 = 15;
+/// Failed unlock attempts a page accepts from all clients together per lockout window, so
+/// rotating addresses (an IPv6 prefix holds many /64s) does not multiply the guesses.
+const MAX_PAGE_AUTH_ATTEMPTS: i32 = 100;
+const AUTH_LOCKOUT_MINUTES: i32 = 15;
 const ACCESS_COOKIE_TTL_SECS: i64 = 86_400; // 24 hours
+
+/// Columns shared by [`StatusPageRow`] and [`StatusPageDto`] (as a macro so both lists below
+/// stay compile-time strings).
+macro_rules! status_page_columns {
+    () => {
+        "id, org_id, slug, title, description, custom_domain, theme, \
+         layout_theme, bar_style, bar_days, \
+         sections_collapsible_default, sections_collapsed_default, \
+         accent_color, logo_url, favicon_url, custom_css, footer_text, hide_powered_by, \
+         published, uptime_precision, created_at, updated_at"
+    };
+}
+
+/// Column list for selecting a [`StatusPageRow`].
+const STATUS_PAGE_ROW_COLUMNS: &str = concat!(status_page_columns!(), ", password_hash");
+/// Column list for selecting or returning a [`StatusPageDto`].
+const STATUS_PAGE_DTO_COLUMNS: &str = concat!(
+    status_page_columns!(),
+    ", (password_hash IS NOT NULL) AS password_protected"
+);
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct StatusPageRow {
@@ -371,21 +397,65 @@ pub struct HostLookupQuery {
     pub host: Option<String>,
 }
 
-fn hash_status_page_password(password: &str) -> ApiResult<String> {
+/// Argon2id costs about 19 MiB and tens of milliseconds of CPU per call, so hashing runs on
+/// the blocking pool and only a few at a time: a flood of unlock requests cannot stall the
+/// async workers or exhaust memory.
+static ARGON2_PERMITS: LazyLock<Semaphore> = LazyLock::new(|| {
+    let permits = std::thread::available_parallelism().map_or(2, |n| n.get());
+    Semaphore::new(permits.clamp(1, 4))
+});
+
+/// An Argon2 permit. `queue` waits for one (authenticated admin writes); otherwise a saturated
+/// pool answers 429 at once, before an unlock attempt is counted.
+async fn argon2_permit(queue: bool) -> ApiResult<SemaphorePermit<'static>> {
+    let permits: &'static Semaphore = &ARGON2_PERMITS;
+    if queue {
+        permits
+            .acquire()
+            .await
+            .map_err(|e| ApiError::Internal(format!("password semaphore closed: {e}")))
+    } else {
+        permits.try_acquire().map_err(|_| {
+            ApiError::TooManyRequests("Too many password checks right now. Try again in a moment.".into())
+        })
+    }
+}
+
+/// Runs `f` on the blocking pool. The permit moves into the task, so a dropped request cannot
+/// free it while the hash still runs.
+async fn run_argon2<T: Send + 'static>(
+    permit: SemaphorePermit<'static>,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> ApiResult<T> {
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        f()
+    })
+    .await
+    .map_err(|e| ApiError::Internal(format!("password task failed: {e}")))
+}
+
+async fn hash_status_page_password(password: &str) -> ApiResult<String> {
     let trimmed = password.trim();
     if trimmed.len() < 4 {
         return Err(ApiError::BadRequest(
             "status page password must be at least 4 characters".into(),
         ));
     }
+    let owned = trimmed.to_string();
+    let permit = argon2_permit(true).await?;
+    run_argon2(permit, move || argon2_hash(&owned)).await?
+}
+
+fn argon2_hash(password: &str) -> ApiResult<String> {
     let salt = SaltString::generate(&mut OsRng);
     Argon2::default()
-        .hash_password(trimmed.as_bytes(), &salt)
+        .hash_password(password.as_bytes(), &salt)
         .map(|h| h.to_string())
         .map_err(|e| ApiError::Internal(format!("password hashing failed: {e}")))
 }
 
-fn verify_status_page_password(password: &str, hash: &str) -> bool {
+fn argon2_verify(password: &str, hash: &str) -> bool {
     let Ok(parsed) = PasswordHash::new(hash) else {
         return false;
     };
@@ -398,8 +468,14 @@ fn access_cookie_name(slug: &str) -> String {
     format!("pg_sp_access_{slug}")
 }
 
-fn pw_hash_fingerprint(hash: &str) -> &str {
-    &hash[..hash.len().min(20)]
+/// Hex HMAC over the page, the expiry and the whole stored password hash (its salt and
+/// digest change with every new password, so setting one revokes every issued cookie).
+fn access_signature(secret: &str, page_id: Uuid, slug: &str, pw_hash: &str, exp_unix: i64) -> String {
+    let msg = format!("{page_id}:{slug}:{exp_unix}:{pw_hash}");
+    let mut mac =
+        HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC can take key of any size");
+    mac.update(msg.as_bytes());
+    hex::encode(mac.finalize().into_bytes())
 }
 
 fn sign_access_token(
@@ -409,11 +485,7 @@ fn sign_access_token(
     pw_hash: &str,
     exp_unix: i64,
 ) -> String {
-    let msg = format!("{page_id}:{slug}:{exp_unix}:{}", pw_hash_fingerprint(pw_hash));
-    let mut mac =
-        HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC can take key of any size");
-    mac.update(msg.as_bytes());
-    let sig = hex::encode(mac.finalize().into_bytes());
+    let sig = access_signature(secret, page_id, slug, pw_hash, exp_unix);
     format!("{exp_unix}.{sig}")
 }
 
@@ -429,27 +501,24 @@ fn verify_access_cookie(
         return false;
     };
     for pair in raw_cookies.split(';') {
-        let mut parts = pair.trim().splitn(2, '=');
-        let Some(name) = parts.next() else { continue };
-        let Some(val) = parts.next() else { continue };
+        let Some((name, val)) = pair.trim().split_once('=') else {
+            continue;
+        };
         if name != cookie_name {
             continue;
         }
-        let mut token_parts = val.splitn(2, '.');
-        let Some(exp_str) = token_parts.next() else {
-            return false;
-        };
-        let Some(sig_hex) = token_parts.next() else {
-            return false;
+        // A malformed or expired duplicate (e.g. one set for another path) must not hide a
+        // valid cookie later in the header.
+        let Some((exp_str, sig_hex)) = val.split_once('.') else {
+            continue;
         };
         let Ok(exp_unix) = exp_str.parse::<i64>() else {
-            return false;
+            continue;
         };
         if exp_unix < Utc::now().timestamp() {
-            return false;
+            continue;
         }
-        let expected = sign_access_token(secret, page_id, slug, pw_hash, exp_unix);
-        let expected_sig = expected.split('.').nth(1).unwrap_or("");
+        let expected_sig = access_signature(secret, page_id, slug, pw_hash, exp_unix);
         if constant_time_eq(sig_hex.as_bytes(), expected_sig.as_bytes()) {
             return true;
         }
@@ -475,26 +544,35 @@ fn locked_response(page: &StatusPageRow) -> Response {
         .into_response()
 }
 
+/// Strips a pasted scheme and trailing slash and lowercases; `None` when blank.
+fn clean_domain(raw: Option<&str>) -> Option<String> {
+    let val = raw.map(str::trim).filter(|s| !s.is_empty())?;
+    Some(
+        val.trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .trim_end_matches('/')
+            .to_lowercase(),
+    )
+}
+
 fn normalize_domain(raw: Option<&str>) -> ApiResult<Option<String>> {
-    let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(cleaned) = clean_domain(raw) else {
         return Ok(None);
     };
-    let cleaned = val
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .trim_end_matches('/')
-        .to_lowercase();
     if !is_valid_hostname(&cleaned) {
         return Err(ApiError::BadRequest(
-            "Custom domain must be a hostname like status.example.com, without a path or port".into(),
+            "Custom domain must be a hostname like status.example.com, without a path, port or IP address".into(),
         ));
     }
     Ok(Some(cleaned))
 }
 
 /// DNS hostname with at least two labels; each label 1-63 chars of [a-z0-9-], no edge hyphens.
+/// IP addresses and names with an all-numeric top-level label (which resolvers and browsers
+/// may read as an IPv4 address) are rejected: they would put a status page on the server's
+/// own address or another name it answers on.
 fn is_valid_hostname(host: &str) -> bool {
-    if host.is_empty() || host.len() > 253 {
+    if host.is_empty() || host.len() > 253 || host.parse::<IpAddr>().is_ok() {
         return false;
     }
     let labels: Vec<&str> = host.split('.').collect();
@@ -506,6 +584,9 @@ fn is_valid_hostname(host: &str) -> bool {
                 && !l.ends_with('-')
                 && l.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
         })
+        && labels
+            .last()
+            .is_some_and(|tld| !tld.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Host part of the dashboard's PUBLIC_URL (lowercase, without port).
@@ -584,6 +665,35 @@ struct SectionRow {
     collapsed_by_default: bool,
 }
 
+async fn load_sections(pool: &sqlx::PgPool, page_id: Uuid) -> sqlx::Result<Vec<SectionRow>> {
+    sqlx::query_as(
+        r#"
+        SELECT id, name, sort_order, collapsible, collapsed_by_default
+        FROM status_page_sections
+        WHERE status_page_id = $1
+        ORDER BY sort_order ASC, created_at ASC
+        "#,
+    )
+    .bind(page_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// Index of the section a page monitor row belongs to. Rows that carry a section id match only
+/// that section, so two sections with the same name keep their own monitors; rows written
+/// before sections existed (no id) fall back to the name.
+fn find_section<T>(
+    sections: &[T],
+    key: impl Fn(&T) -> (Option<Uuid>, &str),
+    section_id: Option<Uuid>,
+    group_name: &str,
+) -> Option<usize> {
+    match section_id {
+        Some(id) => sections.iter().position(|s| key(s).0 == Some(id)),
+        None => sections.iter().position(|s| key(s).1 == group_name),
+    }
+}
+
 /// Escapes text for XML/HTML element content and quoted attribute values.
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -605,40 +715,62 @@ fn public_page_url(public_url: &str, slug: &str, custom_domain: Option<&str>) ->
 mod tests {
     use super::*;
 
+    fn cookie_headers(value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(COOKIE, HeaderValue::from_str(value).unwrap());
+        headers
+    }
+
     #[test]
     fn argon2_password_hash_and_cookie_roundtrip() {
-        let hash = hash_status_page_password("s3cret-pass").unwrap();
-        assert!(verify_status_page_password("s3cret-pass", &hash));
-        assert!(!verify_status_page_password("wrong-pass", &hash));
+        let hash = argon2_hash("s3cret-pass").unwrap();
+        assert!(argon2_verify("s3cret-pass", &hash));
+        assert!(!argon2_verify("wrong-pass", &hash));
 
         let page_id = Uuid::new_v4();
         let exp = Utc::now().timestamp() + 3600;
         let token = sign_access_token("signing-key", page_id, "demo", &hash, exp);
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            COOKIE,
-            HeaderValue::from_str(&format!("pg_sp_access_demo={token}")).unwrap(),
-        );
-        assert!(verify_access_cookie(
-            &headers,
-            "signing-key",
-            page_id,
-            "demo",
-            &hash
+        let headers = cookie_headers(&format!("pg_sp_access_demo={token}"));
+        assert!(verify_access_cookie(&headers, "signing-key", page_id, "demo", &hash));
+        assert!(!verify_access_cookie(&headers, "other-key", page_id, "demo", &hash));
+        assert!(!verify_access_cookie(&headers, "signing-key", Uuid::new_v4(), "demo", &hash));
+    }
+
+    #[test]
+    fn new_password_revokes_existing_cookies() {
+        let old_hash = argon2_hash("old-password").unwrap();
+        let new_hash = argon2_hash("new-password").unwrap();
+        // Every Argon2 PHC string shares its parameter prefix; only salt and digest differ.
+        assert_eq!(old_hash[..20], new_hash[..20]);
+
+        let page_id = Uuid::new_v4();
+        let exp = Utc::now().timestamp() + 3600;
+        let token = sign_access_token("signing-key", page_id, "demo", &old_hash, exp);
+        let headers = cookie_headers(&format!("pg_sp_access_demo={token}"));
+        assert!(verify_access_cookie(&headers, "signing-key", page_id, "demo", &old_hash));
+        assert!(!verify_access_cookie(&headers, "signing-key", page_id, "demo", &new_hash));
+    }
+
+    #[test]
+    fn malformed_or_expired_duplicate_cookie_does_not_hide_valid_one() {
+        let hash = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$ZGlnZXN0";
+        let page_id = Uuid::new_v4();
+        let now = Utc::now().timestamp();
+        let expired = sign_access_token("k", page_id, "demo", hash, now - 10);
+        let valid = sign_access_token("k", page_id, "demo", hash, now + 3600);
+        let headers = cookie_headers(&format!(
+            "pg_sp_access_demo=garbage; pg_sp_access_demo={expired}; pg_sp_access_demo={valid}"
         ));
-        assert!(!verify_access_cookie(
-            &headers,
-            "other-key",
-            page_id,
-            "demo",
-            &hash
-        ));
+        assert!(verify_access_cookie(&headers, "k", page_id, "demo", hash));
+        let only_expired = cookie_headers(&format!("pg_sp_access_demo={expired}"));
+        assert!(!verify_access_cookie(&only_expired, "k", page_id, "demo", hash));
     }
 
     #[test]
     fn hostname_and_slug_validation() {
         assert!(is_valid_hostname("status.example.com"));
         assert!(is_valid_hostname("a-b.example.co"));
+        assert!(is_valid_hostname("1.2.3.example.com"));
         assert!(!is_valid_hostname("status..example.com"));
         assert!(!is_valid_hostname(".example.com"));
         assert!(!is_valid_hostname("-bad.example.com"));
@@ -654,5 +786,33 @@ mod tests {
         assert!(validate_slug("").is_err());
         assert!(validate_slug(&"a".repeat(65)).is_err());
         assert_eq!(public_url_host("https://Uptime.Example.com:8443/app").as_deref(), Some("uptime.example.com"));
+    }
+
+    #[test]
+    fn ip_literal_custom_domains_are_rejected() {
+        assert!(!is_valid_hostname("10.0.0.5"));
+        assert!(!is_valid_hostname("127.0.0.1"));
+        assert!(!is_valid_hostname("::1"));
+        // Shorthand and numeric forms some resolvers still read as IPv4.
+        assert!(!is_valid_hostname("127.1"));
+        assert!(!is_valid_hostname("status.0177"));
+        assert!(normalize_domain(Some("http://192.168.1.10/")).is_err());
+        assert!(normalize_domain(Some("[::1]")).is_err());
+    }
+
+    #[test]
+    fn sections_match_by_id_before_name() {
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let sections = vec![(Some(first), "API".to_string()), (Some(second), "API".to_string())];
+        fn key(s: &(Option<Uuid>, String)) -> (Option<Uuid>, &str) {
+            (s.0, s.1.as_str())
+        }
+        assert_eq!(find_section(&sections, key, Some(second), "API"), Some(1));
+        assert_eq!(find_section(&sections, key, Some(first), "API"), Some(0));
+        // Legacy rows without a section id still land in the first section of that name.
+        assert_eq!(find_section(&sections, key, None, "API"), Some(0));
+        assert_eq!(find_section(&sections, key, Some(Uuid::new_v4()), "API"), None);
+        assert_eq!(find_section(&sections, key, None, "Web"), None);
     }
 }

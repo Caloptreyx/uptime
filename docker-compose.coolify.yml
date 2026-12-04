@@ -72,8 +72,16 @@ services:
       - WEB_DIST_DIR=/app/web
       - BOOTSTRAP_WORKER_NAME=${BOOTSTRAP_WORKER_NAME:-primary-probe}
       - BOOTSTRAP_WORKER_REGION=${BOOTSTRAP_WORKER_REGION:-local}
-      - BOOTSTRAP_WORKER_TOKEN=${SERVICE_PASSWORD_WORKERTOKEN}
+      # 64 characters: shorter worker tokens are only accepted from private networks. Coolify
+      # generates it once and hands the same value to the probe below; switching from the older
+      # SERVICE_PASSWORD_WORKERTOKEN rotates the bundled worker's token on the next deploy.
+      - BOOTSTRAP_WORKER_TOKEN=${SERVICE_PASSWORD_64_WORKERTOKEN}
+      # Without METRICS_TOKEN, /metrics answers only private-network clients (404 otherwise);
+      # METRICS_PUBLIC=true serves it to everyone.
       - METRICS_TOKEN=${METRICS_TOKEN:-}
+      - METRICS_PUBLIC=${METRICS_PUBLIC:-false}
+      # admin-orgs | all | none: who may monitor/notify private addresses through shared probes.
+      - PRIVATE_TARGETS=${PRIVATE_TARGETS:-admin-orgs}
       # Coolify's Traefik reaches the server over a private Docker network; trusting `private`
       # makes the status page lockout and sign-in rate limits see each visitor's real address.
       - TRUSTED_PROXIES=${TRUSTED_PROXIES:-private}
@@ -97,7 +105,7 @@ services:
         condition: service_healthy
     environment:
       - UPTIME_SERVER_URL=ws://server:4100/ws/probe
-      - UPTIME_WORKER_TOKEN=${SERVICE_PASSWORD_WORKERTOKEN}
+      - UPTIME_WORKER_TOKEN=${SERVICE_PASSWORD_64_WORKERTOKEN}
       - UPTIME_REGION=${BOOTSTRAP_WORKER_REGION:-local}
       - UPTIME_SPOOL_PATH=/data/probe.spool.jsonl
       - RUST_LOG=${RUST_LOG:-pulsegrid_probe=info}

@@ -1,9 +1,9 @@
-use crate::crypto::{generate_token, sha256_hex};
-use crate::state::AppState;
 use crate::auth::{AuthContext, OrgRole};
-use crate::repositories::ownership::{Owned, require_owned};
+use crate::crypto::{generate_token, sha256_hex};
 use crate::error::{ApiError, ApiResult};
+use crate::repositories::ownership::{Owned, require_owned};
 use crate::services::notify::{SubscriberNotice, notify_status_page_subscribers};
+use crate::state::AppState;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
@@ -86,7 +86,10 @@ pub async fn list_alertmanager_integrations(
     .fetch_all(&state.pool)
     .await?;
 
-    let webhook_url = format!("{}/api/v1/integrations/alertmanager/webhook", state.config.public_url);
+    let webhook_url = format!(
+        "{}/api/v1/integrations/alertmanager/webhook",
+        state.config.public_url
+    );
     let out = rows
         .into_iter()
         .map(|integration| InboundIntegrationWithUrl {
@@ -177,7 +180,14 @@ pub async fn delete_alertmanager_integration(
     auth: AuthContext,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let org_id = require_owned(&state.pool, &auth, Owned::InboundIntegration, id, OrgRole::Admin).await?;
+    require_owned(
+        &state.pool,
+        &auth,
+        Owned::InboundIntegration,
+        id,
+        OrgRole::Admin,
+    )
+    .await?;
 
     sqlx::query("DELETE FROM inbound_integrations WHERE id = $1")
         .bind(id)
@@ -190,6 +200,13 @@ pub async fn delete_alertmanager_integration(
 // ---------------------------------------------------------------------------
 // Inbound Prometheus AlertManager v4 Webhook Receiver
 // ---------------------------------------------------------------------------
+
+/// Request body limit for the webhook route (AlertManager batches stay far below it).
+pub const MAX_BODY_BYTES: usize = 1024 * 1024;
+/// Alerts accepted in one request; AlertManager's `max_alerts` receiver option caps batches.
+const MAX_ALERTS_PER_REQUEST: usize = 1000;
+/// New incidents (and public notices) one request may open.
+const MAX_NEW_INCIDENTS_PER_REQUEST: usize = 100;
 
 #[derive(Debug, Deserialize)]
 pub struct AlertManagerPayload {
@@ -231,7 +248,10 @@ pub async fn ingest_alertmanager_webhook(
     let bearer = headers
         .get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")))
+        .and_then(|s| {
+            s.strip_prefix("Bearer ")
+                .or_else(|| s.strip_prefix("bearer "))
+        })
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| ApiError::Unauthorized("missing Authorization: Bearer token".into()))?;
@@ -254,25 +274,21 @@ pub async fn ingest_alertmanager_webhook(
         ));
     };
 
-    let mut created = 0u32;
+    if payload.alerts.len() > MAX_ALERTS_PER_REQUEST {
+        return Err(ApiError::PayloadTooLarge(format!(
+            "at most {MAX_ALERTS_PER_REQUEST} alerts per request; lower max_alerts in the AlertManager receiver"
+        )));
+    }
+
     let mut deduplicated = 0u32;
-    let mut resolved = 0u32;
+    let mut skipped = 0u32;
+    let mut created: Vec<(Uuid, String)> = Vec::new();
+    let mut resolved: Vec<(Uuid, String)> = Vec::new();
     let top_status = payload.status.as_deref().unwrap_or("firing");
 
     for alert in &payload.alerts {
-        let alert_status = alert
-            .status
-            .as_deref()
-            .unwrap_or(top_status)
-            .to_lowercase();
+        let alert_status = alert.status.as_deref().unwrap_or(top_status).to_lowercase();
         let fp = compute_fingerprint(alert.fingerprint.as_deref(), &alert.labels);
-        let severity = map_alert_severity(&integration.severity_map, &alert.labels);
-        let title = render_alert_title(
-            integration.title_template.as_deref(),
-            &alert.labels,
-            &alert.annotations,
-        );
-        let cause = build_alert_cause(&alert.annotations, &alert.labels, alert.generator_url.as_deref());
 
         let existing: Option<(Uuid, String, String)> = sqlx::query_as(
             r#"
@@ -289,69 +305,51 @@ pub async fn ingest_alertmanager_webhook(
         .await?;
 
         if alert_status == "resolved" {
-            if integration.auto_resolve {
-                if let Some((inc_id, inc_title, _)) = existing {
-                    let _ = sqlx::query(
-                        "UPDATE incidents SET status = 'resolved', resolved_at = NOW() WHERE id = $1",
-                    )
-                    .bind(inc_id)
-                    .execute(&state.pool)
-                    .await;
-
-                    let _ = sqlx::query(
-                        "INSERT INTO incident_updates (incident_id, status, message, author_name) VALUES ($1, 'resolved', $2, 'AlertManager')",
-                    )
-                    .bind(inc_id)
-                    .bind("Alert resolved by Prometheus AlertManager.")
-                    .execute(&state.pool)
-                    .await;
-
-                    let _ = state.events_tx.send(DashboardEvent::IncidentUpdated {
-                        org_id: integration.org_id.clone(),
-                        incident_id: inc_id,
-                        monitor_id: integration.default_monitor_id,
-                        status: "resolved".into(),
-                        title: inc_title.clone(),
-                    });
-
-                    notify_status_page_subscribers(
-                        &state.pool,
-                        &state.http,
-                        &state.config.public_url,
-                        state.config.smtp.as_ref(),
-                        SubscriberNotice {
-                            org_id: integration.org_id.clone(),
-                            status_page_id: None,
-                            monitor_id: integration.default_monitor_id,
-                            event_type: "incident.resolved".into(),
-                            incident_id: Some(inc_id),
-                            subject: format!("Incident resolved: {inc_title}"),
-                            body: "Alert resolved by Prometheus AlertManager.".into(),
-                        },
-                    )
-                    .await;
-
-                    resolved += 1;
-                }
+            if integration.auto_resolve
+                && let Some((inc_id, inc_title, _)) = existing
+            {
+                sqlx::query(
+                    "UPDATE incidents SET status = 'resolved', resolved_at = NOW(), updated_at = NOW() WHERE id = $1",
+                )
+                .bind(inc_id)
+                .execute(&state.pool)
+                .await?;
+                add_timeline_entry(
+                    &state,
+                    inc_id,
+                    "resolved",
+                    "Alert resolved by Prometheus AlertManager.",
+                )
+                .await;
+                let _ = state.events_tx.send(DashboardEvent::IncidentUpdated {
+                    org_id: integration.org_id.clone(),
+                    incident_id: inc_id,
+                    monitor_id: integration.default_monitor_id,
+                    status: "resolved".into(),
+                    title: inc_title.clone(),
+                });
+                resolved.push((inc_id, inc_title));
             }
             continue;
         }
+
+        let severity = map_alert_severity(&integration.severity_map, &alert.labels);
 
         // Firing alert
         if let Some((inc_id, existing_title, prev_sev)) = existing {
             deduplicated += 1;
             if severity_rank(&severity) > severity_rank(&prev_sev) {
-                let _ = sqlx::query("UPDATE incidents SET severity = $2 WHERE id = $1")
+                sqlx::query("UPDATE incidents SET severity = $2, updated_at = NOW() WHERE id = $1")
                     .bind(inc_id)
                     .bind(&severity)
                     .execute(&state.pool)
-                    .await;
-                let _ = sqlx::query(
-                    "INSERT INTO incident_updates (incident_id, status, message, author_name) VALUES ($1, 'investigating', $2, 'AlertManager')",
+                    .await?;
+                add_timeline_entry(
+                    &state,
+                    inc_id,
+                    "investigating",
+                    &format!("Alert severity escalated from {prev_sev} to {severity}."),
                 )
-                .bind(inc_id)
-                .bind(format!("Alert severity escalated from {prev_sev} to {severity}."))
-                .execute(&state.pool)
                 .await;
                 let _ = state.events_tx.send(DashboardEvent::IncidentUpdated {
                     org_id: integration.org_id.clone(),
@@ -361,70 +359,153 @@ pub async fn ingest_alertmanager_webhook(
                     title: existing_title,
                 });
             }
-        } else {
-            let inc_id: Uuid = sqlx::query_scalar(
-                r#"
-                INSERT INTO incidents (
-                    org_id, monitor_id, title, status, severity, cause,
-                    fingerprint, integration_id
-                )
-                VALUES ($1, $2, $3, 'investigating', $4, $5, $6, $7)
-                RETURNING id
-                "#,
-            )
-            .bind(&integration.org_id)
-            .bind(integration.default_monitor_id)
-            .bind(&title)
-            .bind(&severity)
-            .bind(&cause)
-            .bind(&fp)
-            .bind(integration.id)
-            .fetch_one(&state.pool)
-            .await?;
-
-            let _ = sqlx::query(
-                "INSERT INTO incident_updates (incident_id, status, message, author_name) VALUES ($1, 'investigating', $2, 'AlertManager')",
-            )
-            .bind(inc_id)
-            .bind(&cause)
-            .execute(&state.pool)
-            .await;
-
-            let _ = state.events_tx.send(DashboardEvent::IncidentUpdated {
-                org_id: integration.org_id.clone(),
-                incident_id: inc_id,
-                monitor_id: integration.default_monitor_id,
-                status: "investigating".into(),
-                title: title.clone(),
-            });
-
-            notify_status_page_subscribers(
-                &state.pool,
-                &state.http,
-                &state.config.public_url,
-                state.config.smtp.as_ref(),
-                SubscriberNotice {
-                    org_id: integration.org_id.clone(),
-                    status_page_id: None,
-                    monitor_id: integration.default_monitor_id,
-                    event_type: "incident.created".into(),
-                    incident_id: Some(inc_id),
-                    subject: format!("Incident: {title}"),
-                    body: cause,
-                },
-            )
-            .await;
-
-            created += 1;
+            continue;
         }
+
+        if created.len() >= MAX_NEW_INCIDENTS_PER_REQUEST {
+            // AlertManager sends every firing alert of the group again on its next interval.
+            skipped += 1;
+            continue;
+        }
+        let title = render_alert_title(
+            integration.title_template.as_deref(),
+            &alert.labels,
+            &alert.annotations,
+        );
+        let cause = build_alert_cause(
+            &alert.annotations,
+            &alert.labels,
+            alert.generator_url.as_deref(),
+        );
+
+        // `auto_created` keeps its default (TRUE) so the public page hides `cause`.
+        let inc_id: Uuid = sqlx::query_scalar(
+            r#"
+            INSERT INTO incidents (
+                org_id, monitor_id, title, status, severity, cause,
+                fingerprint, integration_id
+            )
+            VALUES ($1, $2, $3, 'investigating', $4, $5, $6, $7)
+            RETURNING id
+            "#,
+        )
+        .bind(&integration.org_id)
+        .bind(integration.default_monitor_id)
+        .bind(&title)
+        .bind(&severity)
+        .bind(&cause)
+        .bind(&fp)
+        .bind(integration.id)
+        .fetch_one(&state.pool)
+        .await?;
+
+        add_timeline_entry(&state, inc_id, "investigating", &cause).await;
+
+        let _ = state.events_tx.send(DashboardEvent::IncidentUpdated {
+            org_id: integration.org_id.clone(),
+            incident_id: inc_id,
+            monitor_id: integration.default_monitor_id,
+            status: "investigating".into(),
+            title: title.clone(),
+        });
+        created.push((inc_id, title));
+    }
+
+    for notice in subscriber_notices(
+        &integration.org_id,
+        integration.default_monitor_id,
+        &created,
+        &resolved,
+    ) {
+        notify_status_page_subscribers(&state, notice).await;
     }
 
     Ok(Json(serde_json::json!({
         "ok": true,
-        "created": created,
+        "created": created.len(),
         "deduplicated": deduplicated,
-        "resolved": resolved,
+        "resolved": resolved.len(),
+        "skipped": skipped,
     })))
+}
+
+/// Adds an entry to the incident's timeline. `created_by` stays NULL: the public page shows
+/// only entries with an author, and these carry the internal alert details.
+async fn add_timeline_entry(state: &AppState, incident_id: Uuid, status: &str, message: &str) {
+    if let Err(e) = sqlx::query(
+        "INSERT INTO incident_updates (incident_id, status, message) VALUES ($1, $2, $3)",
+    )
+    .bind(incident_id)
+    .bind(status)
+    .bind(message)
+    .execute(&state.pool)
+    .await
+    {
+        tracing::error!(incident_id = %incident_id, error = %e, "could not record AlertManager incident update");
+    }
+}
+
+const INVESTIGATING_NOTICE: &str =
+    "We are investigating an issue. Updates will follow on the status page.";
+const RESOLVED_NOTICE: &str = "This issue has been resolved.";
+
+/// Status page notices for one webhook request: one for the incidents it opened and one for
+/// those it resolved. Subscribers are anonymous, so they get the titles (already public on the
+/// page) and a generic line, never the alert's labels, annotations or Prometheus URLs.
+fn subscriber_notices(
+    org_id: &str,
+    monitor_id: Option<Uuid>,
+    created: &[(Uuid, String)],
+    resolved: &[(Uuid, String)],
+) -> Vec<SubscriberNotice> {
+    let notice = |event_type: &str, incident_id, subject: String, body: String| SubscriberNotice {
+        org_id: org_id.to_string(),
+        status_page_id: None,
+        monitor_id,
+        event_type: event_type.to_string(),
+        incident_id,
+        subject,
+        body,
+    };
+    let title_list = |incidents: &[(Uuid, String)]| {
+        incidents
+            .iter()
+            .map(|(_, title)| format!("- {title}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let mut notices = Vec::new();
+    match created {
+        [] => {}
+        [(id, title)] => notices.push(notice(
+            "incident.created",
+            Some(*id),
+            format!("Incident: {title}"),
+            INVESTIGATING_NOTICE.to_string(),
+        )),
+        many => notices.push(notice(
+            "incident.created",
+            None,
+            format!("{} new incidents", many.len()),
+            format!("{INVESTIGATING_NOTICE}\n\n{}", title_list(many)),
+        )),
+    }
+    match resolved {
+        [] => {}
+        [(id, title)] => notices.push(notice(
+            "incident.resolved",
+            Some(*id),
+            format!("Incident resolved: {title}"),
+            RESOLVED_NOTICE.to_string(),
+        )),
+        many => notices.push(notice(
+            "incident.resolved",
+            None,
+            format!("{} incidents resolved", many.len()),
+            format!("{RESOLVED_NOTICE}\n\n{}", title_list(many)),
+        )),
+    }
+    notices
 }
 
 fn severity_rank(s: &str) -> u8 {
@@ -435,10 +516,7 @@ fn severity_rank(s: &str) -> u8 {
     }
 }
 
-pub fn compute_fingerprint(
-    provided: Option<&str>,
-    labels: &BTreeMap<String, String>,
-) -> String {
+pub fn compute_fingerprint(provided: Option<&str>, labels: &BTreeMap<String, String>) -> String {
     if let Some(fp) = provided.map(str::trim).filter(|s| !s.is_empty()) {
         return fp.to_string();
     }
@@ -481,7 +559,10 @@ fn lookup_placeholder<'a>(
     annotations: &'a BTreeMap<String, String>,
 ) -> Option<&'a String> {
     let key = raw.trim().trim_start_matches('.');
-    if let Some(k) = key.strip_prefix("Labels.").or_else(|| key.strip_prefix("labels.")) {
+    if let Some(k) = key
+        .strip_prefix("Labels.")
+        .or_else(|| key.strip_prefix("labels."))
+    {
         labels.get(k)
     } else if let Some(k) = key
         .strip_prefix("Annotations.")
@@ -591,7 +672,10 @@ mod tests {
             &labels,
             &annotations,
         );
-        assert_eq!(title, "[warning] HighErrorRate on checkout-api: 5xx rate above 2%");
+        assert_eq!(
+            title,
+            "[warning] HighErrorRate on checkout-api: 5xx rate above 2%"
+        );
 
         let sev = map_alert_severity(&default_severity_map(), &labels);
         assert_eq!(sev, "major");
@@ -619,7 +703,11 @@ mod tests {
             "DiskFull on db-1:9100: 95% used"
         );
         assert_eq!(
-            render_alert_title(Some("{{alertname}} in {{namespace}}"), &labels, &annotations),
+            render_alert_title(
+                Some("{{alertname}} in {{namespace}}"),
+                &labels,
+                &annotations
+            ),
             "DiskFull in"
         );
         assert_eq!(
@@ -630,5 +718,54 @@ mod tests {
             render_alert_title(Some("Broken {{alertname"), &labels, &annotations),
             "Broken {{alertname"
         );
+    }
+
+    #[test]
+    fn subscriber_notices_never_carry_alert_internals() {
+        let mut labels = BTreeMap::new();
+        labels.insert("alertname".into(), "NodeDiskFull".into());
+        labels.insert("instance".into(), "10.0.3.4:9100".into());
+        labels.insert("job".into(), "node-exporter".into());
+        let annotations = BTreeMap::new();
+        let generator = "http://prometheus.internal:9090/graph?g0.expr=disk";
+
+        // The internal cause (kept for the dashboard timeline) does hold these details.
+        let cause = build_alert_cause(&annotations, &labels, Some(generator));
+        assert!(cause.contains("10.0.3.4") && cause.contains("prometheus.internal"));
+
+        let title = render_alert_title(Some("{{alertname}}"), &labels, &annotations);
+        let first = (Uuid::new_v4(), title.clone());
+        let second = (Uuid::new_v4(), "HighErrorRate".to_string());
+        for (created, resolved) in [
+            (vec![first.clone()], vec![]),
+            (vec![first.clone(), second.clone()], vec![first.clone()]),
+            (vec![], vec![first.clone(), second.clone()]),
+        ] {
+            let notices = subscriber_notices("org_1", None, &created, &resolved);
+            assert_eq!(
+                notices.len(),
+                usize::from(!created.is_empty()) + usize::from(!resolved.is_empty())
+            );
+            for n in &notices {
+                for leaked in [
+                    "10.0.3.4",
+                    "node-exporter",
+                    "prometheus.internal",
+                    "instance=",
+                    "Source:",
+                ] {
+                    assert!(
+                        !n.body.contains(leaked) && !n.subject.contains(leaked),
+                        "{leaked} in {n:?}"
+                    );
+                }
+                assert!(n.body.contains(&title) || n.subject.contains(&title));
+            }
+        }
+
+        let batched = subscriber_notices("org_1", None, &[first.clone(), second], &[]);
+        assert_eq!(batched[0].incident_id, None, "a batch is not one incident");
+        let single = subscriber_notices("org_1", None, &[first.clone()], &[]);
+        assert_eq!(single[0].incident_id, Some(first.0));
     }
 }

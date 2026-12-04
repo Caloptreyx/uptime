@@ -6,17 +6,25 @@ use clap::Parser;
 use futures_util::{SinkExt, StreamExt};
 use pulsegrid_shared::{CheckResultPayload, ProbeToServer, ServerToProbe};
 use scheduler::MonitorScheduler;
-use spool::DiskSpool;
-use std::collections::HashMap;
+use spool::{ACK_TIMEOUT, Batch, DiskSpool, InFlight};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Mutex, mpsc};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tracing::{error, info, warn};
 use uuid::Uuid;
+
+/// The probe pings the server this often; servers also send `Ping` messages.
+const PING_INTERVAL: Duration = Duration::from_secs(15);
+/// A connection that delivers no frame for this long is considered dead.
+const READ_TIMEOUT: Duration = Duration::from_secs(45);
+
+type WsSlot = Arc<Mutex<Option<mpsc::Sender<ProbeToServer>>>>;
+type SharedInFlight = Arc<Mutex<InFlight>>;
 
 #[derive(Debug, Parser)]
 #[command(name = "uptime-probe", about = "Uptime distributed monitoring probe")]
@@ -75,9 +83,7 @@ impl Args {
             .unwrap_or_else(|| PathBuf::from("./probe.spool.jsonl"));
         let max_concurrency = self
             .max_concurrency
-            .or_else(|| {
-                env_opt("PULSEGRID_MAX_CONCURRENCY").and_then(|v| v.parse::<usize>().ok())
-            })
+            .or_else(|| env_opt("PULSEGRID_MAX_CONCURRENCY").and_then(|v| v.parse::<usize>().ok()))
             .unwrap_or(64);
 
         Ok(ResolvedArgs {
@@ -107,20 +113,19 @@ async fn main() -> anyhow::Result<()> {
         "starting uptime-probe"
     );
 
-    let spool = Arc::new(DiskSpool::new(&args.spool_path));
+    let spool = Arc::new(DiskSpool::open(&args.spool_path).await);
     let (result_tx, mut result_rx) = mpsc::channel::<CheckResultPayload>(1024);
     let scheduler = Arc::new(MonitorScheduler::new(result_tx, args.max_concurrency));
 
     // Channel from collector task into active WS sender (None when disconnected -> spool to disk)
-    let ws_tx_slot: Arc<Mutex<Option<mpsc::Sender<ProbeToServer>>>> = Arc::new(Mutex::new(None));
-    let inflight_batches: Arc<Mutex<HashMap<Uuid, (usize, bool)>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let ws_tx_slot: WsSlot = Arc::new(Mutex::new(None));
+    let inflight: SharedInFlight = Arc::new(Mutex::new(InFlight::default()));
 
     // Result batching & spooling task
     {
         let spool = spool.clone();
         let ws_tx_slot = ws_tx_slot.clone();
-        let inflight = inflight_batches.clone();
+        let inflight = inflight.clone();
         tokio::spawn(async move {
             let mut buffer: Vec<CheckResultPayload> = Vec::new();
             let mut flush_tick = tokio::time::interval(Duration::from_secs(2));
@@ -150,16 +155,15 @@ async fn main() -> anyhow::Result<()> {
 
     let mut backoff = Duration::from_secs(1);
     loop {
-        match run_ws_session(
-            &args,
-            &hostname,
-            &scheduler,
-            &spool,
-            &ws_tx_slot,
-            &inflight_batches,
-        )
-        .await
-        {
+        let session =
+            run_ws_session(&args, &hostname, &scheduler, &spool, &ws_tx_slot, &inflight).await;
+        // Nothing sent on this connection will be acknowledged any more: stop routing results
+        // to it and put its unacknowledged live batches back into the spool.
+        *ws_tx_slot.lock().await = None;
+        let unacked = inflight.lock().await.take_all();
+        spool::requeue(&spool, unacked).await;
+
+        match session {
             Ok(()) => {
                 warn!("WebSocket session closed cleanly; reconnecting...");
                 backoff = Duration::from_secs(1);
@@ -170,65 +174,81 @@ async fn main() -> anyhow::Result<()> {
                 backoff = (backoff * 2).min(Duration::from_secs(30));
             }
         }
-        *ws_tx_slot.lock().await = None;
     }
 }
 
+/// Hands a batch to the connection without waiting: a stalled connection must not block the
+/// collector (and with it every monitor loop). Results that cannot be sent go to the spool.
 async fn flush_buffer(
     buffer: &mut Vec<CheckResultPayload>,
     spool: &Arc<DiskSpool>,
-    ws_tx_slot: &Arc<Mutex<Option<mpsc::Sender<ProbeToServer>>>>,
-    inflight: &Arc<Mutex<HashMap<Uuid, (usize, bool)>>>,
+    ws_tx_slot: &WsSlot,
+    inflight: &SharedInFlight,
 ) {
     let batch = std::mem::take(buffer);
     let maybe_tx = ws_tx_slot.lock().await.clone();
-    if let Some(tx) = maybe_tx {
-        let batch_id = Uuid::new_v4();
-        let len = batch.len();
-        inflight.lock().await.insert(batch_id, (len, false));
-        if tx
-            .send(ProbeToServer::Results {
-                batch_id,
-                results: batch.clone(),
-            })
-            .await
-            .is_err()
-        {
-            inflight.lock().await.remove(&batch_id);
-            let _ = spool.append(&batch).await;
+    let Some(tx) = maybe_tx else {
+        if let Err(e) = spool.append(&batch).await {
+            error!(error = %e, "failed to spool check results to disk");
         }
-    } else if let Err(e) = spool.append(&batch).await {
-        error!(error = %e, "failed to spool check results to disk");
+        return;
+    };
+    let batch_id = Uuid::new_v4();
+    inflight
+        .lock()
+        .await
+        .insert(batch_id, Batch::Live(batch.clone()), Instant::now());
+    if let Err(e) = tx.try_send(ProbeToServer::Results {
+        batch_id,
+        results: batch,
+    }) {
+        if matches!(e, TrySendError::Full(_)) {
+            warn!("connection is not keeping up; spooling results");
+        }
+        let unsent = inflight.lock().await.ack(batch_id);
+        spool::requeue(spool, unsent.into_iter().collect()).await;
     }
 }
 
-async fn drain_spool_once(
-    spool: &Arc<DiskSpool>,
-    ws_tx_slot: &Arc<Mutex<Option<mpsc::Sender<ProbeToServer>>>>,
-    inflight: &Arc<Mutex<HashMap<Uuid, (usize, bool)>>>,
-) {
-    // Wait until no prior spool batch is still awaiting Ack
-    if inflight.lock().await.values().any(|(_, is_spool)| *is_spool) {
+async fn drain_spool_once(spool: &Arc<DiskSpool>, ws_tx_slot: &WsSlot, inflight: &SharedInFlight) {
+    // Batches the server did not acknowledge in time are sent again: live ones through the
+    // spool, spooled ones by the drain below.
+    let expired = inflight
+        .lock()
+        .await
+        .take_expired(Instant::now(), ACK_TIMEOUT);
+    if !expired.is_empty() {
+        warn!(
+            batches = expired.len(),
+            "result batches were not acknowledged; resending"
+        );
+        spool::requeue(spool, expired).await;
+    }
+
+    // One spool batch at a time, so a batch is never sent twice concurrently.
+    if inflight.lock().await.has_spooled() {
         return;
     }
     let maybe_tx = ws_tx_slot.lock().await.clone();
     let Some(tx) = maybe_tx else { return };
-    if let Ok(spooled) = spool.peek_batch(50).await
-        && !spooled.is_empty()
+    let spooled = spool.peek_batch(50).await;
+    if spooled.is_empty() {
+        return;
+    }
+    let batch_id = Uuid::new_v4();
+    let ids = spooled.iter().map(|r| r.id).collect();
+    inflight
+        .lock()
+        .await
+        .insert(batch_id, Batch::Spooled(ids), Instant::now());
+    if tx
+        .try_send(ProbeToServer::Results {
+            batch_id,
+            results: spooled,
+        })
+        .is_err()
     {
-        let batch_id = Uuid::new_v4();
-        let count = spooled.len();
-        inflight.lock().await.insert(batch_id, (count, true));
-        if tx
-            .send(ProbeToServer::Results {
-                batch_id,
-                results: spooled,
-            })
-            .await
-            .is_err()
-        {
-            inflight.lock().await.remove(&batch_id);
-        }
+        inflight.lock().await.ack(batch_id);
     }
 }
 
@@ -237,14 +257,12 @@ async fn run_ws_session(
     hostname: &str,
     scheduler: &Arc<MonitorScheduler>,
     spool: &Arc<DiskSpool>,
-    ws_tx_slot: &Arc<Mutex<Option<mpsc::Sender<ProbeToServer>>>>,
-    inflight: &Arc<Mutex<HashMap<Uuid, (usize, bool)>>>,
+    ws_tx_slot: &WsSlot,
+    inflight: &SharedInFlight,
 ) -> anyhow::Result<()> {
     let mut req = args.server_url.as_str().into_client_request()?;
-    req.headers_mut().insert(
-        "Authorization",
-        format!("Bearer {}", args.token).parse()?,
-    );
+    req.headers_mut()
+        .insert("Authorization", format!("Bearer {}", args.token).parse()?);
 
     let (ws_stream, _) = connect_async(req).await?;
     info!("connected to Uptime server WebSocket");
@@ -264,15 +282,26 @@ async fn run_ws_session(
 
     *ws_tx_slot.lock().await = Some(out_tx.clone());
 
+    // The writer also sends WebSocket pings; every server answers them with a pong, so the
+    // read timeout below holds even against servers that never send anything on their own.
     let writer = tokio::spawn(async move {
-        while let Some(msg) = out_rx.recv().await {
-            match serde_json::to_string(&msg) {
-                Ok(text) => {
-                    if sink.send(Message::Text(text.into())).await.is_err() {
-                        break;
+        let mut ping = tokio::time::interval(PING_INTERVAL);
+        loop {
+            let frame = tokio::select! {
+                msg = out_rx.recv() => {
+                    let Some(msg) = msg else { break };
+                    match serde_json::to_string(&msg) {
+                        Ok(text) => Message::Text(text.into()),
+                        Err(e) => {
+                            error!(error = %e, "failed to serialize probe message");
+                            continue;
+                        }
                     }
                 }
-                Err(e) => error!(error = %e, "failed to serialize probe message"),
+                _ = ping.tick() => Message::Ping(Default::default()),
+            };
+            if sink.send(frame).await.is_err() {
+                break;
             }
         }
     });
@@ -294,8 +323,32 @@ async fn run_ws_session(
         }
     });
 
-    while let Some(frame) = stream.next().await {
-        match frame? {
+    let result = read_server_messages(&mut stream, &out_tx, scheduler, spool, inflight).await;
+    heartbeat_task.abort();
+    writer.abort();
+    result
+}
+
+async fn read_server_messages<S>(
+    stream: &mut S,
+    out_tx: &mpsc::Sender<ProbeToServer>,
+    scheduler: &Arc<MonitorScheduler>,
+    spool: &Arc<DiskSpool>,
+    inflight: &SharedInFlight,
+) -> anyhow::Result<()>
+where
+    S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    loop {
+        let frame = match tokio::time::timeout(READ_TIMEOUT, stream.next()).await {
+            Ok(Some(frame)) => frame?,
+            Ok(None) => return Ok(()),
+            Err(_) => anyhow::bail!(
+                "no data from server for {}s; reconnecting",
+                READ_TIMEOUT.as_secs()
+            ),
+        };
+        match frame {
             Message::Text(text) => {
                 match serde_json::from_str::<ServerToProbe>(&text) {
                     Ok(ServerToProbe::Welcome {
@@ -307,14 +360,19 @@ async fn run_ws_session(
                         info!(%worker_id, %worker_name, %region, "authenticated with server");
                     }
                     Ok(ServerToProbe::SyncAssignments { assignments }) => {
-                        info!(count = assignments.len(), "received monitor assignment sync");
+                        info!(
+                            count = assignments.len(),
+                            "received monitor assignment sync"
+                        );
                         scheduler.sync(assignments).await;
                     }
                     Ok(ServerToProbe::Ack { batch_id, .. }) => {
-                        if let Some((count, is_spool)) = inflight.lock().await.remove(&batch_id)
-                            && is_spool
+                        // Spooled results leave the spool only now; live ones were never in it.
+                        let acked = inflight.lock().await.ack(batch_id);
+                        if let Some(Batch::Spooled(ids)) = acked
+                            && let Err(e) = spool.remove(&ids).await
                         {
-                            let _ = spool.ack_count(count).await;
+                            warn!(error = %e, "failed to remove acknowledged results from spool");
                         }
                     }
                     Ok(ServerToProbe::TriggerNow { monitor_id }) => {
@@ -322,17 +380,15 @@ async fn run_ws_session(
                         scheduler.trigger_now(monitor_id).await;
                     }
                     Ok(ServerToProbe::Ping { ts }) => {
-                        let _ = out_tx.send(ProbeToServer::Pong { ts }).await;
+                        if out_tx.try_send(ProbeToServer::Pong { ts }).is_err() {
+                            warn!("outgoing queue full; Pong dropped");
+                        }
                     }
                     Err(e) => warn!(error = %e, "unrecognized server message"),
                 }
             }
-            Message::Close(_) => break,
+            Message::Close(_) => return Ok(()),
             _ => {}
         }
     }
-
-    heartbeat_task.abort();
-    writer.abort();
-    Ok(())
 }

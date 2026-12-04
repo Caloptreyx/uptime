@@ -1,15 +1,18 @@
-use crate::checks::SingleCheckOutcome;
+use crate::checks::egress::Egress;
+use crate::checks::{SingleCheckOutcome, days_until, read_json_capped};
 use chrono::{DateTime, Utc};
 use pulsegrid_shared::{CheckStatus, RdapConfig, TimingBreakdown};
 use std::time::{Duration, Instant};
 
 /// Queries RDAP (`rdap.org` redirector) to inspect domain expiration date, registrar, and status.
-pub async fn check_rdap(cfg: &RdapConfig, timeout: Duration) -> SingleCheckOutcome {
+pub async fn check_rdap(cfg: &RdapConfig, timeout: Duration, egress: Egress) -> SingleCheckOutcome {
     let start = Instant::now();
     let domain = cfg.domain.trim().to_lowercase();
     let url = format!("https://rdap.org/domain/{domain}");
 
-    let client = match reqwest::Client::builder()
+    // rdap.org redirects to the registry's RDAP server; restricted probes re-check each hop.
+    let client = match egress
+        .http_client(reqwest::Client::builder(), true)
         .timeout(timeout)
         .user_agent("Uptime-Probe-RDAP/1.0")
         .build()
@@ -36,12 +39,12 @@ pub async fn check_rdap(cfg: &RdapConfig, timeout: Duration) -> SingleCheckOutco
         );
     }
 
-    let json: serde_json::Value = match resp.json().await {
+    let json = match read_json_capped(resp).await {
         Ok(v) => v,
         Err(e) => {
             return SingleCheckOutcome::down(
                 start.elapsed().as_secs_f32() * 1000.0,
-                format!("RDAP JSON parse error: {e}"),
+                format!("RDAP response error: {e}"),
             );
         }
     };
@@ -79,7 +82,7 @@ pub async fn check_rdap(cfg: &RdapConfig, timeout: Duration) -> SingleCheckOutco
         }
     };
 
-    let days_remaining = (expires_at.timestamp() - Utc::now().timestamp()) / 86_400;
+    let days_remaining = days_until(expires_at.timestamp(), Utc::now().timestamp());
     let statuses: Vec<String> = json
         .get("status")
         .and_then(|s| s.as_array())

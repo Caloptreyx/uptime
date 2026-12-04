@@ -133,6 +133,93 @@ impl CheckStatus {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Scheduling limits: the single set used by create, update, config apply and import.
+// ---------------------------------------------------------------------------
+
+pub const MIN_INTERVAL_SECS: i32 = 5;
+pub const MAX_INTERVAL_SECS: i32 = 86_400;
+pub const MIN_TIMEOUT_MS: i32 = 500;
+pub const MAX_TIMEOUT_MS: i32 = 120_000;
+pub const MAX_RETRIES: i16 = 5;
+pub const MAX_QUORUM_REGIONS: i16 = 20;
+pub const MAX_CONFIRM_FAILURES: i16 = 10;
+/// Longest accepted heartbeat interval (one year).
+pub const MAX_HEARTBEAT_INTERVAL_SECS: u64 = 31_536_000;
+/// Longest accepted heartbeat grace period (one day).
+pub const MAX_HEARTBEAT_GRACE_SECS: u64 = 86_400;
+/// Longest accepted monitor tag, matching the monitor tag catalog.
+pub const MAX_TAG_LEN: usize = 48;
+/// Most tags one monitor may carry.
+pub const MAX_TAGS_PER_MONITOR: usize = 32;
+
+pub fn default_interval_secs() -> i32 {
+    60
+}
+pub fn default_timeout_ms() -> i32 {
+    10_000
+}
+pub fn default_retries() -> i16 {
+    1
+}
+pub fn default_quorum_min_regions() -> i16 {
+    1
+}
+pub fn default_confirm_failures() -> i16 {
+    2
+}
+
+pub fn clamp_interval_secs(v: i32) -> i32 {
+    v.clamp(MIN_INTERVAL_SECS, MAX_INTERVAL_SECS)
+}
+pub fn clamp_timeout_ms(v: i32) -> i32 {
+    v.clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
+}
+pub fn clamp_retries(v: i16) -> i16 {
+    v.clamp(0, MAX_RETRIES)
+}
+pub fn clamp_quorum_min_regions(v: i16) -> i16 {
+    v.clamp(1, MAX_QUORUM_REGIONS)
+}
+pub fn clamp_confirm_failures(v: i16) -> i16 {
+    v.clamp(1, MAX_CONFIRM_FAILURES)
+}
+
+/// Lowercases, trims and de-duplicates region names so they match probe regions exactly.
+pub fn normalize_regions(regions: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(regions.len());
+    for r in regions {
+        let r = r.trim().to_lowercase();
+        if !r.is_empty() && !out.contains(&r) {
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// Lowercases, trims and de-duplicates monitor tags with the same rules as the tag catalog.
+pub fn normalize_tags(tags: &[String]) -> Result<Vec<String>, ConfigValidationError> {
+    let mut out: Vec<String> = Vec::with_capacity(tags.len());
+    for t in tags {
+        let t = t.trim().to_lowercase();
+        if t.is_empty() || out.contains(&t) {
+            continue;
+        }
+        if t.chars().count() > MAX_TAG_LEN {
+            return Err(ConfigValidationError::Invalid(format!(
+                "tags must be at most {MAX_TAG_LEN} characters"
+            )));
+        }
+        out.push(t);
+    }
+    if out.len() > MAX_TAGS_PER_MONITOR {
+        return Err(ConfigValidationError::Invalid(format!(
+            "a monitor can have at most {MAX_TAGS_PER_MONITOR} tags"
+        )));
+    }
+    Ok(out)
+}
+
 fn default_http_method() -> String {
     "GET".to_string()
 }
@@ -502,9 +589,9 @@ impl MonitorConfig {
                         "at least one JSON assertion is required".into(),
                     ));
                 }
-                if c.assertions.iter().any(|a| a.path.trim().is_empty()) {
+                if c.assertions.iter().any(|a| json_path_selects_root(&a.path)) {
                     return Err(ConfigValidationError::Invalid(
-                        "every JSON assertion needs a path".into(),
+                        "every JSON assertion needs a path below the document root".into(),
                     ));
                 }
                 Ok(())
@@ -536,6 +623,11 @@ impl MonitorConfig {
                 if c.host.trim().is_empty() {
                     return Err(ConfigValidationError::Invalid("host is required".into()));
                 }
+                if c.host.trim().starts_with('-') {
+                    return Err(ConfigValidationError::Invalid(
+                        "host must not start with '-'".into(),
+                    ));
+                }
                 if c.count == 0 || c.count > 10 {
                     return Err(ConfigValidationError::Invalid(
                         "icmp count must be between 1 and 10".into(),
@@ -560,10 +652,17 @@ impl MonitorConfig {
                 Ok(())
             }
             Self::Heartbeat(c) => {
-                if c.expected_interval_secs < 10 {
-                    return Err(ConfigValidationError::Invalid(
-                        "expected_interval_secs must be >= 10".into(),
-                    ));
+                if c.expected_interval_secs < 10
+                    || c.expected_interval_secs > MAX_HEARTBEAT_INTERVAL_SECS
+                {
+                    return Err(ConfigValidationError::Invalid(format!(
+                        "expected_interval_secs must be between 10 and {MAX_HEARTBEAT_INTERVAL_SECS}"
+                    )));
+                }
+                if c.grace_secs > MAX_HEARTBEAT_GRACE_SECS {
+                    return Err(ConfigValidationError::Invalid(format!(
+                        "grace_secs must be at most {MAX_HEARTBEAT_GRACE_SECS}"
+                    )));
                 }
                 Ok(())
             }
@@ -590,7 +689,8 @@ impl MonitorConfig {
                     ));
                 }
                 let p = c.provider.trim().to_lowercase();
-                if !["auto", "statuspage", "instatus", "uptime", "pulsegrid"].contains(&p.as_str()) {
+                if !["auto", "statuspage", "instatus", "uptime", "pulsegrid"].contains(&p.as_str())
+                {
                     return Err(ConfigValidationError::Invalid(
                         "provider must be one of: auto, statuspage, instatus, uptime".into(),
                     ));
@@ -599,6 +699,16 @@ impl MonitorConfig {
             }
         }
     }
+}
+
+/// True when a JSON assertion path is empty or selects the whole document (`$`, `$.`), which
+/// would echo the entire response body back. Mirrors the probe's path lookup prefix handling.
+fn json_path_selects_root(path: &str) -> bool {
+    path.trim()
+        .trim_start_matches("$.")
+        .trim_start_matches('$')
+        .trim()
+        .is_empty()
 }
 
 fn validate_http(c: &HttpConfig) -> Result<(), ConfigValidationError> {
@@ -690,5 +800,103 @@ mod tests {
         assert!(http(Some(800)).validate().is_ok());
         assert!(http(Some(0)).validate().is_err());
         assert!(http(Some(120_001)).validate().is_err());
+    }
+
+    #[test]
+    fn clamps_schedule_to_shared_limits() {
+        assert_eq!(clamp_interval_secs(1), MIN_INTERVAL_SECS);
+        assert_eq!(clamp_interval_secs(5), 5);
+        assert_eq!(clamp_interval_secs(i32::MAX), MAX_INTERVAL_SECS);
+        assert_eq!(clamp_timeout_ms(90_000), 90_000);
+        assert_eq!(clamp_timeout_ms(0), MIN_TIMEOUT_MS);
+        assert_eq!(clamp_timeout_ms(500_000), MAX_TIMEOUT_MS);
+        assert_eq!(clamp_retries(-1), 0);
+        assert_eq!(clamp_retries(9), MAX_RETRIES);
+        assert_eq!(clamp_quorum_min_regions(0), 1);
+        assert_eq!(clamp_confirm_failures(99), MAX_CONFIRM_FAILURES);
+    }
+
+    fn json_monitor(path: &str) -> MonitorConfig {
+        MonitorConfig::HttpJson(HttpJsonConfig {
+            http: HttpConfig {
+                url: "https://example.com".into(),
+                method: "GET".into(),
+                headers: BTreeMap::new(),
+                body: None,
+                expected_status_codes: vec![200],
+                follow_redirects: true,
+                verify_tls: true,
+                degraded_latency_ms: None,
+                check_tls_expiry_days: None,
+            },
+            assertions: vec![JsonAssertion {
+                path: path.into(),
+                op: JsonAssertionOp::Exists,
+                expected: None,
+            }],
+        })
+    }
+
+    #[test]
+    fn rejects_json_paths_that_select_the_whole_document() {
+        for path in ["", " ", "$", "$.", " $. ", "$$"] {
+            assert!(json_monitor(path).validate().is_err(), "{path:?} accepted");
+        }
+        assert!(json_monitor("$.data.status").validate().is_ok());
+        assert!(json_monitor("items.0.healthy").validate().is_ok());
+    }
+
+    #[test]
+    fn caps_heartbeat_interval_and_grace() {
+        let hb = |expected_interval_secs, grace_secs| {
+            MonitorConfig::Heartbeat(HeartbeatConfig {
+                expected_interval_secs,
+                grace_secs,
+                description: None,
+            })
+        };
+        assert!(hb(60, 60).validate().is_ok());
+        assert!(
+            hb(MAX_HEARTBEAT_INTERVAL_SECS, MAX_HEARTBEAT_GRACE_SECS)
+                .validate()
+                .is_ok()
+        );
+        assert!(hb(9, 60).validate().is_err());
+        assert!(hb(u64::MAX, 60).validate().is_err());
+        assert!(hb(60, MAX_HEARTBEAT_GRACE_SECS + 1).validate().is_err());
+        assert!(hb(60, u64::MAX).validate().is_err());
+    }
+
+    #[test]
+    fn rejects_icmp_host_that_looks_like_an_option() {
+        let icmp = |host: &str| {
+            MonitorConfig::Icmp(IcmpConfig {
+                host: host.into(),
+                count: 3,
+                max_packet_loss_pct: None,
+            })
+        };
+        assert!(icmp("example.com").validate().is_ok());
+        assert!(icmp("-f").validate().is_err());
+        assert!(icmp(" -c999 example.com").validate().is_err());
+    }
+
+    #[test]
+    fn normalizes_regions_and_tags() {
+        let regions = vec![
+            " EU-West ".to_string(),
+            "eu-west".into(),
+            "".into(),
+            "US".into(),
+        ];
+        assert_eq!(normalize_regions(&regions), vec!["eu-west", "us"]);
+
+        let tags = vec!["Prod".to_string(), "prod ".into(), " ".into(), "API".into()];
+        assert_eq!(normalize_tags(&tags).unwrap(), vec!["prod", "api"]);
+        assert!(normalize_tags(&["x".repeat(MAX_TAG_LEN + 1)]).is_err());
+        let many: Vec<String> = (0..=MAX_TAGS_PER_MONITOR)
+            .map(|i| format!("t{i}"))
+            .collect();
+        assert!(normalize_tags(&many).is_err());
     }
 }

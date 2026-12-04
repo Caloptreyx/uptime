@@ -3,20 +3,11 @@
 
 use chrono::{DateTime, Utc};
 use pulsegrid_shared::{
-    DnsConfig,
-    GrpcConfig,
-    HeartbeatConfig,
-    HttpConfig,
-    HttpJsonConfig,
-    HttpKeywordConfig,
-    IcmpConfig,
-    JsonAssertion,
-    JsonAssertionOp,
-    MinecraftJavaConfig,
-    MonitorConfig,
-    SourceA2sConfig,
-    TcpConfig,
-    TlsConfig,
+    DnsConfig, GrpcConfig, HeartbeatConfig, HttpConfig, HttpJsonConfig, HttpKeywordConfig,
+    IcmpConfig, JsonAssertion, JsonAssertionOp, MAX_INTERVAL_SECS, MAX_RETRIES, MAX_TIMEOUT_MS,
+    MIN_INTERVAL_SECS, MIN_TIMEOUT_MS, MinecraftJavaConfig, MonitorConfig, SourceA2sConfig,
+    TcpConfig, TlsConfig, default_confirm_failures, default_interval_secs,
+    default_quorum_min_regions, default_retries, default_timeout_ms,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -25,15 +16,15 @@ use std::collections::{BTreeMap, HashSet};
 pub struct DeclarativeMonitorSpec {
     pub name: String,
     pub config: MonitorConfig,
-    #[serde(default = "default_interval")]
+    #[serde(default = "default_interval_secs")]
     pub interval_secs: i32,
-    #[serde(default = "default_timeout")]
+    #[serde(default = "default_timeout_ms")]
     pub timeout_ms: i32,
     #[serde(default = "default_retries")]
     pub retries: i16,
-    #[serde(default = "default_quorum")]
+    #[serde(default = "default_quorum_min_regions")]
     pub quorum_min_regions: i16,
-    #[serde(default = "default_confirm")]
+    #[serde(default = "default_confirm_failures")]
     pub confirm_failures: i16,
     #[serde(default)]
     pub assigned_regions: Vec<String>,
@@ -43,20 +34,23 @@ pub struct DeclarativeMonitorSpec {
     pub paused: bool,
 }
 
-fn default_interval() -> i32 {
-    60
+/// The case-insensitive key monitors are matched by in `config/apply` and import.
+pub fn name_key(name: &str) -> String {
+    name.trim().to_lowercase()
 }
-fn default_timeout() -> i32 {
-    10_000
-}
-fn default_retries() -> i16 {
-    1
-}
-fn default_quorum() -> i16 {
-    1
-}
-fn default_confirm() -> i16 {
-    2
+
+/// Name keys that occur more than once, sorted. `config/apply` matches monitors by name, so it
+/// cannot tell such monitors apart.
+pub fn duplicate_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut dupes: Vec<String> = names
+        .into_iter()
+        .map(name_key)
+        .filter(|k| !seen.insert(k.clone()))
+        .collect();
+    dupes.sort();
+    dupes.dedup();
+    dupes
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -92,7 +86,9 @@ pub fn parse_imported_monitors(
                 .get("monitors")
                 .and_then(|v| v.as_array())
                 .or_else(|| payload.as_array())
-                .ok_or_else(|| "expected an Uptime JSON object with 'monitors' array".to_string())?;
+                .ok_or_else(|| {
+                    "expected an Uptime JSON object with 'monitors' array".to_string()
+                })?;
 
             for (idx, item) in list.iter().enumerate() {
                 match serde_json::from_value::<DeclarativeMonitorSpec>(item.clone()) {
@@ -177,7 +173,11 @@ pub fn parse_imported_monitors(
 }
 
 fn detect_import_format(payload: &serde_json::Value) -> Result<String, String> {
-    if payload.get("monitorList").and_then(|v| v.as_array()).is_some() {
+    if payload
+        .get("monitorList")
+        .and_then(|v| v.as_array())
+        .is_some()
+    {
         return Ok("uptime_kuma".into());
     }
     if let Some(arr) = payload.get("monitors").and_then(|v| v.as_array()) {
@@ -281,7 +281,9 @@ fn kuma_headers(item: &serde_json::Value) -> BTreeMap<String, String> {
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty());
     let is_basic = item.get("authMethod").and_then(|v| v.as_str()) == Some("basic");
-    let has_auth_header = headers.keys().any(|k| k.eq_ignore_ascii_case("authorization"));
+    let has_auth_header = headers
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("authorization"));
     if let (true, Some(user), false) = (is_basic, basic_user, has_auth_header) {
         let pass = item
             .get("basic_auth_pass")
@@ -306,19 +308,21 @@ fn convert_uptime_kuma_item(
         .get("interval")
         .and_then(|v| v.as_i64())
         .unwrap_or(60)
-        .clamp(10, 86_400) as i32;
+        .clamp(MIN_INTERVAL_SECS.into(), MAX_INTERVAL_SECS.into()) as i32;
     // Kuma stores the timeout in seconds, often as a float (e.g. 48 or 24.0).
     let timeout_ms = item
         .get("timeout")
         .and_then(|v| v.as_f64())
         .filter(|s| *s > 0.0)
-        .map(|s| ((s * 1000.0).round() as i64).clamp(1000, 60_000) as i32)
+        .map(|s| {
+            ((s * 1000.0).round() as i64).clamp(MIN_TIMEOUT_MS.into(), MAX_TIMEOUT_MS.into()) as i32
+        })
         .unwrap_or(10_000);
     let retries = item
         .get("maxretries")
         .and_then(|v| v.as_i64())
         .unwrap_or(1)
-        .clamp(0, 5) as i16;
+        .clamp(0, MAX_RETRIES.into()) as i16;
     let paused = item
         .get("active")
         .and_then(|v| v.as_bool())
@@ -346,8 +350,15 @@ fn convert_uptime_kuma_item(
                 .filter(|s| !s.is_empty())
                 .map(String::from),
             expected_status_codes: parse_status_codes(item.get("accepted_statuscodes")),
-            follow_redirects: item.get("maxredirects").and_then(|v| v.as_i64()).unwrap_or(10) > 0,
-            verify_tls: !item.get("ignoreTls").and_then(|v| v.as_bool()).unwrap_or(false),
+            follow_redirects: item
+                .get("maxredirects")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(10)
+                > 0,
+            verify_tls: !item
+                .get("ignoreTls")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
             degraded_latency_ms: None,
             check_tls_expiry_days: if item
                 .get("expiryNotification")
@@ -391,10 +402,7 @@ fn convert_uptime_kuma_item(
                 .trim_start_matches("$.")
                 .trim_start_matches('$')
                 .to_string();
-            let expected = item
-                .get("expectedValue")
-                .cloned()
-                .filter(|v| !v.is_null());
+            let expected = item.get("expectedValue").cloned().filter(|v| !v.is_null());
             let op = if expected.is_some() {
                 JsonAssertionOp::Eq
             } else {
@@ -540,7 +548,11 @@ fn convert_uptime_kuma_item(
                     .into(),
             );
         }
-        other => return Err(format!("Uptime Kuma type '{other}' is not supported for import")),
+        other => {
+            return Err(format!(
+                "Uptime Kuma type '{other}' is not supported for import"
+            ));
+        }
     };
 
     Ok(DeclarativeMonitorSpec {
@@ -573,13 +585,13 @@ fn convert_uptimekit_item(
         .or_else(|| item.get("intervalSeconds"))
         .and_then(|v| v.as_i64())
         .unwrap_or(60)
-        .clamp(10, 86_400) as i32;
+        .clamp(MIN_INTERVAL_SECS.into(), MAX_INTERVAL_SECS.into()) as i32;
     let timeout_ms = item
         .get("timeout")
         .and_then(|v| v.as_i64())
         .map(|v| if v < 200 { v * 1000 } else { v })
         .unwrap_or(10_000)
-        .clamp(500, 60_000) as i32;
+        .clamp(MIN_TIMEOUT_MS.into(), MAX_TIMEOUT_MS.into()) as i32;
     let paused = item
         .get("paused")
         .and_then(|v| v.as_bool())
@@ -750,7 +762,11 @@ fn convert_uptimekit_item(
             grace_secs: 60,
             description: None,
         }),
-        other => return Err(format!("UptimeKit type '{other}' is not supported for import")),
+        other => {
+            return Err(format!(
+                "UptimeKit type '{other}' is not supported for import"
+            ));
+        }
     };
 
     Ok(DeclarativeMonitorSpec {
@@ -778,7 +794,7 @@ pub fn skip_duplicate_names(
     let mut seen = HashSet::new();
     let mut kept = Vec::with_capacity(specs.len());
     for spec in specs {
-        let key = spec.name.trim().to_lowercase();
+        let key = name_key(&spec.name);
         let reason = if key.is_empty() {
             Some("monitor name is required")
         } else if existing_names.contains(&key) {
@@ -925,5 +941,12 @@ mod tests {
         assert_eq!(skipped.len(), 2);
         assert!(skipped[0].reason.contains("already exists"));
         assert!(skipped[1].reason.contains("same name"));
+    }
+
+    #[test]
+    fn finds_duplicate_existing_names_case_insensitively() {
+        let names = ["API", "Docs", "api ", "Web", "docs", "DOCS"];
+        assert_eq!(duplicate_names(names), vec!["api", "docs"]);
+        assert!(duplicate_names(["a", "b"]).is_empty());
     }
 }

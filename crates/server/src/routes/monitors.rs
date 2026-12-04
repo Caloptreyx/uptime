@@ -1,14 +1,36 @@
+//! Monitor CRUD, overview and on-demand checks.
+//!
+//! Roles: any org Member may read, create, update and trigger monitors (the dashboard's
+//! day-to-day editing); deleting a monitor needs Admin, like every other destructive call.
+
 use crate::auth::{AuthContext, OrgRole};
 use crate::crypto::generate_token;
-use crate::repositories::ownership::{Owned, require_owned};
 use crate::error::{ApiError, ApiResult};
+use crate::repositories::ownership::{Owned, require_owned};
+use crate::services::probe_hub::TriggerOutcome;
 use crate::state::AppState;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use chrono::{DateTime, Utc};
-use pulsegrid_shared::MonitorConfig;
+use pulsegrid_shared::{
+    MonitorConfig, MonitorType, clamp_confirm_failures, clamp_interval_secs,
+    clamp_quorum_min_regions, clamp_retries, clamp_timeout_ms, default_confirm_failures,
+    default_interval_secs, default_quorum_min_regions, default_retries, default_timeout_ms,
+    normalize_regions, normalize_tags,
+};
 use serde::{Deserialize, Serialize};
+use sqlx::PgConnection;
 use uuid::Uuid;
+
+/// Column list matching [`MonitorDto`], shared by every query that returns one.
+macro_rules! monitor_columns {
+    () => {
+        "id, org_id, name, monitor_type, config, interval_secs, timeout_ms, retries, \
+         quorum_min_regions, confirm_failures, assigned_regions, tags, group_id, status, paused, \
+         revision, heartbeat_token, last_heartbeat_at, last_checked_at, status_since, \
+         ssl_expires_at, ssl_issuer, ssl_days_remaining, created_at, updated_at"
+    };
+}
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct MonitorDto {
@@ -53,15 +75,15 @@ pub struct MonitorListItem {
 pub struct CreateMonitorRequest {
     pub name: String,
     pub config: MonitorConfig,
-    #[serde(default = "default_interval")]
+    #[serde(default = "default_interval_secs")]
     pub interval_secs: i32,
-    #[serde(default = "default_timeout")]
+    #[serde(default = "default_timeout_ms")]
     pub timeout_ms: i32,
     #[serde(default = "default_retries")]
     pub retries: i16,
-    #[serde(default = "default_quorum")]
+    #[serde(default = "default_quorum_min_regions")]
     pub quorum_min_regions: i16,
-    #[serde(default = "default_confirm")]
+    #[serde(default = "default_confirm_failures")]
     pub confirm_failures: i16,
     #[serde(default)]
     pub assigned_regions: Vec<String>,
@@ -71,22 +93,6 @@ pub struct CreateMonitorRequest {
     pub group_id: Option<Uuid>,
     #[serde(default)]
     pub channel_ids: Vec<Uuid>,
-}
-
-fn default_interval() -> i32 {
-    60
-}
-fn default_timeout() -> i32 {
-    10_000
-}
-fn default_retries() -> i16 {
-    1
-}
-fn default_quorum() -> i16 {
-    1
-}
-fn default_confirm() -> i16 {
-    2
 }
 
 #[derive(Debug, Deserialize)]
@@ -211,18 +217,11 @@ pub async fn list_monitors(
 ) -> ApiResult<Json<Vec<MonitorListItem>>> {
     let org_id = auth.active_org(OrgRole::Member)?;
 
-    let monitors: Vec<MonitorDto> = sqlx::query_as(
-        r#"
-        SELECT id, org_id, name, monitor_type, config, interval_secs, timeout_ms, retries,
-               quorum_min_regions, confirm_failures, assigned_regions, tags, group_id, status, paused,
-               revision, heartbeat_token, last_heartbeat_at, last_checked_at, status_since,
-               ssl_expires_at, ssl_issuer, ssl_days_remaining,
-               created_at, updated_at
-        FROM monitors
-        WHERE org_id = $1
-        ORDER BY created_at DESC
-        "#,
-    )
+    let monitors: Vec<MonitorDto> = sqlx::query_as(concat!(
+        "SELECT ",
+        monitor_columns!(),
+        " FROM monitors WHERE org_id = $1 ORDER BY created_at DESC"
+    ))
     .bind(&org_id)
     .fetch_all(&state.pool)
     .await?;
@@ -264,10 +263,7 @@ pub async fn list_monitors(
         .map(|m| {
             let st = stat_map.get(&m.id);
             let status_page_count = sp_map.get(&m.id).copied().unwrap_or(0);
-            let heartbeat_url = m
-                .heartbeat_token
-                .as_ref()
-                .map(|t| format!("{}/api/v1/heartbeat/{}", state.config.public_url, t));
+            let heartbeat_url = heartbeat_url(&state, m.heartbeat_token.as_deref());
             MonitorListItem {
                 uptime_24h: st.and_then(|s| s.uptime_24h),
                 avg_latency_24h: st.and_then(|s| s.avg_latency_24h),
@@ -288,71 +284,29 @@ pub async fn create_monitor(
 ) -> ApiResult<Json<MonitorListItem>> {
     let org_id = auth.active_org(OrgRole::Member)?;
 
-    if req.name.trim().is_empty() {
+    let name = req.name.trim();
+    if name.is_empty() {
         return Err(ApiError::BadRequest("monitor name is required".into()));
     }
-    req.config
-        .validate()
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let fields = MonitorFields::new(&req.config, &req.assigned_regions, &req.tags)
+        .map_err(ApiError::BadRequest)?
+        .schedule(
+            req.interval_secs,
+            req.timeout_ms,
+            req.retries,
+            req.quorum_min_regions,
+            req.confirm_failures,
+        );
     ensure_org_refs(&state.pool, &org_id, req.group_id, &req.channel_ids).await?;
 
-    let mtype = req.config.monitor_type();
-    let config_json =
-        serde_json::to_value(&req.config).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let mut tx = state.pool.begin().await?;
+    let monitor = insert_monitor(&mut tx, &org_id, name, req.group_id, false, &fields).await?;
+    insert_channels(&mut tx, monitor.id, &req.channel_ids).await?;
+    tx.commit().await?;
 
-    let heartbeat_token = if mtype.is_passive() {
-        Some(generate_token("pghb"))
-    } else {
-        None
-    };
+    state.hub.sync_org_workers(&state, &org_id).await;
 
-    let monitor: MonitorDto = sqlx::query_as(
-        r#"
-        INSERT INTO monitors (
-            org_id, name, monitor_type, config, interval_secs, timeout_ms, retries,
-            quorum_min_regions, confirm_failures, assigned_regions, tags, group_id, heartbeat_token
-        )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-        RETURNING id, org_id, name, monitor_type, config, interval_secs, timeout_ms, retries,
-                  quorum_min_regions, confirm_failures, assigned_regions, tags, group_id, status, paused,
-                  revision, heartbeat_token, last_heartbeat_at, last_checked_at, status_since,
-                  ssl_expires_at, ssl_issuer, ssl_days_remaining,
-                  created_at, updated_at
-        "#,
-    )
-    .bind(&org_id)
-    .bind(req.name.trim())
-    .bind(mtype.as_str())
-    .bind(config_json)
-    .bind(req.interval_secs.clamp(5, 86_400))
-    .bind(req.timeout_ms.clamp(500, 120_000))
-    .bind(req.retries.clamp(0, 5))
-    .bind(req.quorum_min_regions.clamp(1, 20))
-    .bind(req.confirm_failures.clamp(1, 10))
-    .bind(normalize_regions(&req.assigned_regions))
-    .bind(&req.tags)
-    .bind(req.group_id)
-    .bind(&heartbeat_token)
-    .fetch_one(&state.pool)
-    .await?;
-
-    for ch_id in req.channel_ids {
-        let _ = sqlx::query(
-            "INSERT INTO monitor_channels (monitor_id, channel_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-        )
-        .bind(monitor.id)
-        .bind(ch_id)
-        .execute(&state.pool)
-        .await;
-    }
-
-    state.hub.sync_all_workers(&state.pool).await;
-
-    let heartbeat_url = monitor
-        .heartbeat_token
-        .as_ref()
-        .map(|t| format!("{}/api/v1/heartbeat/{}", state.config.public_url, t));
-
+    let heartbeat_url = heartbeat_url(&state, monitor.heartbeat_token.as_deref());
     Ok(Json(MonitorListItem {
         monitor,
         uptime_24h: None,
@@ -460,22 +414,15 @@ pub async fn get_monitor_detail(
     Path(id): Path<Uuid>,
     Query(q): Query<DetailQuery>,
 ) -> ApiResult<Json<MonitorDetailResponse>> {
-    let monitor: MonitorDto = sqlx::query_as(
-        r#"
-        SELECT id, org_id, name, monitor_type, config, interval_secs, timeout_ms, retries,
-               quorum_min_regions, confirm_failures, assigned_regions, tags, group_id, status, paused,
-               revision, heartbeat_token, last_heartbeat_at, last_checked_at, status_since,
-               ssl_expires_at, ssl_issuer, ssl_days_remaining,
-               created_at, updated_at
-        FROM monitors
-        WHERE id = $1
-        "#,
-    )
+    require_owned(&state.pool, &auth, Owned::Monitor, id, OrgRole::Member).await?;
+    let monitor: MonitorDto = sqlx::query_as(concat!(
+        "SELECT ",
+        monitor_columns!(),
+        " FROM monitors WHERE id = $1"
+    ))
     .bind(id)
     .fetch_one(&state.pool)
     .await?;
-
-    auth.require_org_role(&monitor.org_id, OrgRole::Member)?;
 
     let regions: Vec<RegionStateDto> = sqlx::query_as(
         r#"
@@ -616,10 +563,7 @@ pub async fn get_monitor_detail(
             .fetch_all(&state.pool)
             .await?;
 
-    let heartbeat_url = monitor
-        .heartbeat_token
-        .as_ref()
-        .map(|t| format!("{}/api/v1/heartbeat/{}", state.config.public_url, t));
+    let heartbeat_url = heartbeat_url(&state, monitor.heartbeat_token.as_deref());
 
     Ok(Json(MonitorDetailResponse {
         monitor,
@@ -646,29 +590,29 @@ pub async fn update_monitor(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateMonitorRequest>,
 ) -> ApiResult<Json<MonitorDto>> {
-    let existing: MonitorDto = sqlx::query_as(
-        r#"
-        SELECT id, org_id, name, monitor_type, config, interval_secs, timeout_ms, retries,
-               quorum_min_regions, confirm_failures, assigned_regions, tags, group_id, status, paused,
-               revision, heartbeat_token, last_heartbeat_at, last_checked_at, status_since,
-               ssl_expires_at, ssl_issuer, ssl_days_remaining,
-               created_at, updated_at
-        FROM monitors
-        WHERE id = $1
-        "#,
-    )
+    let org_id = require_owned(&state.pool, &auth, Owned::Monitor, id, OrgRole::Member).await?;
+    let existing: MonitorDto = sqlx::query_as(concat!(
+        "SELECT ",
+        monitor_columns!(),
+        " FROM monitors WHERE id = $1"
+    ))
     .bind(id)
     .fetch_one(&state.pool)
     .await?;
 
-    auth.require_org_role(&existing.org_id, OrgRole::Member)?;
-
-    if req.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
+    let name = req.name.as_deref().map(str::trim);
+    if name.is_some_and(str::is_empty) {
         return Err(ApiError::BadRequest("monitor name is required".into()));
     }
+    let tags = req
+        .tags
+        .as_deref()
+        .map(normalize_tags)
+        .transpose()
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     ensure_org_refs(
         &state.pool,
-        &existing.org_id,
+        &org_id,
         req.group_id,
         req.channel_ids.as_deref().unwrap_or_default(),
     )
@@ -682,7 +626,7 @@ pub async fn update_monitor(
             serde_json::to_value(&cfg).map_err(|e| ApiError::BadRequest(e.to_string()))?,
         )
     } else {
-        (existing.monitor_type.clone(), existing.config.clone())
+        (existing.monitor_type, existing.config)
     };
 
     let next_group_id = if req.clear_group {
@@ -693,72 +637,33 @@ pub async fn update_monitor(
         existing.group_id
     };
 
-    let updated: MonitorDto = sqlx::query_as(
-        r#"
-        UPDATE monitors
-        SET name = COALESCE($2, name),
-            monitor_type = $3,
-            config = $4,
-            interval_secs = COALESCE($5, interval_secs),
-            timeout_ms = COALESCE($6, timeout_ms),
-            retries = COALESCE($7, retries),
-            quorum_min_regions = COALESCE($8, quorum_min_regions),
-            confirm_failures = COALESCE($9, confirm_failures),
-            assigned_regions = COALESCE($10, assigned_regions),
-            tags = COALESCE($11, tags),
-            group_id = $12,
-            paused = COALESCE($13, paused),
-            heartbeat_token = CASE WHEN $3 = 'heartbeat' THEN COALESCE(heartbeat_token, $14) ELSE NULL END,
-            -- Resuming a heartbeat monitor restarts its dead-man's-switch window, so a long
-            -- pause does not count as a missed ping the moment it is resumed.
-            last_heartbeat_at = CASE
-                WHEN $3 = 'heartbeat' AND paused AND $13 IS FALSE THEN NOW()
-                ELSE last_heartbeat_at
-            END,
-            revision = revision + 1,
-            updated_at = NOW()
-        WHERE id = $1
-        RETURNING id, org_id, name, monitor_type, config, interval_secs, timeout_ms, retries,
-                  quorum_min_regions, confirm_failures, assigned_regions, tags, group_id, status, paused,
-                  revision, heartbeat_token, last_heartbeat_at, last_checked_at, status_since,
-                  ssl_expires_at, ssl_issuer, ssl_days_remaining,
-                  created_at, updated_at
-        "#,
-    )
-    .bind(id)
-    .bind(req.name.as_deref().map(str::trim))
-    .bind(new_type)
-    .bind(new_config)
-    .bind(req.interval_secs.map(|v| v.clamp(5, 86_400)))
-    .bind(req.timeout_ms.map(|v| v.clamp(500, 120_000)))
-    .bind(req.retries.map(|v| v.clamp(0, 5)))
-    .bind(req.quorum_min_regions.map(|v| v.clamp(1, 20)))
-    .bind(req.confirm_failures.map(|v| v.clamp(1, 10)))
-    .bind(req.assigned_regions.as_deref().map(normalize_regions))
-    .bind(req.tags)
-    .bind(next_group_id)
-    .bind(req.paused)
-    .bind(generate_token("pghb"))
-    .fetch_one(&state.pool)
-    .await?;
+    let patch = MonitorPatch {
+        name,
+        monitor_type: &new_type,
+        config: &new_config,
+        interval_secs: req.interval_secs.map(clamp_interval_secs),
+        timeout_ms: req.timeout_ms.map(clamp_timeout_ms),
+        retries: req.retries.map(clamp_retries),
+        quorum_min_regions: req.quorum_min_regions.map(clamp_quorum_min_regions),
+        confirm_failures: req.confirm_failures.map(clamp_confirm_failures),
+        assigned_regions: req.assigned_regions.as_deref().map(normalize_regions),
+        tags,
+        group_id: Some(next_group_id),
+        paused: req.paused,
+    };
 
+    let mut tx = state.pool.begin().await?;
+    let updated = update_monitor_row(&mut tx, id, &patch).await?;
     if let Some(ch_ids) = req.channel_ids {
-        let _ = sqlx::query("DELETE FROM monitor_channels WHERE monitor_id = $1")
+        sqlx::query("DELETE FROM monitor_channels WHERE monitor_id = $1")
             .bind(id)
-            .execute(&state.pool)
-            .await;
-        for ch_id in ch_ids {
-            let _ = sqlx::query(
-                "INSERT INTO monitor_channels (monitor_id, channel_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-            )
-            .bind(id)
-            .bind(ch_id)
-            .execute(&state.pool)
-            .await;
-        }
+            .execute(&mut *tx)
+            .await?;
+        insert_channels(&mut tx, id, &ch_ids).await?;
     }
+    tx.commit().await?;
 
-    state.hub.sync_all_workers(&state.pool).await;
+    state.hub.sync_org_workers(&state, &org_id).await;
     Ok(Json(updated))
 }
 
@@ -767,32 +672,13 @@ pub async fn delete_monitor(
     auth: AuthContext,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_owned(&state.pool, &auth, Owned::Monitor, id, OrgRole::Admin).await?;
+    let org_id = require_owned(&state.pool, &auth, Owned::Monitor, id, OrgRole::Admin).await?;
 
-    // Auto incidents only ever resolve through the monitor's own checks; once it is gone they
-    // would stay open forever (monitor_id becomes NULL), so close them with a timeline note.
-    let _ = sqlx::query(
-        r#"
-        WITH closed AS (
-            UPDATE incidents
-            SET status = 'resolved', resolved_at = NOW(), last_failing_regions = '{}', updated_at = NOW()
-            WHERE monitor_id = $1 AND resolved_at IS NULL AND auto_created = TRUE
-            RETURNING id
-        )
-        INSERT INTO incident_updates (incident_id, status, message)
-        SELECT id, 'resolved', 'Resolved because the monitor was deleted.' FROM closed
-        "#,
-    )
-    .bind(id)
-    .execute(&state.pool)
-    .await;
+    let mut tx = state.pool.begin().await?;
+    delete_monitor_row(&mut tx, id).await?;
+    tx.commit().await?;
 
-    sqlx::query("DELETE FROM monitors WHERE id = $1")
-        .bind(id)
-        .execute(&state.pool)
-        .await?;
-
-    state.hub.sync_all_workers(&state.pool).await;
+    state.hub.sync_org_workers(&state, &org_id).await;
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
 
@@ -801,12 +687,12 @@ pub async fn trigger_monitor_now(
     auth: AuthContext,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let (org_id, paused, monitor_type): (String, bool, String) =
-        sqlx::query_as("SELECT org_id, paused, monitor_type FROM monitors WHERE id = $1")
+    require_owned(&state.pool, &auth, Owned::Monitor, id, OrgRole::Member).await?;
+    let (paused, monitor_type): (bool, String) =
+        sqlx::query_as("SELECT paused, monitor_type FROM monitors WHERE id = $1")
             .bind(id)
             .fetch_one(&state.pool)
             .await?;
-    auth.require_org_role(&org_id, OrgRole::Member)?;
     if paused {
         return Err(ApiError::Conflict(
             "this monitor is paused; resume it to run a check".into(),
@@ -817,20 +703,224 @@ pub async fn trigger_monitor_now(
             "heartbeat monitors are push based and cannot be checked on demand".into(),
         ));
     }
-    state.hub.trigger_now(id).await;
-    Ok(Json(serde_json::json!({ "triggered": true })))
+    match state.hub.trigger_now(&state, id).await {
+        TriggerOutcome::Sent => Ok(Json(serde_json::json!({ "triggered": true }))),
+        TriggerOutcome::NoWorker => Err(ApiError::Conflict(
+            "no connected worker is assigned to this monitor's regions".into(),
+        )),
+        TriggerOutcome::CoolingDown => Err(ApiError::TooManyRequests(
+            "a check for this monitor was just requested; try again in a few seconds".into(),
+        )),
+    }
 }
 
-/// Lowercases, trims and de-duplicates region names so they match probe regions exactly.
-fn normalize_regions(regions: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::with_capacity(regions.len());
-    for r in regions {
-        let r = r.trim().to_lowercase();
-        if !r.is_empty() && !out.contains(&r) {
-            out.push(r);
-        }
+/// The push URL shown for heartbeat monitors.
+fn heartbeat_url(state: &AppState, token: Option<&str>) -> Option<String> {
+    token.map(|t| format!("{}/api/v1/heartbeat/{t}", state.config.public_url))
+}
+
+/// Validated, normalized monitor settings, built the same way by create, config apply and
+/// import so every path stores identical values for identical input.
+pub(crate) struct MonitorFields {
+    pub monitor_type: MonitorType,
+    pub config: serde_json::Value,
+    pub interval_secs: i32,
+    pub timeout_ms: i32,
+    pub retries: i16,
+    pub quorum_min_regions: i16,
+    pub confirm_failures: i16,
+    pub assigned_regions: Vec<String>,
+    pub tags: Vec<String>,
+}
+
+impl MonitorFields {
+    /// Validates the config and normalizes regions and tags; the schedule starts at defaults.
+    pub(crate) fn new(
+        config: &MonitorConfig,
+        regions: &[String],
+        tags: &[String],
+    ) -> Result<Self, String> {
+        config.validate().map_err(|e| e.to_string())?;
+        Ok(Self {
+            monitor_type: config.monitor_type(),
+            config: serde_json::to_value(config).map_err(|e| e.to_string())?,
+            interval_secs: default_interval_secs(),
+            timeout_ms: default_timeout_ms(),
+            retries: default_retries(),
+            quorum_min_regions: default_quorum_min_regions(),
+            confirm_failures: default_confirm_failures(),
+            assigned_regions: normalize_regions(regions),
+            tags: normalize_tags(tags).map_err(|e| e.to_string())?,
+        })
     }
-    out
+
+    /// Sets the schedule, clamped to the shared limits.
+    pub(crate) fn schedule(
+        mut self,
+        interval_secs: i32,
+        timeout_ms: i32,
+        retries: i16,
+        quorum_min_regions: i16,
+        confirm_failures: i16,
+    ) -> Self {
+        self.interval_secs = clamp_interval_secs(interval_secs);
+        self.timeout_ms = clamp_timeout_ms(timeout_ms);
+        self.retries = clamp_retries(retries);
+        self.quorum_min_regions = clamp_quorum_min_regions(quorum_min_regions);
+        self.confirm_failures = clamp_confirm_failures(confirm_failures);
+        self
+    }
+}
+
+/// Inserts a monitor; heartbeat monitors get their push token here and nowhere else.
+pub(crate) async fn insert_monitor(
+    conn: &mut PgConnection,
+    org_id: &str,
+    name: &str,
+    group_id: Option<Uuid>,
+    paused: bool,
+    fields: &MonitorFields,
+) -> Result<MonitorDto, sqlx::Error> {
+    let heartbeat_token = fields
+        .monitor_type
+        .is_passive()
+        .then(|| generate_token("pghb"));
+    sqlx::query_as(concat!(
+        "INSERT INTO monitors (org_id, name, monitor_type, config, interval_secs, timeout_ms, \
+         retries, quorum_min_regions, confirm_failures, assigned_regions, tags, group_id, \
+         paused, heartbeat_token) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING ",
+        monitor_columns!()
+    ))
+    .bind(org_id)
+    .bind(name)
+    .bind(fields.monitor_type.as_str())
+    .bind(&fields.config)
+    .bind(fields.interval_secs)
+    .bind(fields.timeout_ms)
+    .bind(fields.retries)
+    .bind(fields.quorum_min_regions)
+    .bind(fields.confirm_failures)
+    .bind(&fields.assigned_regions)
+    .bind(&fields.tags)
+    .bind(group_id)
+    .bind(paused)
+    .bind(heartbeat_token)
+    .fetch_one(conn)
+    .await
+}
+
+/// A monitor update; `None` keeps the stored value. Values must already be clamped/normalized.
+pub(crate) struct MonitorPatch<'a> {
+    pub name: Option<&'a str>,
+    pub monitor_type: &'a str,
+    pub config: &'a serde_json::Value,
+    pub interval_secs: Option<i32>,
+    pub timeout_ms: Option<i32>,
+    pub retries: Option<i16>,
+    pub quorum_min_regions: Option<i16>,
+    pub confirm_failures: Option<i16>,
+    pub assigned_regions: Option<Vec<String>>,
+    pub tags: Option<Vec<String>>,
+    /// `Some(None)` clears the group.
+    pub group_id: Option<Option<Uuid>>,
+    pub paused: Option<bool>,
+}
+
+/// Updates a monitor and keeps its heartbeat state consistent: a heartbeat monitor always has
+/// a push token, and its dead-man's-switch window restarts when it becomes a heartbeat monitor
+/// or is resumed, so neither counts as a missed ping.
+pub(crate) async fn update_monitor_row(
+    conn: &mut PgConnection,
+    id: Uuid,
+    patch: &MonitorPatch<'_>,
+) -> Result<MonitorDto, sqlx::Error> {
+    let heartbeat_token =
+        (patch.monitor_type == MonitorType::Heartbeat.as_str()).then(|| generate_token("pghb"));
+    sqlx::query_as(concat!(
+        "UPDATE monitors SET name = COALESCE($2, name), monitor_type = $3, config = $4, \
+         interval_secs = COALESCE($5, interval_secs), timeout_ms = COALESCE($6, timeout_ms), \
+         retries = COALESCE($7, retries), \
+         quorum_min_regions = COALESCE($8, quorum_min_regions), \
+         confirm_failures = COALESCE($9, confirm_failures), \
+         assigned_regions = COALESCE($10, assigned_regions), tags = COALESCE($11, tags), \
+         group_id = CASE WHEN $12 THEN $13 ELSE group_id END, \
+         paused = COALESCE($14, paused), \
+         heartbeat_token = CASE WHEN $3 = 'heartbeat' THEN COALESCE(heartbeat_token, $15) ELSE NULL END, \
+         last_heartbeat_at = CASE \
+             WHEN $3 = 'heartbeat' AND (monitor_type <> 'heartbeat' OR (paused AND $14 IS FALSE)) THEN NOW() \
+             ELSE last_heartbeat_at END, \
+         revision = revision + 1, updated_at = NOW() \
+         WHERE id = $1 RETURNING ",
+        monitor_columns!()
+    ))
+    .bind(id)
+    .bind(patch.name)
+    .bind(patch.monitor_type)
+    .bind(patch.config)
+    .bind(patch.interval_secs)
+    .bind(patch.timeout_ms)
+    .bind(patch.retries)
+    .bind(patch.quorum_min_regions)
+    .bind(patch.confirm_failures)
+    .bind(&patch.assigned_regions)
+    .bind(&patch.tags)
+    .bind(patch.group_id.is_some())
+    .bind(patch.group_id.flatten())
+    .bind(patch.paused)
+    .bind(heartbeat_token)
+    .fetch_one(conn)
+    .await
+}
+
+/// Deletes a monitor. Its open auto incidents only ever resolve through the monitor's own
+/// checks and would stay open forever once it is gone (monitor_id becomes NULL), so they are
+/// closed first with a timeline note. Incidents opened by inbound integrations are left alone.
+pub(crate) async fn delete_monitor_row(
+    conn: &mut PgConnection,
+    id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        WITH closed AS (
+            UPDATE incidents
+            SET status = 'resolved', resolved_at = NOW(), last_failing_regions = '{}', updated_at = NOW()
+            WHERE monitor_id = $1 AND resolved_at IS NULL AND auto_created = TRUE
+              AND integration_id IS NULL
+            RETURNING id
+        )
+        INSERT INTO incident_updates (incident_id, status, message)
+        SELECT id, 'resolved', 'Resolved because the monitor was deleted.' FROM closed
+        "#,
+    )
+    .bind(id)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("DELETE FROM monitors WHERE id = $1")
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// Links notification channels to a monitor (ids must already be checked with `ensure_org_refs`).
+async fn insert_channels(
+    conn: &mut PgConnection,
+    monitor_id: Uuid,
+    channel_ids: &[Uuid],
+) -> Result<(), sqlx::Error> {
+    if channel_ids.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO monitor_channels (monitor_id, channel_id) \
+         SELECT $1, UNNEST($2::uuid[]) ON CONFLICT DO NOTHING",
+    )
+    .bind(monitor_id)
+    .bind(channel_ids)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// Rejects group and notification channel ids that belong to another organization (or do not

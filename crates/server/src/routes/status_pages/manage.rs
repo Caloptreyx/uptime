@@ -1,7 +1,9 @@
 //! Status page management: CRUD, monitor structure and subscriber admin.
 
 use super::*;
+use super::public::invalidate_public_status_cache;
 use crate::repositories::ownership::{Owned, require_owned};
+use std::collections::HashSet;
 
 pub async fn list_status_pages(
     State(state): State<AppState>,
@@ -9,19 +11,9 @@ pub async fn list_status_pages(
 ) -> ApiResult<Json<Vec<StatusPageDto>>> {
     let org_id = auth.active_org(OrgRole::Member)?;
 
-    let pages: Vec<StatusPageDto> = sqlx::query_as(
-        r#"
-        SELECT id, org_id, slug, title, description, custom_domain, theme,
-               layout_theme, bar_style, bar_days,
-               sections_collapsible_default, sections_collapsed_default,
-               accent_color, logo_url, favicon_url, custom_css, footer_text, hide_powered_by,
-               published, (password_hash IS NOT NULL) AS password_protected,
-               uptime_precision, created_at, updated_at
-        FROM status_pages
-        WHERE org_id = $1
-        ORDER BY created_at DESC
-        "#,
-    )
+    let pages: Vec<StatusPageDto> = sqlx::query_as(&format!(
+        "SELECT {STATUS_PAGE_DTO_COLUMNS} FROM status_pages WHERE org_id = $1 ORDER BY created_at DESC"
+    ))
     .bind(&org_id)
     .fetch_all(&state.pool)
     .await?;
@@ -59,12 +51,15 @@ pub async fn create_status_page(
     let bar_style = normalize_bar_style(&req.bar_style);
     let bar_days = normalize_bar_days(req.bar_days);
     let password_hash = match req.password.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(pw) => Some(hash_status_page_password(pw)?),
+        Some(pw) => Some(hash_status_page_password(pw).await?),
         None => None,
     };
     let uptime_precision = req.uptime_precision.clamp(0, 6);
 
-    let page: StatusPageDto = sqlx::query_as(
+    // The page and its structure are saved together: a failed structure must not leave a page
+    // behind that takes the slug.
+    let mut tx = state.pool.begin().await?;
+    let page: StatusPageDto = sqlx::query_as(&format!(
         r#"
         INSERT INTO status_pages (
             org_id, slug, title, description, custom_domain, theme,
@@ -74,14 +69,9 @@ pub async fn create_status_page(
             published, password_hash, uptime_precision
         )
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
-        RETURNING id, org_id, slug, title, description, custom_domain, theme,
-                  layout_theme, bar_style, bar_days,
-                  sections_collapsible_default, sections_collapsed_default,
-                  accent_color, logo_url, favicon_url, custom_css, footer_text, hide_powered_by,
-                  published, (password_hash IS NOT NULL) AS password_protected,
-                  uptime_precision, created_at, updated_at
-        "#,
-    )
+        RETURNING {STATUS_PAGE_DTO_COLUMNS}
+        "#
+    ))
     .bind(&org_id)
     .bind(&slug)
     .bind(title)
@@ -102,50 +92,22 @@ pub async fn create_status_page(
     .bind(req.published)
     .bind(&password_hash)
     .bind(uptime_precision)
-    .fetch_one(&state.pool)
+    .fetch_one(&mut *tx)
     .await?;
 
-    if !req.sections.is_empty() {
-        apply_structure_tx(&state.pool, page.id, &org_id, &req.sections).await?;
-    } else if !req.monitors.is_empty() {
-        // Group flat monitors into sections automatically
-        let mut grouped: Vec<(String, Vec<StatusPageSectionMonitorInput>)> = Vec::new();
-        for item in req.monitors {
-            let gname = if item.group_name.trim().is_empty() {
-                "Services".to_string()
-            } else {
-                item.group_name.trim().to_string()
-            };
-            if let Some((_, list)) = grouped.iter_mut().find(|(n, _)| n == &gname) {
-                list.push(StatusPageSectionMonitorInput {
-                    monitor_id: item.monitor_id,
-                    display_name: item.display_name,
-                    sort_order: item.sort_order,
-                });
-            } else {
-                grouped.push((
-                    gname,
-                    vec![StatusPageSectionMonitorInput {
-                        monitor_id: item.monitor_id,
-                        display_name: item.display_name,
-                        sort_order: item.sort_order,
-                    }],
-                ));
-            }
-        }
-        let sections: Vec<StatusPageSectionInput> = grouped
-            .into_iter()
-            .enumerate()
-            .map(|(idx, (name, monitors))| StatusPageSectionInput {
-                name,
-                sort_order: idx as i32,
-                collapsible: req.sections_collapsible_default,
-                collapsed_by_default: req.sections_collapsed_default,
-                monitors,
-            })
-            .collect();
-        apply_structure_tx(&state.pool, page.id, &org_id, &sections).await?;
+    let sections = if req.sections.is_empty() {
+        sections_from_flat(
+            req.monitors,
+            req.sections_collapsible_default,
+            req.sections_collapsed_default,
+        )
+    } else {
+        req.sections
+    };
+    if !sections.is_empty() {
+        apply_structure(&mut tx, page.id, &org_id, &sections).await?;
     }
+    tx.commit().await?;
 
     Ok(Json(page))
 }
@@ -156,17 +118,9 @@ pub async fn update_status_page(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateStatusPageRequest>,
 ) -> ApiResult<Json<StatusPageDto>> {
-    let existing: StatusPageRow = sqlx::query_as(
-        r#"
-        SELECT id, org_id, slug, title, description, custom_domain, theme,
-               layout_theme, bar_style, bar_days,
-               sections_collapsible_default, sections_collapsed_default,
-               accent_color, logo_url, favicon_url, custom_css, footer_text, hide_powered_by,
-               published, password_hash, uptime_precision, created_at, updated_at
-        FROM status_pages
-        WHERE id = $1
-        "#,
-    )
+    let existing: StatusPageRow = sqlx::query_as(&format!(
+        "SELECT {STATUS_PAGE_ROW_COLUMNS} FROM status_pages WHERE id = $1"
+    ))
     .bind(id)
     .fetch_one(&state.pool)
     .await?;
@@ -187,7 +141,16 @@ pub async fn update_status_page(
         }
         None => existing.description,
     };
+    // The editor sends the domain on every save; an unchanged one is kept as stored, even when
+    // it predates the current validation rules (IP addresses are no longer accepted).
+    let domain_unchanged = clean_domain(req.custom_domain.as_deref()).is_some_and(|cleaned| {
+        existing
+            .custom_domain
+            .as_deref()
+            .is_some_and(|stored| stored.eq_ignore_ascii_case(&cleaned))
+    });
     let custom_domain = match req.custom_domain.as_deref() {
+        Some(_) if domain_unchanged => existing.custom_domain,
         Some(raw) => {
             let domain = normalize_domain(Some(raw))?;
             ensure_custom_domain_available(&state, domain.as_deref(), Some(id)).await?;
@@ -217,8 +180,8 @@ pub async fn update_status_page(
     let sections_collapsed_default = req
         .sections_collapsed_default
         .unwrap_or(existing.sections_collapsed_default);
-    let accent_color = match req.accent_color {
-        Some(ref raw) => validate_accent_color(Some(raw))?,
+    let accent_color = match &req.accent_color {
+        Some(raw) => validate_accent_color(Some(raw))?,
         None => existing.accent_color,
     };
     let logo_url = match req.logo_url {
@@ -258,12 +221,12 @@ pub async fn update_status_page(
     let password_hash = if req.clear_password {
         None
     } else if let Some(pw) = req.password.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(hash_status_page_password(pw)?)
+        Some(hash_status_page_password(pw).await?)
     } else {
         existing.password_hash
     };
 
-    let updated: StatusPageDto = sqlx::query_as(
+    let updated: StatusPageDto = sqlx::query_as(&format!(
         r#"
         UPDATE status_pages
         SET title = $2,
@@ -286,14 +249,9 @@ pub async fn update_status_page(
             uptime_precision = $19,
             updated_at = NOW()
         WHERE id = $1
-        RETURNING id, org_id, slug, title, description, custom_domain, theme,
-                  layout_theme, bar_style, bar_days,
-                  sections_collapsible_default, sections_collapsed_default,
-                  accent_color, logo_url, favicon_url, custom_css, footer_text, hide_powered_by,
-                  published, (password_hash IS NOT NULL) AS password_protected,
-                  uptime_precision, created_at, updated_at
-        "#,
-    )
+        RETURNING {STATUS_PAGE_DTO_COLUMNS}
+        "#
+    ))
     .bind(id)
     .bind(&title)
     .bind(&description)
@@ -316,6 +274,7 @@ pub async fn update_status_page(
     .fetch_one(&state.pool)
     .await?;
 
+    invalidate_public_status_cache();
     Ok(Json(updated))
 }
 
@@ -331,31 +290,65 @@ struct StructureMonitorRow {
     sort_order: i32,
 }
 
-async fn apply_structure_tx(
-    pool: &sqlx::PgPool,
+/// Groups a flat monitor list (the older API shape) into sections by `group_name`, in the
+/// order each name first appears; a blank name goes to the default section.
+fn sections_from_flat(
+    monitors: Vec<StatusPageMonitorInput>,
+    collapsible: bool,
+    collapsed_by_default: bool,
+) -> Vec<StatusPageSectionInput> {
+    let mut sections: Vec<StatusPageSectionInput> = Vec::new();
+    for item in monitors {
+        let name = match item.group_name.trim() {
+            "" => default_group(),
+            n => n.to_string(),
+        };
+        let monitor = StatusPageSectionMonitorInput {
+            monitor_id: item.monitor_id,
+            display_name: item.display_name,
+            sort_order: item.sort_order,
+        };
+        match sections.iter_mut().find(|s| s.name == name) {
+            Some(section) => section.monitors.push(monitor),
+            None => sections.push(StatusPageSectionInput {
+                name,
+                sort_order: sections.len() as i32,
+                collapsible,
+                collapsed_by_default,
+                monitors: vec![monitor],
+            }),
+        }
+    }
+    sections
+}
+
+/// Replaces a page's sections and monitors inside the caller's transaction. Monitors outside
+/// `org_id` and repeats of a monitor are skipped.
+async fn apply_structure(
+    conn: &mut sqlx::PgConnection,
     page_id: Uuid,
     org_id: &str,
     sections: &[StatusPageSectionInput],
 ) -> ApiResult<()> {
-    let mut tx = pool.begin().await?;
-
     // Collect valid org monitor IDs to prevent cross-org references
-    let valid_ids: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM monitors WHERE org_id = $1")
+    let valid_ids: HashSet<Uuid> =
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM monitors WHERE org_id = $1")
             .bind(org_id)
-            .fetch_all(&mut *tx)
-            .await?;
+            .fetch_all(&mut *conn)
+            .await?
+            .into_iter()
+            .collect();
 
     sqlx::query("DELETE FROM status_page_monitors WHERE status_page_id = $1")
         .bind(page_id)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
     sqlx::query("DELETE FROM status_page_sections WHERE status_page_id = $1")
         .bind(page_id)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
 
-    let mut seen_monitors = std::collections::HashSet::new();
+    let mut seen_monitors = HashSet::new();
 
     for (sec_idx, sec) in sections.iter().enumerate() {
         let sec_name = sec.name.trim();
@@ -377,7 +370,7 @@ async fn apply_structure_tx(
         .bind(sec_idx as i32)
         .bind(sec.collapsible)
         .bind(sec.collapsed_by_default)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *conn)
         .await?;
 
         for (mon_idx, mon) in sec.monitors.iter().enumerate() {
@@ -405,12 +398,25 @@ async fn apply_structure_tx(
             .bind(sec_name)
             .bind(&display_name)
             .bind(mon_idx as i32)
-            .execute(&mut *tx)
+            .execute(&mut *conn)
             .await?;
         }
     }
 
+    Ok(())
+}
+
+/// Saves a page's structure in its own transaction and drops cached public payloads.
+async fn replace_structure(
+    state: &AppState,
+    page_id: Uuid,
+    org_id: &str,
+    sections: &[StatusPageSectionInput],
+) -> ApiResult<()> {
+    let mut tx = state.pool.begin().await?;
+    apply_structure(&mut tx, page_id, org_id, sections).await?;
     tx.commit().await?;
+    invalidate_public_status_cache();
     Ok(())
 }
 
@@ -421,17 +427,7 @@ pub async fn get_status_page_structure(
 ) -> ApiResult<Json<StatusPageStructureResponse>> {
     require_owned(&state.pool, &auth, Owned::StatusPage, id, OrgRole::Member).await?;
 
-    let section_rows: Vec<SectionRow> = sqlx::query_as(
-        r#"
-        SELECT id, name, sort_order, collapsible, collapsed_by_default
-        FROM status_page_sections
-        WHERE status_page_id = $1
-        ORDER BY sort_order ASC, created_at ASC
-        "#,
-    )
-    .bind(id)
-    .fetch_all(&state.pool)
-    .await?;
+    let section_rows = load_sections(&state.pool, id).await?;
 
     let monitor_rows: Vec<StructureMonitorRow> = sqlx::query_as(
         r#"
@@ -469,21 +465,19 @@ pub async fn get_status_page_structure(
             display_name: m.display_name,
             sort_order: m.sort_order,
         };
-        if let Some(sec) = sections
-            .iter_mut()
-            .find(|s| (m.section_id.is_some() && s.id == m.section_id) || s.name == m.group_name)
-        {
-            sec.monitors.push(dto);
-        } else {
-            let next_order = sections.len() as i32;
-            sections.push(StatusPageStructureSectionDto {
-                id: None,
-                name: m.group_name,
-                sort_order: next_order,
-                collapsible: true,
-                collapsed_by_default: false,
-                monitors: vec![dto],
-            });
+        match find_section(&sections, |s| (s.id, s.name.as_str()), m.section_id, &m.group_name) {
+            Some(idx) => sections[idx].monitors.push(dto),
+            None => {
+                let next_order = sections.len() as i32;
+                sections.push(StatusPageStructureSectionDto {
+                    id: None,
+                    name: m.group_name,
+                    sort_order: next_order,
+                    collapsible: true,
+                    collapsed_by_default: false,
+                    monitors: vec![dto],
+                });
+            }
         }
     }
 
@@ -501,7 +495,7 @@ pub async fn update_status_page_structure(
 ) -> ApiResult<Json<StatusPageStructureResponse>> {
     let org_id = require_owned(&state.pool, &auth, Owned::StatusPage, id, OrgRole::Admin).await?;
 
-    apply_structure_tx(&state.pool, id, &org_id, &req.sections).await?;
+    replace_structure(&state, id, &org_id, &req.sections).await?;
     get_status_page_structure(State(state), auth, Path(id)).await
 }
 
@@ -513,42 +507,8 @@ pub async fn update_status_page_monitors(
 ) -> ApiResult<Json<serde_json::Value>> {
     let org_id = require_owned(&state.pool, &auth, Owned::StatusPage, id, OrgRole::Admin).await?;
 
-    let mut grouped: Vec<(String, Vec<StatusPageSectionMonitorInput>)> = Vec::new();
-    for item in req.monitors {
-        let gname = if item.group_name.trim().is_empty() {
-            "Services".to_string()
-        } else {
-            item.group_name.trim().to_string()
-        };
-        if let Some((_, list)) = grouped.iter_mut().find(|(n, _)| n == &gname) {
-            list.push(StatusPageSectionMonitorInput {
-                monitor_id: item.monitor_id,
-                display_name: item.display_name,
-                sort_order: item.sort_order,
-            });
-        } else {
-            grouped.push((
-                gname,
-                vec![StatusPageSectionMonitorInput {
-                    monitor_id: item.monitor_id,
-                    display_name: item.display_name,
-                    sort_order: item.sort_order,
-                }],
-            ));
-        }
-    }
-    let sections: Vec<StatusPageSectionInput> = grouped
-        .into_iter()
-        .enumerate()
-        .map(|(idx, (name, monitors))| StatusPageSectionInput {
-            name,
-            sort_order: idx as i32,
-            collapsible: true,
-            collapsed_by_default: false,
-            monitors,
-        })
-        .collect();
-    apply_structure_tx(&state.pool, id, &org_id, &sections).await?;
+    let sections = sections_from_flat(req.monitors, true, false);
+    replace_structure(&state, id, &org_id, &sections).await?;
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -564,6 +524,7 @@ pub async fn delete_status_page(
         .bind(id)
         .execute(&state.pool)
         .await?;
+    invalidate_public_status_cache();
 
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
@@ -604,4 +565,33 @@ pub async fn delete_subscriber(
         .await?;
 
     Ok(Json(serde_json::json!({ "deleted": true })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flat(group: &str) -> StatusPageMonitorInput {
+        StatusPageMonitorInput {
+            monitor_id: Uuid::new_v4(),
+            group_name: group.into(),
+            display_name: None,
+            sort_order: 0,
+        }
+    }
+
+    #[test]
+    fn flat_monitors_group_into_sections_in_first_seen_order() {
+        let sections = sections_from_flat(
+            vec![flat("API"), flat(" "), flat("Web"), flat(" API ")],
+            false,
+            true,
+        );
+        let shape: Vec<(&str, i32, usize)> = sections
+            .iter()
+            .map(|s| (s.name.as_str(), s.sort_order, s.monitors.len()))
+            .collect();
+        assert_eq!(shape, vec![("API", 0, 2), ("Services", 1, 1), ("Web", 2, 1)]);
+        assert!(sections.iter().all(|s| !s.collapsible && s.collapsed_by_default));
+    }
 }

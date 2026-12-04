@@ -1,13 +1,16 @@
 //! Monitor groups and colored tags.
+//!
+//! Roles: Members create, rename and re-parent groups and tags; deleting either needs Admin.
 
 use crate::auth::{AuthContext, OrgRole};
-use crate::repositories::ownership::{Owned, require_owned};
 use crate::error::{ApiError, ApiResult};
+use crate::repositories::ownership::{Owned, require_owned};
 use crate::state::AppState;
 use axum::Json;
 use axum::extract::{Path, State};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 // ---------------------------------------------------------------------------
@@ -141,18 +144,14 @@ pub async fn update_group(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateGroupRequest>,
 ) -> ApiResult<Json<MonitorGroupDto>> {
+    let org_id =
+        require_owned(&state.pool, &auth, Owned::MonitorGroup, id, OrgRole::Member).await?;
     let existing: MonitorGroupDto = sqlx::query_as(
         "SELECT id, org_id, parent_id, name, sort_order, created_at FROM monitor_groups WHERE id = $1",
     )
     .bind(id)
     .fetch_one(&state.pool)
     .await?;
-
-    auth.require_org_role(&existing.org_id, OrgRole::Member)?;
-
-    if req.parent_id == Some(id) {
-        return Err(ApiError::BadRequest("a group cannot be its own parent".into()));
-    }
 
     let next_parent = if req.clear_parent {
         None
@@ -161,6 +160,25 @@ pub async fn update_group(
     } else {
         existing.parent_id
     };
+
+    if let (Some(pid), false) = (req.parent_id, req.clear_parent) {
+        let parents: HashMap<Uuid, Option<Uuid>> = sqlx::query_as::<_, (Uuid, Option<Uuid>)>(
+            "SELECT id, parent_id FROM monitor_groups WHERE org_id = $1",
+        )
+        .bind(&org_id)
+        .fetch_all(&state.pool)
+        .await?
+        .into_iter()
+        .collect();
+        if !parents.contains_key(&pid) {
+            return Err(ApiError::BadRequest("invalid parent_id".into()));
+        }
+        if creates_cycle(&parents, id, pid) {
+            return Err(ApiError::BadRequest(
+                "a group cannot be nested inside itself or one of its subgroups".into(),
+            ));
+        }
+    }
 
     let next_name = req
         .name
@@ -274,11 +292,60 @@ pub async fn delete_tag(
         .await?;
 
     // Also remove tag from any monitors in this org
-    let _ = sqlx::query("UPDATE monitors SET tags = array_remove(tags, $2) WHERE org_id = $1")
+    sqlx::query("UPDATE monitors SET tags = array_remove(tags, $2) WHERE org_id = $1")
         .bind(&row.0)
         .bind(&row.1)
         .execute(&state.pool)
-        .await;
+        .await?;
 
     Ok(Json(serde_json::json!({ "deleted": true })))
+}
+
+/// True when making `parent` the parent of `group` would put `group` into its own ancestry.
+/// `parents` maps every group of the organization to its parent. An ancestry chain longer
+/// than the number of groups means the stored data already loops, which is refused too.
+fn creates_cycle(parents: &HashMap<Uuid, Option<Uuid>>, group: Uuid, parent: Uuid) -> bool {
+    let mut current = Some(parent);
+    let mut steps = 0usize;
+    while let Some(id) = current {
+        if id == group || steps > parents.len() {
+            return true;
+        }
+        steps += 1;
+        current = parents.get(&id).copied().flatten();
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_group_cycles() {
+        let [a, b, c, d] = [
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        ];
+        // a <- b <- c (c's parent is b, b's parent is a); d is a root.
+        let parents: HashMap<Uuid, Option<Uuid>> =
+            [(a, None), (b, Some(a)), (c, Some(b)), (d, None)]
+                .into_iter()
+                .collect();
+
+        assert!(creates_cycle(&parents, a, a), "self parent");
+        assert!(creates_cycle(&parents, a, c), "a under its grandchild");
+        assert!(creates_cycle(&parents, b, c), "b under its child");
+        assert!(!creates_cycle(&parents, c, d));
+        assert!(!creates_cycle(&parents, d, c));
+        assert!(!creates_cycle(&parents, b, a));
+
+        // Stored data that already loops never hangs and is refused.
+        let looped: HashMap<Uuid, Option<Uuid>> = [(a, Some(b)), (b, Some(a)), (d, None)]
+            .into_iter()
+            .collect();
+        assert!(creates_cycle(&looped, d, a));
+    }
 }

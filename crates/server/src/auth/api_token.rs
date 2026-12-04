@@ -1,9 +1,12 @@
 //! Organization API tokens (`Authorization: Bearer pgk_...`).
 
+use super::{
+    API_TOKEN_SESSION_PREFIX, AuthContext, AuthSessionInfo, AuthUser, OrgMembership, OrgRole,
+    ban_in_force,
+};
 use crate::crypto::sha256_hex;
 use crate::error::ApiError;
 use crate::state::AppState;
-use super::{AuthContext, AuthSessionInfo, AuthUser, OrgMembership, OrgRole};
 use uuid::Uuid;
 
 #[derive(sqlx::FromRow)]
@@ -16,11 +19,15 @@ struct ApiTokenLookupRow {
     user_email: String,
     user_name: String,
     user_banned: Option<bool>,
+    user_ban_ends_in_future: Option<bool>,
     org_name: String,
     org_slug: String,
 }
 
-pub(super) async fn authenticate_api_token(state: &AppState, raw_token: &str) -> Result<AuthContext, ApiError> {
+pub(super) async fn authenticate_api_token(
+    state: &AppState,
+    raw_token: &str,
+) -> Result<AuthContext, ApiError> {
     let token_hash = sha256_hex(raw_token);
     let row: Option<ApiTokenLookupRow> = sqlx::query_as(
         r#"
@@ -33,6 +40,7 @@ pub(super) async fn authenticate_api_token(state: &AppState, raw_token: &str) ->
             u.email AS user_email,
             u.name AS user_name,
             u.banned AS user_banned,
+            (u."banExpires" > NOW()) AS user_ban_ends_in_future,
             o.name AS org_name,
             o.slug AS org_slug
         FROM api_tokens t
@@ -52,9 +60,11 @@ pub(super) async fn authenticate_api_token(state: &AppState, raw_token: &str) ->
     })?;
 
     let Some(row) = row else {
-        return Err(ApiError::Unauthorized("invalid or expired API token".into()));
+        return Err(ApiError::Unauthorized(
+            "invalid or expired API token".into(),
+        ));
     };
-    if row.user_banned.unwrap_or(false) {
+    if ban_in_force(row.user_banned, row.user_ban_ends_in_future) {
         return Err(ApiError::Forbidden("account suspended".into()));
     }
     // A token never outlives or outranks its creator's membership: removing someone from the
@@ -88,7 +98,7 @@ pub(super) async fn authenticate_api_token(state: &AppState, raw_token: &str) ->
             two_factor_enabled: false,
         },
         session: AuthSessionInfo {
-            id: format!("token:{}", row.id),
+            id: format!("{API_TOKEN_SESSION_PREFIX}{}", row.id),
             active_organization_id: Some(row.org_id.clone()),
         },
         memberships: vec![OrgMembership {

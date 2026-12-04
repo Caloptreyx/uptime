@@ -86,6 +86,13 @@ pub async fn create_worker(
             "region may only use letters, digits, '-', '_' and '.' (for example eu-central)".into(),
         ));
     }
+    // Heartbeat pushes are recorded under the region name `heartbeat`; a worker using it could
+    // report into that state.
+    if region.eq_ignore_ascii_case("heartbeat") {
+        return Err(ApiError::BadRequest(
+            "the region name `heartbeat` is reserved for heartbeat pushes".into(),
+        ));
+    }
 
     let target_org = if req.global {
         auth.require_server_admin()?;
@@ -160,6 +167,8 @@ pub async fn delete_worker(
         .bind(id)
         .execute(&state.pool)
         .await?;
+    // A connected session would keep receiving assignments until it next reports.
+    state.hub.disconnect(id).await;
 
     Ok(Json(serde_json::json!({ "deleted": true })))
 }

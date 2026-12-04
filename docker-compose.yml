@@ -22,7 +22,9 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-uptime}:${POSTGRES_PASSWORD:-uptime_change_me}@timescaledb:5432/${POSTGRES_DB:-uptime}
-      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-change_me_to_a_long_random_32_byte_secret_string}
+      # Unset: a fresh install generates a secret and stores it in the database; an install that
+      # already has accounts keeps the old example value and logs how to rotate it.
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-}
       BETTER_AUTH_URL: ${PUBLIC_URL:-http://localhost:4100}
       AUTH_PORT: 4101
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:4100}
@@ -67,12 +69,22 @@ services:
       SERVER_BIND: 0.0.0.0:4100
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:4100}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:4100}
-      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-change_me_to_a_long_random_32_byte_secret_string}
+      # Also keys status page unlock cookies unless STATUS_PAGE_ACCESS_SECRET is set; without a
+      # real value the server uses a random key per start.
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-}
+      STATUS_PAGE_ACCESS_SECRET: ${STATUS_PAGE_ACCESS_SECRET:-}
       WEB_DIST_DIR: /app/web
       BOOTSTRAP_WORKER_NAME: ${BOOTSTRAP_WORKER_NAME:-local-probe}
       BOOTSTRAP_WORKER_REGION: ${BOOTSTRAP_WORKER_REGION:-local}
+      # The example token is accepted only from private networks (the bundled probe below). Set a
+      # random BOOTSTRAP_WORKER_TOKEN in .env; it is shared with the probe service.
       BOOTSTRAP_WORKER_TOKEN: ${BOOTSTRAP_WORKER_TOKEN:-pgw_change_me_local_probe_token}
+      # Without METRICS_TOKEN, /metrics answers only private-network clients (404 otherwise);
+      # METRICS_PUBLIC=true serves it to everyone.
       METRICS_TOKEN: ${METRICS_TOKEN:-}
+      METRICS_PUBLIC: ${METRICS_PUBLIC:-false}
+      # admin-orgs | all | none: who may monitor/notify private addresses through shared probes.
+      PRIVATE_TARGETS: ${PRIVATE_TARGETS:-admin-orgs}
       # Proxies whose X-Forwarded-For is believed. `private` fits a reverse proxy on the same
       # host or Docker network (nginx, Caddy, Traefik); empty means "use the TCP peer address".
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-private}

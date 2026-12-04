@@ -169,11 +169,15 @@ pub async fn public_status_page_html(
 }
 
 /// `GET /`: the SPA shell, with status page metadata when the Host is a page's custom domain.
-pub async fn spa_root_html(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn spa_root_html(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    extensions: Extensions,
+) -> Response {
     let Some(index) = read_spa_index(&state).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let page = match extract_request_host(&headers, None) {
+    let page = match extract_request_host(&state, &headers, &extensions, None) {
         Some(host) => load_published_page_by_host(&state, &host).await.ok(),
         None => None,
     };

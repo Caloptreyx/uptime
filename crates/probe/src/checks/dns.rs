@@ -1,4 +1,5 @@
 use crate::checks::SingleCheckOutcome;
+use crate::checks::egress::Egress;
 use hickory_resolver::TokioResolver;
 use hickory_resolver::config::{NameServerConfig, ResolverConfig};
 use hickory_resolver::name_server::TokioConnectionProvider;
@@ -9,7 +10,7 @@ use std::net::SocketAddr;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
-pub async fn check_dns(cfg: &DnsConfig, timeout: Duration) -> SingleCheckOutcome {
+pub async fn check_dns(cfg: &DnsConfig, timeout: Duration, egress: Egress) -> SingleCheckOutcome {
     let start = Instant::now();
     let record_type = match RecordType::from_str(&cfg.record_type.to_uppercase()) {
         Ok(rt) => rt,
@@ -39,6 +40,9 @@ pub async fn check_dns(cfg: &DnsConfig, timeout: Duration) -> SingleCheckOutcome
                 );
             }
         };
+        if let Err(e) = egress.check_ip(addr.ip()) {
+            return SingleCheckOutcome::down(0.0, e);
+        }
         let mut rcfg = ResolverConfig::new();
         rcfg.add_name_server(NameServerConfig::new(addr, Protocol::Udp));
         TokioResolver::builder_with_config(rcfg, TokioConnectionProvider::default()).build()

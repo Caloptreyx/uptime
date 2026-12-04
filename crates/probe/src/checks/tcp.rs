@@ -1,4 +1,5 @@
 use crate::checks::SingleCheckOutcome;
+use crate::checks::egress::Egress;
 use pulsegrid_shared::{TcpConfig, TimingBreakdown};
 use rustls::pki_types::ServerName;
 use std::sync::Arc;
@@ -7,11 +8,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
-pub async fn check_tcp(cfg: &TcpConfig, timeout: Duration) -> SingleCheckOutcome {
+pub async fn check_tcp(cfg: &TcpConfig, timeout: Duration, egress: Egress) -> SingleCheckOutcome {
     let start = Instant::now();
-    let target = format!("{}:{}", cfg.host, cfg.port);
+    let addrs = match egress.resolve(&cfg.host, cfg.port, timeout).await {
+        Ok(a) => a,
+        Err(e) => return SingleCheckOutcome::down(start.elapsed().as_secs_f32() * 1000.0, e),
+    };
 
-    let stream = match tokio::time::timeout(timeout, TcpStream::connect(&target)).await {
+    let stream = match tokio::time::timeout(timeout, TcpStream::connect(&addrs[..])).await {
         Ok(Ok(s)) => s,
         Ok(Err(e)) => {
             return SingleCheckOutcome::down(

@@ -7,3 +7,4 @@ pub mod maintenance;
 pub mod notify;
 pub mod outbound;
 pub mod probe_hub;
+pub mod rate_limit;

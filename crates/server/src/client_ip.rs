@@ -7,8 +7,8 @@
 
 use crate::state::AppState;
 use axum::extract::{ConnectInfo, FromRequestParts};
-use axum::http::HeaderMap;
 use axum::http::request::Parts;
+use axum::http::{Extensions, HeaderMap};
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
@@ -46,11 +46,15 @@ impl Cidr {
     fn contains(&self, ip: IpAddr) -> bool {
         match (self.net, normalize(ip)) {
             (IpAddr::V4(net), IpAddr::V4(ip)) => {
-                let mask = u32::MAX.checked_shl(32 - u32::from(self.prefix)).unwrap_or(0);
+                let mask = u32::MAX
+                    .checked_shl(32 - u32::from(self.prefix))
+                    .unwrap_or(0);
                 u32::from(net) & mask == u32::from(ip) & mask
             }
             (IpAddr::V6(net), IpAddr::V6(ip)) => {
-                let mask = u128::MAX.checked_shl(128 - u32::from(self.prefix)).unwrap_or(0);
+                let mask = u128::MAX
+                    .checked_shl(128 - u32::from(self.prefix))
+                    .unwrap_or(0);
                 u128::from(net) & mask == u128::from(ip) & mask
             }
             _ => false,
@@ -110,7 +114,8 @@ impl TrustedProxies {
         self.cidrs.is_empty()
     }
 
-    fn is_trusted(&self, ip: IpAddr) -> bool {
+    /// Whether `ip` (a TCP peer or a forwarded hop) is one of the trusted proxies.
+    pub fn is_trusted(&self, ip: IpAddr) -> bool {
         self.cidrs.iter().any(|c| c.contains(ip))
     }
 
@@ -153,22 +158,44 @@ impl TrustedProxies {
     }
 }
 
-/// Extractor: the resolved client address (see [`TrustedProxies::client_ip`]). Without
-/// connection info (a server not started with `into_make_service_with_connect_info`) the peer
-/// counts as `0.0.0.0`, which is never trusted unless configured.
+/// The TCP peer of a request; `0.0.0.0` without connection info (a server not started with
+/// `into_make_service_with_connect_info`), which is never trusted unless configured.
+pub fn peer_ip(extensions: &Extensions) -> IpAddr {
+    extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ci| ci.0.ip())
+        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+}
+
+/// Extractor: the resolved client address (see [`TrustedProxies::client_ip`]) of the request's
+/// [`peer_ip`].
 #[derive(Debug, Clone, Copy)]
 pub struct ClientIp(pub IpAddr);
 
 impl FromRequestParts<AppState> for ClientIp {
     type Rejection = Infallible;
 
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
-        let peer = parts
-            .extensions
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|ci| ci.0.ip())
-            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
-        Ok(Self(state.config.trusted_proxies.client_ip(peer, &parts.headers)))
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let peer = peer_ip(&parts.extensions);
+        Ok(Self(
+            state.config.trusted_proxies.client_ip(peer, &parts.headers),
+        ))
+    }
+}
+
+/// Extractor: the TCP peer itself ([`peer_ip`]), for decisions that depend on whether the
+/// request came through a trusted proxy.
+#[derive(Debug, Clone, Copy)]
+pub struct PeerIp(pub IpAddr);
+
+impl<S: Send + Sync> FromRequestParts<S> for PeerIp {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self(peer_ip(&parts.extensions)))
     }
 }
 
@@ -240,7 +267,10 @@ mod tests {
         let (tp, _) = TrustedProxies::parse("127.0.0.1");
         let h = headers(&[("x-real-ip", "198.51.100.4")]);
         assert_eq!(tp.client_ip(ip("127.0.0.1"), &h), ip("198.51.100.4"));
-        assert_eq!(tp.client_ip(ip("127.0.0.1"), &HeaderMap::new()), ip("127.0.0.1"));
+        assert_eq!(
+            tp.client_ip(ip("127.0.0.1"), &HeaderMap::new()),
+            ip("127.0.0.1")
+        );
         assert_eq!(parse_hop("198.51.100.4:5678"), Some(ip("198.51.100.4")));
         assert_eq!(parse_hop("[2001:db8::1]:443"), Some(ip("2001:db8::1")));
         assert_eq!(parse_hop("[2001:db8::1]"), Some(ip("2001:db8::1")));

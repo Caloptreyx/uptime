@@ -26,16 +26,19 @@ pub async fn health(State(state): State<AppState>) -> (StatusCode, Json<serde_js
                 "connected_workers": state.hub.connected_count().await,
             })),
         ),
-        Ok(Err(err)) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
-                "ok": false,
-                "service": "uptime-server",
-                "database": "error",
-                "db_ms": db_ms,
-                "error": err.to_string(),
-            })),
-        ),
+        Ok(Err(err)) => {
+            // The error text can name the database host or user; it stays in the server log.
+            tracing::warn!(error = %err, "health check: database query failed");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({
+                    "ok": false,
+                    "service": "uptime-server",
+                    "database": "error",
+                    "db_ms": db_ms,
+                })),
+            )
+        }
         Err(_) => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({

@@ -668,6 +668,7 @@ export function PublicStatusPage({
   const [webhookSecret, setWebhookSecret] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [subscribedTo, setSubscribedTo] = useState<string | null>(null);
+  const [confirmPending, setConfirmPending] = useState(false);
   const [subErr, setSubErr] = useState<string | null>(null);
 
   // Theme override + system preference tracking
@@ -929,7 +930,7 @@ export function PublicStatusPage({
               subscriber_type: "email",
               email: target,
             };
-      const res = await api<{ subscribed?: boolean }>(
+      const res = await api<{ subscribed?: boolean; verification_required?: boolean }>(
         `/api/v1/public/status/${activeSlug}/subscribe`,
         {
           method: "POST",
@@ -941,6 +942,7 @@ export function PublicStatusPage({
         return;
       }
       setSubscribedTo(target);
+      setConfirmPending(res.verification_required === true);
       setEmail("");
       setWebhookUrl("");
       setWebhookSecret("");
@@ -1968,10 +1970,11 @@ export function PublicStatusPage({
             <p className="flex items-start gap-2">
               <CircleCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" style={{ color: "var(--st-up)" }} />
               <span>
-                You're subscribed.{" "}
-                {subMode === "webhook"
-                  ? `Incident events will be posted to ${subscribedTo}.`
-                  : `We'll email ${subscribedTo} about new and updated incidents.`}
+                {confirmPending
+                  ? `Check your inbox. We sent a confirmation link to ${subscribedTo}; updates start once you confirm.`
+                  : subMode === "webhook"
+                    ? `You're subscribed. Incident events will be posted to ${subscribedTo}.`
+                    : `You're subscribed. We'll email ${subscribedTo} about new and updated incidents.`}
               </span>
             </p>
             <button

@@ -2,8 +2,8 @@
 
 use crate::auth::{AuthContext, OrgRole};
 use crate::crypto::{generate_token, sha256_hex};
-use crate::repositories::ownership::{Owned, require_owned};
 use crate::error::{ApiError, ApiResult};
+use crate::repositories::ownership::{Owned, require_owned};
 use crate::state::AppState;
 use axum::Json;
 use axum::extract::{Path, State};
@@ -61,12 +61,36 @@ pub async fn list_api_tokens(
     Ok(Json(rows))
 }
 
+/// The organization role a new token carries. There is no read-only role yet: a `read` token
+/// would act as a Member, who can create monitors and trigger checks, so it is refused rather
+/// than silently granting writes.
+fn parse_token_role(raw: &str) -> Result<OrgRole, String> {
+    match raw.trim().to_lowercase().as_str() {
+        "member" => Ok(OrgRole::Member),
+        "admin" => Ok(OrgRole::Admin),
+        "owner" => Ok(OrgRole::Owner),
+        "read" => Err("read-only API tokens are not supported yet; \
+                       use member (create and edit monitors), admin or owner"
+            .into()),
+        other => Err(format!(
+            "unknown token role '{other}'; use member, admin or owner"
+        )),
+    }
+}
+
 pub async fn create_api_token(
     State(state): State<AppState>,
     auth: AuthContext,
     Json(req): Json<CreateApiTokenRequest>,
 ) -> ApiResult<Json<CreateApiTokenResponse>> {
     let org_id = auth.active_org(OrgRole::Admin)?;
+    // A leaked short-lived token must not be able to leave a permanent one behind.
+    if auth.api_token_id().is_some() {
+        return Err(ApiError::Forbidden(
+            "API tokens cannot create other API tokens; sign in to the dashboard to create one"
+                .into(),
+        ));
+    }
     // Tokens act as their creator's membership (see `authenticate_api_token`), so a server admin
     // must join the organization before issuing one for it.
     let Some(creator_role) = auth.org_role(&org_id) else {
@@ -79,16 +103,7 @@ pub async fn create_api_token(
     if name.is_empty() {
         return Err(ApiError::BadRequest("token name is required".into()));
     }
-    let role = match req.role.trim().to_lowercase().as_str() {
-        "member" | "read" => OrgRole::Member,
-        "admin" => OrgRole::Admin,
-        "owner" => OrgRole::Owner,
-        other => {
-            return Err(ApiError::BadRequest(format!(
-                "unknown token role '{other}'; use member, admin or owner"
-            )));
-        }
-    };
+    let role = parse_token_role(&req.role).map_err(ApiError::BadRequest)?;
     if role > creator_role {
         return Err(ApiError::Forbidden(format!(
             "you cannot create a token with a higher role than your own ({})",
@@ -145,4 +160,24 @@ pub async fn delete_api_token(
         .await?;
 
     Ok(Json(serde_json::json!({ "deleted": true })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_roles_parse_and_read_is_refused() {
+        assert_eq!(parse_token_role("member"), Ok(OrgRole::Member));
+        assert_eq!(parse_token_role(" Admin "), Ok(OrgRole::Admin));
+        assert_eq!(parse_token_role("OWNER"), Ok(OrgRole::Owner));
+        // `read` used to map to Member, which can create monitors and trigger checks.
+        assert!(parse_token_role("read").unwrap_err().contains("read-only"));
+        assert!(parse_token_role("Read").is_err());
+        assert!(
+            parse_token_role("superuser")
+                .unwrap_err()
+                .contains("unknown token role")
+        );
+    }
 }

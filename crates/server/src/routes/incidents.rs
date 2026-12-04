@@ -1,6 +1,7 @@
-use crate::state::AppState;
 use crate::auth::{AuthContext, OrgRole};
 use crate::error::{ApiError, ApiResult};
+use crate::repositories::ownership::{Owned, require_owned};
+use crate::state::AppState;
 use axum::Json;
 use axum::extract::{Path, State};
 use chrono::{DateTime, Utc};
@@ -94,6 +95,7 @@ pub async fn get_incident(
     auth: AuthContext,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<IncidentDetailDto>> {
+    require_owned(&state.pool, &auth, Owned::Incident, id, OrgRole::Member).await?;
     let incident: IncidentDto = sqlx::query_as(
         r#"
         SELECT id, org_id, monitor_id, title, status, severity, auto_created, cause,
@@ -105,8 +107,6 @@ pub async fn get_incident(
     .bind(id)
     .fetch_one(&state.pool)
     .await?;
-
-    auth.require_org_role(&incident.org_id, OrgRole::Member)?;
 
     let updates: Vec<IncidentUpdateDto> = sqlx::query_as(
         r#"
@@ -133,7 +133,9 @@ pub async fn create_incident(
         return Err(ApiError::BadRequest("incident title is required".into()));
     }
     if req.message.trim().is_empty() {
-        return Err(ApiError::BadRequest("the first update needs a message".into()));
+        return Err(ApiError::BadRequest(
+            "the first update needs a message".into(),
+        ));
     }
     req.status = parse_incident_status(&req.status)?;
     req.severity = parse_severity(&req.severity)?;
@@ -152,8 +154,15 @@ pub async fn create_incident(
 
     let incident: IncidentDto = sqlx::query_as(
         r#"
-        INSERT INTO incidents (org_id, monitor_id, title, status, severity, auto_created, cause, created_by, resolved_at)
-        VALUES ($1, $2, $3, $4, $5, FALSE, $6, $7, CASE WHEN $4 = 'resolved' THEN NOW() END)
+        INSERT INTO incidents (
+            org_id, monitor_id, title, status, severity, auto_created, cause, created_by,
+            acknowledged_at, resolved_at
+        )
+        VALUES (
+            $1, $2, $3, $4, $5, FALSE, $6, $7,
+            CASE WHEN $8 THEN NOW() END,
+            CASE WHEN $4 = 'resolved' THEN NOW() END
+        )
         RETURNING id, org_id, monitor_id, title, status, severity, auto_created, cause,
                   started_at, acknowledged_at, resolved_at, created_by, updated_at
         "#,
@@ -165,6 +174,7 @@ pub async fn create_incident(
     .bind(&req.severity)
     .bind(&req.message)
     .bind(&auth.user.name)
+    .bind(is_acknowledged_status(&req.status))
     .fetch_one(&state.pool)
     .await?;
 
@@ -191,10 +201,7 @@ pub async fn create_incident(
     });
 
     crate::services::notify::notify_status_page_subscribers(
-        &state.pool,
-        &state.http,
-        &state.config.public_url,
-        state.config.smtp.as_ref(),
+        &state,
         crate::services::notify::SubscriberNotice {
             org_id,
             status_page_id: None,
@@ -228,19 +235,7 @@ pub async fn update_incident(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateIncidentRequest>,
 ) -> ApiResult<Json<IncidentDto>> {
-    let existing: IncidentDto = sqlx::query_as(
-        r#"
-        SELECT id, org_id, monitor_id, title, status, severity, auto_created, cause,
-               started_at, acknowledged_at, resolved_at, created_by, updated_at
-        FROM incidents
-        WHERE id = $1
-        "#,
-    )
-    .bind(id)
-    .fetch_one(&state.pool)
-    .await?;
-
-    auth.require_org_role(&existing.org_id, OrgRole::Member)?;
+    require_owned(&state.pool, &auth, Owned::Incident, id, OrgRole::Member).await?;
 
     let new_title = req
         .title
@@ -249,11 +244,7 @@ pub async fn update_incident(
         .filter(|s| !s.is_empty())
         .map(String::from);
     let title_changed = new_title.is_some();
-    let new_severity = req
-        .severity
-        .as_deref()
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| matches!(s.as_str(), "minor" | "major" | "critical"));
+    let new_severity = req.severity.as_deref().map(parse_severity).transpose()?;
 
     let updated: IncidentDto = sqlx::query_as(
         r#"
@@ -291,22 +282,21 @@ pub async fn add_incident_update(
     Path(id): Path<Uuid>,
     Json(mut req): Json<PostIncidentUpdateRequest>,
 ) -> ApiResult<Json<IncidentUpdateDto>> {
-    let (org_id, title, monitor_id): (String, String, Option<Uuid>) =
-        sqlx::query_as("SELECT org_id, title, monitor_id FROM incidents WHERE id = $1")
+    let org_id = require_owned(&state.pool, &auth, Owned::Incident, id, OrgRole::Member).await?;
+    let (title, monitor_id): (String, Option<Uuid>) =
+        sqlx::query_as("SELECT title, monitor_id FROM incidents WHERE id = $1")
             .bind(id)
             .fetch_one(&state.pool)
             .await?;
-
-    auth.require_org_role(&org_id, OrgRole::Member)?;
     req.status = parse_incident_status(&req.status)?;
     if req.message.trim().is_empty() {
-        return Err(ApiError::BadRequest("write a message for this update".into()));
+        return Err(ApiError::BadRequest(
+            "write a message for this update".into(),
+        ));
     }
 
-    let resolved = req.status.eq_ignore_ascii_case("resolved");
-    let acked = req.status.eq_ignore_ascii_case("acknowledged")
-        || req.status.eq_ignore_ascii_case("identified")
-        || req.status.eq_ignore_ascii_case("monitoring");
+    let resolved = req.status == "resolved";
+    let acked = is_acknowledged_status(&req.status);
 
     sqlx::query(
         r#"
@@ -354,10 +344,7 @@ pub async fn add_incident_update(
     };
 
     crate::services::notify::notify_status_page_subscribers(
-        &state.pool,
-        &state.http,
-        &state.config.public_url,
-        state.config.smtp.as_ref(),
+        &state,
         crate::services::notify::SubscriberNotice {
             org_id,
             status_page_id: None,
@@ -373,8 +360,13 @@ pub async fn add_incident_update(
     Ok(Json(update))
 }
 
-const INCIDENT_STATUSES: [&str; 5] =
-    ["investigating", "acknowledged", "identified", "monitoring", "resolved"];
+const INCIDENT_STATUSES: [&str; 5] = [
+    "investigating",
+    "acknowledged",
+    "identified",
+    "monitoring",
+    "resolved",
+];
 
 /// Normalizes an incident status; unknown values would never leave "open" in the UI.
 fn parse_incident_status(raw: &str) -> ApiResult<String> {
@@ -389,13 +381,43 @@ fn parse_incident_status(raw: &str) -> ApiResult<String> {
     }
 }
 
+/// Statuses that mean someone is working on the incident; they set `acknowledged_at`.
+fn is_acknowledged_status(status: &str) -> bool {
+    matches!(status, "acknowledged" | "identified" | "monitoring")
+}
+
+const INCIDENT_SEVERITIES: [&str; 3] = ["minor", "major", "critical"];
+
+/// Normalizes a severity given by a user; unknown values are a 400, never silently dropped.
 fn parse_severity(raw: &str) -> ApiResult<String> {
     let s = raw.trim().to_lowercase();
-    if matches!(s.as_str(), "minor" | "major" | "critical") {
+    if INCIDENT_SEVERITIES.contains(&s.as_str()) {
         Ok(s)
     } else {
-        Err(ApiError::BadRequest(
-            "severity must be one of: minor, major, critical".into(),
-        ))
+        Err(ApiError::BadRequest(format!(
+            "severity must be one of: {}",
+            INCIDENT_SEVERITIES.join(", ")
+        )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn severity_and_status_validation_is_strict_and_normalizing() {
+        assert_eq!(parse_severity(" Critical ").unwrap(), "critical");
+        assert!(
+            parse_severity("sev1").is_err(),
+            "unknown severities are rejected, not ignored"
+        );
+        assert_eq!(parse_incident_status("Monitoring").unwrap(), "monitoring");
+        assert!(parse_incident_status("closed").is_err());
+        for status in ["acknowledged", "identified", "monitoring"] {
+            assert!(is_acknowledged_status(status), "{status}");
+        }
+        assert!(!is_acknowledged_status("investigating"));
+        assert!(!is_acknowledged_status("resolved"));
     }
 }

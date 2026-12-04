@@ -1,4 +1,5 @@
-use crate::checks::SingleCheckOutcome;
+use crate::checks::egress::Egress;
+use crate::checks::{SingleCheckOutcome, read_json_capped};
 use pulsegrid_shared::{CheckStatus, ExternalStatusConfig, TimingBreakdown};
 use std::time::{Duration, Instant};
 
@@ -14,9 +15,18 @@ struct ParsedFeedStatus {
 pub async fn check_external_status(
     cfg: &ExternalStatusConfig,
     timeout: Duration,
+    egress: Egress,
 ) -> SingleCheckOutcome {
     let start = Instant::now();
-    let client = match reqwest::Client::builder()
+    let url = match reqwest::Url::parse(&cfg.url) {
+        Ok(u) => u,
+        Err(e) => return SingleCheckOutcome::down(0.0, format!("invalid feed URL: {e}")),
+    };
+    if let Err(e) = egress.check_url(&url) {
+        return SingleCheckOutcome::down(0.0, e);
+    }
+    let client = match egress
+        .http_client(reqwest::Client::builder(), true)
         .timeout(timeout)
         .user_agent("Uptime-Probe/1.0")
         .build()
@@ -25,7 +35,7 @@ pub async fn check_external_status(
         Err(e) => return SingleCheckOutcome::down(0.0, format!("http client build failed: {e}")),
     };
 
-    let resp = match client.get(&cfg.url).send().await {
+    let resp = match client.get(url).send().await {
         Ok(r) => r,
         Err(e) => {
             return SingleCheckOutcome::down(
@@ -46,12 +56,11 @@ pub async fn check_external_status(
         return out;
     }
 
-    let body: serde_json::Value = match resp.json().await {
+    let body = match read_json_capped(resp).await {
         Ok(v) => v,
         Err(e) => {
             let elapsed = start.elapsed().as_secs_f32() * 1000.0;
-            let mut out =
-                SingleCheckOutcome::down(elapsed, format!("invalid JSON from status feed: {e}"));
+            let mut out = SingleCheckOutcome::down(elapsed, format!("status feed: {e}"));
             out.status_code = Some(status_code);
             return out;
         }

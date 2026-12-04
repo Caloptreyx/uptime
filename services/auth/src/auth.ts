@@ -7,6 +7,7 @@ import {
   twoFactor,
   type GenericOAuthConfig,
 } from "better-auth/plugins";
+import { randomBytes } from "node:crypto";
 import { Pool } from "pg";
 
 const databaseUrl =
@@ -26,6 +27,11 @@ function normalizeUrl(raw: string): string {
   return `https://${trimmed}`;
 }
 
+// The first of these that is set wins. The Rust server (crates/server/src/config.rs) checks
+// PUBLIC_URL before BETTER_AUTH_URL; the bundled compose files give both services the same
+// value, so the order only matters when both are set to different URLs in one environment. Both
+// orders are kept because changing either could move an existing deployment's cookie or
+// callback URLs.
 const rawBaseURLs =
   process.env.BETTER_AUTH_URL?.trim() ||
   process.env.PUBLIC_URL?.trim() ||
@@ -45,37 +51,127 @@ const parsedBaseURLs = rawBaseURLs
 
 const baseURL = parsedBaseURLs[0] || "http://localhost:4100";
 
-const configuredOrigins = (
-  process.env.CORS_ORIGINS || "http://localhost:5173,http://localhost:4100"
-)
-  .split(",")
-  .map((s) => s.trim().replace(/\/+$/, ""))
-  .filter(Boolean);
-
-for (const candidate of parsedBaseURLs) {
+/** The origin (scheme, lowercase host, port) of a URL or bare host; null when unparsable. */
+function toOrigin(raw: string): string | null {
   try {
-    const origin = new URL(candidate).origin;
-    if (
-      !configuredOrigins.some(
-        (o) => o.toLowerCase() === origin.toLowerCase(),
-      )
-    ) {
-      configuredOrigins.push(origin);
-    }
+    return new URL(normalizeUrl(raw)).origin;
   } catch {
-    // ignore malformed URL
+    return null;
+  }
+}
+
+// Entries are reduced to their origin, matching the Rust server (config.rs), so that a trailing
+// path or an uppercase host does not silently stop matching the browser's Origin header.
+const configuredOrigins: string[] = [];
+for (const candidate of [
+  ...(
+    process.env.CORS_ORIGINS || "http://localhost:5173,http://localhost:4100"
+  ).split(","),
+  ...parsedBaseURLs,
+]) {
+  if (!candidate.trim()) continue;
+  const origin = toOrigin(candidate);
+  if (origin === null || origin === "null") {
+    console.warn(`[uptime-auth] Ignoring invalid origin: ${candidate.trim()}`);
+  } else if (!configuredOrigins.includes(origin)) {
+    configuredOrigins.push(origin);
   }
 }
 
 export const trustedOrigins = configuredOrigins;
 
+/** The example value `.env.example` and older compose files shipped. */
 const PLACEHOLDER_SECRET = "change_me_to_a_long_random_32_byte_secret_string";
-const secret = process.env.BETTER_AUTH_SECRET || PLACEHOLDER_SECRET;
-if (secret === PLACEHOLDER_SECRET) {
-  console.warn(
-    "[uptime-auth] BETTER_AUTH_SECRET is unset or still the example value; set a long random secret before exposing this instance.",
-  );
+/** Where a generated secret is kept so later boots (and other replicas) reuse it. */
+const SECRET_TABLE = "uptime_auth_secret";
+
+function isPlaceholderSecret(value: string): boolean {
+  const v = value.trim();
+  return v === PLACEHOLDER_SECRET || v.toLowerCase().includes("change_me");
 }
+
+async function hasUsers(): Promise<boolean> {
+  try {
+    const { rows } = await pool.query<{ present: boolean }>(
+      'SELECT EXISTS (SELECT 1 FROM "user") AS present',
+    );
+    return Boolean(rows[0]?.present);
+  } catch (err) {
+    // 42P01 undefined_table: the auth schema is created after this module loads.
+    if (err instanceof Error && "code" in err && err.code === "42P01") {
+      return false;
+    }
+    throw err;
+  }
+}
+
+async function storedSecret(): Promise<string | undefined> {
+  const { rows } = await pool.query<{ secret: string }>(
+    `SELECT secret FROM ${SECRET_TABLE} WHERE id = 1`,
+  );
+  return rows[0]?.secret;
+}
+
+/**
+ * Better Auth signs session, OAuth state and 2FA trust cookies with this secret and encrypts
+ * TOTP secrets with it. A real BETTER_AUTH_SECRET always wins. Without one (unset or the
+ * published example value):
+ * - a fresh instance (no users yet) generates a random secret and stores it in the database,
+ *   so it survives restarts and is shared by every auth replica;
+ * - an existing instance keeps the value it has been running with, because changing it would
+ *   make stored TOTP secrets undecryptable and lock 2FA users out; it logs how to rotate.
+ */
+async function resolveSecret(): Promise<string> {
+  const configured = process.env.BETTER_AUTH_SECRET?.trim();
+  if (configured && !isPlaceholderSecret(configured)) {
+    if (configured.length < 32) {
+      console.warn(
+        "[uptime-auth] BETTER_AUTH_SECRET is shorter than 32 characters; use a long random value (openssl rand -hex 32).",
+      );
+    }
+    return configured;
+  }
+
+  await pool.query(
+    `CREATE TABLE IF NOT EXISTS ${SECRET_TABLE} (
+       id SMALLINT PRIMARY KEY CHECK (id = 1),
+       secret TEXT NOT NULL,
+       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+     )`,
+  );
+  const stored = await storedSecret();
+  if (stored) {
+    return stored;
+  }
+
+  if (await hasUsers()) {
+    console.error(
+      [
+        "[uptime-auth] SECURITY: BETTER_AUTH_SECRET is unset or still the published example value.",
+        "[uptime-auth] Anyone who knows it can forge signed cookies (for example the 2FA trust-device cookie).",
+        "[uptime-auth] It is kept for now because accounts already exist and two-factor secrets are encrypted with it.",
+        "[uptime-auth] To rotate: set BETTER_AUTH_SECRET to a new value (openssl rand -hex 32) on both the auth and",
+        "[uptime-auth] server containers and restart. All sessions end, and users with two-factor authentication",
+        "[uptime-auth] must have it reset (an admin removes their twoFactor row) and enrol again.",
+      ].join("\n"),
+    );
+    return configured || PLACEHOLDER_SECRET;
+  }
+
+  const generated = randomBytes(32).toString("hex");
+  await pool.query(
+    `INSERT INTO ${SECRET_TABLE} (id, secret) VALUES (1, $1) ON CONFLICT (id) DO NOTHING`,
+    [generated],
+  );
+  // Another replica may have won the insert; everyone uses the stored row.
+  const secret = (await storedSecret()) ?? generated;
+  console.log(
+    `[uptime-auth] BETTER_AUTH_SECRET is not set; generated a random secret and stored it in the ${SECRET_TABLE} table.`,
+  );
+  return secret;
+}
+
+const secret = await resolveSecret();
 
 export interface PublicAuthProvider {
   id: string;
@@ -237,20 +333,8 @@ export const auth = betterAuth({
     user: {
       create: {
         before: async (user) => {
-          // Promote the very first registered user to Server Admin automatically
-          const { rows } = await pool.query<{ count: string }>(
-            'SELECT COUNT(*)::text AS count FROM "user"',
-          );
-          const count = Number(rows[0]?.count ?? "0");
-          if (count === 0) {
-            return {
-              data: {
-                ...user,
-                role: "admin",
-              },
-            };
-          }
-          if (inviteOnlySignup) {
+          // The first account can always register (it becomes the server admin in `after`).
+          if (inviteOnlySignup && (await hasUsers())) {
             // Invite-only instances still let invited people create their account, so the
             // invitation link a workspace admin shares keeps working.
             const { rows: invites } = await pool.query(
@@ -270,9 +354,26 @@ export const auth = betterAuth({
           return { data: user };
         },
         after: async (user) => {
-          // Give the first user a default workspace organization automatically
+          // Runs once the new user row is committed. The very first account becomes Server
+          // Admin and gets a default workspace. Deciding here, in one transaction under an
+          // advisory lock, means two simultaneous first sign-ups cannot both become admin
+          // (a count taken before the insert could not tell them apart).
+          const client = await pool.connect();
           try {
-            const { rows } = await pool.query<{ count: string }>(
+            await client.query("BEGIN");
+            await client.query(
+              "SELECT pg_advisory_xact_lock(hashtext('uptime:first-user-bootstrap'))",
+            );
+            await client.query(
+              `UPDATE "user" u SET role = 'admin', "updatedAt" = NOW()
+               WHERE u.id = $1
+                 AND NOT EXISTS (
+                   SELECT 1 FROM "user" o
+                   WHERE o.id <> u.id AND (o."createdAt", o.id) < (u."createdAt", u.id)
+                 )`,
+              [user.id],
+            );
+            const { rows } = await client.query<{ count: string }>(
               'SELECT COUNT(*)::text AS count FROM "organization"',
             );
             const orgCount = Number(rows[0]?.count ?? "0");
@@ -280,17 +381,21 @@ export const auth = betterAuth({
               const orgId = crypto.randomUUID();
               const memberId = crypto.randomUUID();
               const slug = "default";
-              await pool.query(
+              await client.query(
                 'INSERT INTO "organization" (id, name, slug, "createdAt") VALUES ($1, $2, $3, NOW()) ON CONFLICT DO NOTHING',
                 [orgId, "Default Workspace", slug],
               );
-              await pool.query(
+              await client.query(
                 'INSERT INTO "member" (id, "organizationId", "userId", role, "createdAt") VALUES ($1, $2, $3, $4, NOW()) ON CONFLICT DO NOTHING',
                 [memberId, orgId, user.id, "owner"],
               );
             }
+            await client.query("COMMIT");
           } catch (err) {
-            console.error("Failed to bootstrap default organization:", err);
+            await client.query("ROLLBACK").catch(() => undefined);
+            console.error("Failed to bootstrap the first account:", err);
+          } finally {
+            client.release();
           }
         },
       },

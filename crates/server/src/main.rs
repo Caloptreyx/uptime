@@ -10,7 +10,6 @@ mod state;
 mod workers;
 
 use config::AppConfig;
-use crypto::sha256_hex;
 use pulsegrid_shared::DashboardEvent;
 use reqwest::Client;
 use services::outbound::Outbound;
@@ -41,29 +40,8 @@ async fn main() -> anyhow::Result<()> {
 
     info!("running TimescaleDB / PostgreSQL migrations...");
     sqlx::migrate!("./migrations").run(&pool).await?;
-    // Optional dev/single-node bootstrap global probe worker
-    if let (Some(name), Some(region), Some(token)) = (
-        &config.bootstrap_worker_name,
-        &config.bootstrap_worker_region,
-        &config.bootstrap_worker_token,
-    ) {
-        let token_hash = sha256_hex(token);
-        let token_prefix: String = token.chars().take(12).collect();
-        let _ = sqlx::query(
-            r#"
-            INSERT INTO workers (org_id, name, region, token_hash, token_prefix)
-            VALUES (NULL, $1, $2, $3, $4)
-            ON CONFLICT (token_hash) DO NOTHING
-            "#,
-        )
-        .bind(name)
-        .bind(region.to_lowercase())
-        .bind(token_hash)
-        .bind(token_prefix)
-        .execute(&pool)
-        .await;
-        info!(%name, %region, "ensured bootstrap global probe worker");
-    }
+    // Optional dev/single-node bootstrap global probe worker (BOOTSTRAP_WORKER_*)
+    services::probe_hub::ensure_bootstrap_worker(&pool, &config).await;
 
     let http = Client::builder()
         .timeout(Duration::from_secs(15))

@@ -3,7 +3,27 @@ use clap::{Parser, Subcommand};
 use reqwest::{Client, Response};
 use serde_json::Value;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Writes an export readable only by the current user: it can contain credential headers.
+fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        opts.mode(0o600);
+        let mut file = opts.open(path)?;
+        // `mode` only applies to new files; tighten an existing one too.
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.write_all(contents)
+    }
+    #[cfg(not(unix))]
+    {
+        opts.open(path)?.write_all(contents)
+    }
+}
 
 /// Uptime CLI: declarative GitOps/Terraform-style monitor config sync and import tool.
 #[derive(Parser, Debug)]
@@ -157,7 +177,8 @@ async fn main() -> Result<()> {
             let doc: Value = ensure_success(resp, "export").await?.json().await?;
             let formatted = serde_json::to_string_pretty(&doc)?;
             if let Some(path) = out {
-                fs::write(&path, format!("{formatted}\n"))?;
+                write_private(&path, format!("{formatted}\n").as_bytes())
+                    .with_context(|| format!("writing {}", path.display()))?;
                 eprintln!("Exported configuration to {}", path.display());
             } else {
                 println!("{formatted}");
@@ -246,4 +267,23 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn exports_are_written_owner_only() {
+        let path = std::env::temp_dir().join(format!("uptime-export-{}.json", std::process::id()));
+        fs::write(&path, "old").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&path, b"{}").unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let body = fs::read_to_string(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(mode, 0o600);
+        assert_eq!(body, "{}");
+    }
 }

@@ -1,4 +1,5 @@
-use crate::checks::SingleCheckOutcome;
+use crate::checks::egress::Egress;
+use crate::checks::{SingleCheckOutcome, days_until};
 use chrono::{DateTime, Utc};
 use pulsegrid_shared::{CheckStatus, TimingBreakdown, TlsConfig};
 use rustls::pki_types::ServerName;
@@ -8,11 +9,14 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use x509_parser::prelude::{FromDer, X509Certificate};
 
-pub async fn check_tls(cfg: &TlsConfig, timeout: Duration) -> SingleCheckOutcome {
+pub async fn check_tls(cfg: &TlsConfig, timeout: Duration, egress: Egress) -> SingleCheckOutcome {
     let start = Instant::now();
-    let target = format!("{}:{}", cfg.host, cfg.port);
+    let addrs = match egress.resolve(&cfg.host, cfg.port, timeout).await {
+        Ok(a) => a,
+        Err(e) => return SingleCheckOutcome::down(start.elapsed().as_secs_f32() * 1000.0, e),
+    };
 
-    let stream = match tokio::time::timeout(timeout, TcpStream::connect(&target)).await {
+    let stream = match tokio::time::timeout(timeout, TcpStream::connect(&addrs[..])).await {
         Ok(Ok(s)) => s,
         Ok(Err(e)) => {
             return SingleCheckOutcome::down(
@@ -80,7 +84,7 @@ pub async fn check_tls(cfg: &TlsConfig, timeout: Duration) -> SingleCheckOutcome
     let not_after = DateTime::<Utc>::from_timestamp(not_after_ts, 0);
     let not_before = DateTime::<Utc>::from_timestamp(not_before_ts, 0);
     let now_ts = Utc::now().timestamp();
-    let days_remaining = (not_after_ts - now_ts) / 86_400;
+    let days_remaining = days_until(not_after_ts, now_ts);
 
     let subject = cert.subject().to_string();
     let issuer = cert.issuer().to_string();

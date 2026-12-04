@@ -1,7 +1,7 @@
 //! Embeddable badge and RSS feed.
 
 use super::*;
-use super::public::{hydrate_public_status, load_published_page_by_slug};
+use super::public::{load_published_page_by_slug, public_status};
 
 pub async fn get_status_badge_svg(
     State(state): State<AppState>,
@@ -12,7 +12,7 @@ pub async fn get_status_badge_svg(
         _ => return (StatusCode::NOT_FOUND, "not found").into_response(),
     };
 
-    let (label, color) = match hydrate_public_status(&state, page.into()).await {
+    let (label, color) = match public_status(&state, page).await {
         Ok(p) if p.components.is_empty() => ("no components yet", "#9aa39a"),
         Ok(p) => match p.overall_status.as_str() {
             "operational" => ("all systems operational", "#c6f19d"),
@@ -55,7 +55,7 @@ pub async fn get_status_rss(
         Ok(p) if p.password_hash.is_none() => p,
         _ => return (StatusCode::NOT_FOUND, "not found").into_response(),
     };
-    let Ok(payload) = hydrate_public_status(&state, page.into()).await else {
+    let Ok(payload) = public_status(&state, page).await else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
     let link = public_page_url(

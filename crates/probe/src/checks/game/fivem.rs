@@ -1,14 +1,24 @@
-use crate::checks::SingleCheckOutcome;
+use crate::checks::egress::Egress;
+use crate::checks::{SingleCheckOutcome, read_json_capped};
 use pulsegrid_shared::{FivemConfig, TimingBreakdown};
 use std::time::{Duration, Instant};
 
 /// Probes a FiveM server via `/dynamic.json` and `/info.json`.
-pub async fn check(cfg: &FivemConfig, timeout: Duration) -> SingleCheckOutcome {
+pub async fn check(cfg: &FivemConfig, timeout: Duration, egress: Egress) -> SingleCheckOutcome {
     let start = Instant::now();
     let scheme = if cfg.use_https { "https" } else { "http" };
-    let base = format!("{scheme}://{}:{}", cfg.host, cfg.port);
+    let url = format!("{scheme}://{}:{}/dynamic.json", cfg.host, cfg.port);
+    let url = match reqwest::Url::parse(&url) {
+        Ok(u) => u,
+        Err(e) => return SingleCheckOutcome::down(0.0, format!("invalid FiveM host: {e}")),
+    };
+    if let Err(e) = egress.check_url(&url) {
+        return SingleCheckOutcome::down(0.0, e);
+    }
 
-    let client = match reqwest::Client::builder()
+    // reqwest follows up to 10 redirects by default; keep that, re-checked when restricted.
+    let client = match egress
+        .http_client(reqwest::Client::builder(), true)
         .timeout(timeout)
         .user_agent("Uptime-Probe-FiveM/1.0")
         .build()
@@ -17,7 +27,7 @@ pub async fn check(cfg: &FivemConfig, timeout: Duration) -> SingleCheckOutcome {
         Err(e) => return SingleCheckOutcome::down(0.0, format!("http client error: {e}")),
     };
 
-    let dyn_resp = match client.get(format!("{base}/dynamic.json")).send().await {
+    let dyn_resp = match client.get(url).send().await {
         Ok(r) => r,
         Err(e) => {
             return SingleCheckOutcome::down(
@@ -35,12 +45,12 @@ pub async fn check(cfg: &FivemConfig, timeout: Duration) -> SingleCheckOutcome {
         );
     }
 
-    let dynamic: serde_json::Value = match dyn_resp.json().await {
+    let dynamic = match read_json_capped(dyn_resp).await {
         Ok(v) => v,
         Err(e) => {
             return SingleCheckOutcome::down(
                 start.elapsed().as_secs_f32() * 1000.0,
-                format!("FiveM dynamic.json parse error: {e}"),
+                format!("FiveM dynamic.json: {e}"),
             );
         }
     };
