@@ -27,6 +27,8 @@ export interface AuthProvidersResponse {
   emailVerification?: boolean;
   /** Whether the email/password sign-up form can create an account right now (absent on older services). */
   passwordSignup?: boolean;
+  /** "Forgot password?" works: the auth service has SMTP and password sign-in (absent on older services). */
+  passwordReset?: boolean;
   passwordSignupClosedReason?:
     | "password_auth_disabled"
     | "invite_only_without_email_verification"

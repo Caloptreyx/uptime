@@ -151,3 +151,49 @@ export function verificationMail(params: {
     html,
   };
 }
+
+/**
+ * The password reset message. Like the verification mail it leaves out the display name, which
+ * whoever registered the address chose.
+ */
+export function passwordResetMail(params: {
+  to: string;
+  url: string;
+  appName: string;
+  expiresInMinutes: number;
+}): OutgoingMail {
+  const closing = `The link works once and expires in ${params.expiresInMinutes} minutes. If you did not ask to reset your password, ignore this email; your password stays the same.`;
+  const text = [
+    "Hi,",
+    "",
+    `Someone asked to reset the password of your ${params.appName} account. To choose a new password, open this link:`,
+    "",
+    params.url,
+    "",
+    closing,
+  ].join("\n");
+  const html = [
+    `<p>Hi,</p>`,
+    `<p>Someone asked to reset the password of your ${escapeHtml(params.appName)} account.</p>`,
+    `<p><a href="${escapeHtml(params.url)}">Choose a new password</a></p>`,
+    `<p>Or paste this link into your browser:<br>${escapeHtml(params.url)}</p>`,
+    `<p>${escapeHtml(closing)}</p>`,
+  ].join("\n");
+  return {
+    to: params.to,
+    subject: `Reset your ${params.appName} password`,
+    text,
+    html,
+  };
+}
+
+/** Sent after a reset, so the owner hears about a reset they did not make. */
+export function passwordChangedMail(params: { to: string; appName: string }): OutgoingMail {
+  const body = `The password of your ${params.appName} account was just changed with a reset link, and every session was signed out. If this was not you, reset your password again and contact your administrator.`;
+  return {
+    to: params.to,
+    subject: `Your ${params.appName} password was changed`,
+    text: ["Hi,", "", body].join("\n"),
+    html: [`<p>Hi,</p>`, `<p>${escapeHtml(body)}</p>`].join("\n"),
+  };
+}

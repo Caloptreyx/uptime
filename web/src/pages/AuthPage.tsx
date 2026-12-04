@@ -1,6 +1,6 @@
 import { Eye, EyeOff, KeyRound, MailCheck, ShieldCheck } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ArrowGlyph, BrandMark } from "../components/BrandMark";
 import { type AuthProvidersResponse, api } from "../lib/api";
 import { authClient } from "../lib/auth-client";
@@ -23,7 +23,7 @@ const CAPABILITIES = [
   },
 ];
 
-function FormError({ children, id }: { children: ReactNode; id?: string }) {
+export function FormError({ children, id }: { children: ReactNode; id?: string }) {
   return (
     <div
       id={id}
@@ -115,6 +115,7 @@ export function AuthPage({
     [],
   );
   const [passwordEnabled, setPasswordEnabled] = useState(true);
+  const [passwordReset, setPasswordReset] = useState(false);
   const [inviteOnly, setInviteOnly] = useState(false);
   const [emailVerification, setEmailVerification] = useState(false);
   const [passwordSignup, setPasswordSignup] = useState(true);
@@ -141,6 +142,7 @@ export function AuthPage({
       .then((res) => {
         setProviders(res.providers ?? []);
         setPasswordEnabled(res.passwordEnabled !== false);
+        setPasswordReset(res.passwordReset === true);
         setInviteOnly(res.inviteOnly === true);
         setEmailVerification(res.emailVerification === true);
         setPasswordSignup(res.passwordSignup !== false);
@@ -153,6 +155,14 @@ export function AuthPage({
   useEffect(() => {
     setError(null);
   }, [mode]);
+
+  // Back from a password reset: every session was signed out.
+  const resetLanding = searchParams.get("reset") === "1";
+  useEffect(() => {
+    if (resetLanding) {
+      setNotice("Your password was changed and every device was signed out. Sign in with the new password.");
+    }
+  }, [resetLanding]);
 
   // Back from an emailed verification link: Better Auth has already signed the user in.
   useEffect(() => {
@@ -610,9 +620,20 @@ export function AuthPage({
                   </div>
 
                   <div>
-                    <label htmlFor="auth-password" className="pg-label">
-                      Password
-                    </label>
+                    <div className="flex items-baseline justify-between gap-3">
+                      <label htmlFor="auth-password" className="pg-label">
+                        Password
+                      </label>
+                      {!isRegister && passwordReset && (
+                        <Link
+                          to="/forgot-password"
+                          state={{ email: email.trim() }}
+                          className="pg-link text-[13px]"
+                        >
+                          Forgot password?
+                        </Link>
+                      )}
+                    </div>
                     <div className="relative">
                       <input
                         id="auth-password"

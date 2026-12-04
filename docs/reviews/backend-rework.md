@@ -64,7 +64,7 @@ Other refactors:
 |---|---|---|---|---|
 | M1 | Changing a status page password did not revoke unlock cookies (the fingerprint was a constant Argon2 prefix). | `status_pages.rs:386-388` | The cookie MAC covers the whole hash. | Fixed |
 | M2 | Auth proxy path traversal (`/api/auth/%2e%2e/…`) reached internal auth-service routes. | `auth.rs:340-345` | Raw and encoded dot segments are rejected, and the upstream path must stay under `/api/auth/`. | Fixed |
-| M3 | Email ownership is never verified, which weakens invite-only signup and invitations. | `auth.ts:225-266` | v1.0.6: with `SMTP_HOST` and `SMTP_FROM` set, the auth service sends verification mail, password sign-in needs a verified address and invitations need one too (`requireEmailVerificationOnInvitation`). Existing accounts are marked verified once, the first time it is turned on. Without SMTP, invite-only instances accept a password sign-up only for the first account; SSO and social sign-ups still need a pending invitation. | Fixed |
+| M3 | Email ownership is never verified, which weakens invite-only signup and invitations. | `auth.ts:225-266` | v1.0.6: with `SMTP_HOST` and `SMTP_FROM` set, the auth service sends verification mail, password sign-in needs a verified address and invitations need one too (`requireEmailVerificationOnInvitation`). Existing accounts are marked verified once, the first time it is turned on. Without SMTP, invite-only instances accept a password sign-up only for the first account; SSO and social sign-ups still need a pending invitation. Password reset by email (also v1.0.6) lets the owner of an address take back an account someone else registered with it. | Fixed |
 | M4 | The SSE stream kept sending org events after a ban, removal or token deletion. | `api/mod.rs:88-125` | Access is re-validated every 60 s and the stream ends on failure. A `resync` event is sent on lag. | Fixed |
 | M5 | Subscriber webhook SSRF through DNS names and redirects (the check looked at literal IPs only). | `status_pages.rs:2385-2427` | Subscriber webhooks always use the guarded client. | Fixed |
 | M6 | Argon2 ran on async worker threads with no limit (unauthenticated DoS). | `status_pages.rs:373-380` | `spawn_blocking` behind a semaphore; 429 when it is full. | Fixed |
@@ -169,10 +169,12 @@ Decided on 2026-12-04 and done in v1.0.6:
 - **`BOOTSTRAP_WORKER_TOKEN` unset:** keeps deleting the bootstrap worker.
 - **Multiple replicas:** single-replica is documented (README, "One server replica"); no LISTEN/NOTIFY.
 - **Per-worker region state (L32):** done.
+- **Password reset by email: yes** (asked for after the M3 change, so the owner of an address can recover an account someone else registered with it). Better Auth's reset flow with SMTP: single-use links that expire after 30 minutes, the same answer for known and unknown addresses, limits per IP and per address in Postgres (`uptime_auth_reset_limits`), all sessions revoked on reset, the address marked verified, and a "password changed" notice. Without SMTP the dashboard hides the link.
 - **TimescaleDB daily continuous aggregate** for uptime bars: not done; public status endpoints are already cached (M8).
 
 ## Verification
 
-- CI (`.github/workflows/ci.yml`) runs `cargo test --workspace` and the auth and web typecheck and build on every push to the PR.
+- CI (`.github/workflows/ci.yml`) runs `cargo test --workspace`, the auth and web typecheck and build, and the auth service tests (`services/auth/test`, `node:test` through `tsx`) on every push to the PR.
 - No Rust was compiled on the development VM.
 - The new tests are unit tests next to the code they cover: egress decisions, URL and IP classification, the lockout decision, cookie revocation, the proxy path check, metrics access, the token roles, subscriber validation, the spool recovery and the hub session and trigger logic.
+- The password reset tests run Better Auth with the production reset options on an in-memory database. They cover: the same answer for known and unknown addresses, single use, expiry, session revocation, the per-address limit (same answer, no mail) and the per-IP limits (429).

@@ -31,11 +31,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Typecheck & build auth service
+      - name: Typecheck, test & build auth service
         working-directory: services/auth
         run: |
           pnpm install --frozen-lockfile || pnpm install
           pnpm typecheck
+          pnpm test
           pnpm build
       - name: Typecheck & build web dashboard
         working-directory: web

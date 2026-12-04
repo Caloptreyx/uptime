@@ -9,7 +9,19 @@ import {
 } from "better-auth/plugins";
 import { randomBytes } from "node:crypto";
 import { Pool } from "pg";
-import { sendMailInBackground, smtp, verificationMail } from "./mailer.js";
+import {
+  passwordChangedMail,
+  passwordResetMail,
+  sendMailInBackground,
+  smtp,
+  verificationMail,
+} from "./mailer.js";
+import {
+  RESET_TOKEN_TTL_SECONDS,
+  passwordResetGuard,
+  passwordResetOptions,
+  postgresLimitCounter,
+} from "./password-reset.js";
 
 const databaseUrl =
   process.env.DATABASE_URL ||
@@ -308,6 +320,15 @@ export const emailVerificationEnabled = smtp !== null;
 
 const VERIFICATION_LINK_TTL_SECONDS = 60 * 60;
 
+/**
+ * Password reset by email needs mail and password sign-in. Without SMTP the dashboard hides
+ * "Forgot password?" and Better Auth refuses the reset endpoints.
+ */
+export const passwordResetEnabled = emailVerificationEnabled && passwordAuthEnabled;
+
+/** Per-IP and per-address reset limits, in Postgres so every auth replica shares them. */
+export const resetLimitCounter = postgresLimitCounter(pool);
+
 /** Records when verification was first enabled, so the backfill below runs exactly once. */
 const EMAIL_VERIFICATION_MARKER_TABLE = "uptime_auth_email_verification";
 
@@ -420,7 +441,36 @@ export const auth = betterAuth({
     minPasswordLength: 8,
     // Sign-up then returns no session; the dashboard tells the user to check their inbox.
     requireEmailVerification: emailVerificationEnabled,
+    ...(passwordResetEnabled
+      ? passwordResetOptions({
+          sendResetLink: (to, url) =>
+            sendMailInBackground(
+              passwordResetMail({
+                to,
+                url,
+                appName: "Uptime",
+                expiresInMinutes: RESET_TOKEN_TTL_SECONDS / 60,
+              }),
+              "password reset",
+            ),
+          afterReset: async (user) => {
+            // Opening the emailed link proved the address is theirs.
+            await pool.query(
+              `UPDATE "user" SET "emailVerified" = TRUE, "updatedAt" = NOW()
+               WHERE id = $1 AND "emailVerified" IS NOT TRUE`,
+              [user.id],
+            );
+            sendMailInBackground(
+              passwordChangedMail({ to: user.email, appName: "Uptime" }),
+              "password changed",
+            );
+          },
+        })
+      : {}),
   },
+  ...(passwordResetEnabled
+    ? { hooks: { before: passwordResetGuard(resetLimitCounter) } }
+    : {}),
   emailVerification: {
     sendOnSignUp: emailVerificationEnabled,
     // Off: a sign-in by an unverified account fails with EMAIL_NOT_VERIFIED and the dashboard

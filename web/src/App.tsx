@@ -19,6 +19,9 @@ const PublicStatusPage = lazy(() =>
   import("./pages/PublicStatusPage").then((m) => ({ default: m.PublicStatusPage })),
 );
 const AuthPage = lazy(() => import("./pages/AuthPage").then((m) => ({ default: m.AuthPage })));
+const PasswordResetPage = lazy(() =>
+  import("./pages/PasswordResetPage").then((m) => ({ default: m.PasswordResetPage })),
+);
 const OverviewPage = lazy(() =>
   import("./pages/OverviewPage").then((m) => ({ default: m.OverviewPage })),
 );
@@ -131,7 +134,7 @@ function ProtectedApp() {
     async function boot() {
       // A custom status-page domain serves its page at every path except the auth screens.
       const path = window.location.pathname;
-      if (!path.startsWith("/login") && !path.startsWith("/register")) {
+      if (!/^\/(login|register|forgot-password|reset-password)(?:[/?#]|$)/.test(path)) {
         try {
           const hostRes = await fetch("/api/v1/public/status-by-host", {
             credentials: "include",
@@ -211,6 +214,8 @@ function ProtectedApp() {
       <Routes>
         <Route path="/login" element={<AuthPage mode="login" onSuccess={loadMe} />} />
         <Route path="/register" element={<AuthPage mode="register" onSuccess={loadMe} />} />
+        <Route path="/forgot-password" element={<PasswordResetPage mode="forgot" />} />
+        <Route path="/reset-password" element={<PasswordResetPage mode="reset" />} />
         <Route
           path="/*"
           element={

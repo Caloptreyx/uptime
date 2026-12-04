@@ -9,7 +9,9 @@ import {
   enabledAuthProviders,
   inviteOnlySignup,
   passwordAuthEnabled,
+  passwordResetEnabled,
   passwordSignupState,
+  resetLimitCounter,
   pool,
   trustedOrigins,
 } from "./auth.js";
@@ -51,6 +53,8 @@ app.get("/api/auth/providers", async (c) => {
     emailVerification: emailVerificationEnabled,
     passwordSignup: signup.open,
     passwordSignupClosedReason: signup.open ? null : signup.reason,
+    // "Forgot password?" works: SMTP is configured and password sign-in is on.
+    passwordReset: passwordResetEnabled,
     providers: enabledAuthProviders,
   });
 });
@@ -154,6 +158,23 @@ async function bootstrap() {
       inviteOnlySignup
         ? "[uptime-auth] Email verification: off (SMTP_HOST/SMTP_FROM not set); invite-only password sign-up is limited to the first account."
         : "[uptime-auth] Email verification: off (SMTP_HOST/SMTP_FROM not set).",
+    );
+  }
+
+  if (passwordResetEnabled) {
+    await resetLimitCounter.ensureTable();
+    // Expired limit windows are only bookkeeping; clear them hourly.
+    setInterval(() => {
+      resetLimitCounter.prune().catch((err: unknown) => {
+        console.error("[uptime-auth] Could not prune password reset limits:", err);
+      });
+    }, 60 * 60 * 1000).unref();
+    console.log("[uptime-auth] Password reset by email: on.");
+  } else {
+    console.log(
+      passwordAuthEnabled
+        ? "[uptime-auth] Password reset by email: off (SMTP_HOST/SMTP_FROM not set)."
+        : "[uptime-auth] Password reset by email: off (password sign-in is disabled).",
     );
   }
 
