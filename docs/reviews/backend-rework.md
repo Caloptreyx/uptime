@@ -149,6 +149,7 @@ Each one is limited to what the fix needs.
    - Other organizations' ids return 404 instead of 403.
    - `test_channel` errors are coarse.
    - `/health` errors have no `error` text.
+   - A status page maintenance window with no monitors selected covers that page's monitors at creation time; it returns 400 if the page has none. The dashboard labels this "Monitors on this page".
 
 ## Owner decisions
 

@@ -667,8 +667,10 @@ pub async fn get_public_status_summary_by_host(
 const PAGE_ATTEMPTS_KEY: &str = "*";
 
 /// Counts one unlock attempt atomically, before the password is checked, so concurrent guesses
-/// each take a slot. A counter older than the lockout window, or whose lockout has passed,
-/// starts over; the attempt after `max` sets the lockout. Returns the counter row.
+/// each take a slot. `updated_at` marks the start of the counting window and only moves when
+/// the counter starts over (window older than the lockout period, or a lockout that has
+/// passed), so steady traffic cannot keep an old count alive. The attempt after `max` sets the
+/// lockout. Returns the counter row.
 async fn count_unlock_attempt(
     state: &AppState,
     page_id: Uuid,
@@ -692,7 +694,11 @@ async fn count_unlock_attempt(
                     THEN NOW() + make_interval(mins => $3)
                 ELSE NULL
             END,
-            updated_at = NOW()
+            updated_at = CASE
+                WHEN a.locked_until > NOW() THEN a.updated_at
+                WHEN a.locked_until IS NOT NULL OR a.updated_at <= NOW() - make_interval(mins => $3) THEN NOW()
+                ELSE a.updated_at
+            END
         RETURNING failed_count, locked_until
         "#,
     )

@@ -2861,7 +2861,9 @@ export function StatusPagesPage() {
               <div className="flex items-center gap-3">
                 <span className="font-mono text-[13px] tabular-nums" style={muted}>
                   {mwMonitors.length === 0
-                    ? "All monitors"
+                    ? mwPageId
+                      ? "Monitors on this page"
+                      : "All monitors"
                     : `${mwMonitors.length} of ${monitors.length}`}
                 </span>
                 {mwMonitors.length > 0 && (
@@ -2876,8 +2878,9 @@ export function StatusPagesPage() {
               </div>
             </div>
             <p id="mw-monitors-hint" className="mb-2.5 text-[13px]" style={muted}>
-              Leave all unselected to suppress every monitor in the
-              organization.
+              {mwPageId
+                ? "Leave all unselected to suppress the monitors shown on this status page."
+                : "Leave all unselected to suppress every monitor in the organization."}
             </p>
             <div
               role="group"
