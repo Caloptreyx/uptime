@@ -4,11 +4,16 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import {
   auth,
+  backfillVerifiedEmailsOnce,
+  emailVerificationEnabled,
   enabledAuthProviders,
   inviteOnlySignup,
+  passwordAuthEnabled,
+  passwordSignupState,
   pool,
   trustedOrigins,
 } from "./auth.js";
+import { smtp } from "./mailer.js";
 
 const app = new Hono();
 
@@ -36,11 +41,16 @@ app.get("/health", async (c) => {
 });
 
 // Public discovery endpoint for enabled SSO/OIDC/social providers & password auth toggle
-app.get("/api/auth/providers", (c) => {
+app.get("/api/auth/providers", async (c) => {
+  const signup = await passwordSignupState();
   return c.json({
-    passwordEnabled: process.env.DISABLE_PASSWORD_AUTH !== "true",
+    passwordEnabled: passwordAuthEnabled,
     twoFactorEnabled: true,
     inviteOnly: inviteOnlySignup,
+    // Password accounts must confirm their address before signing in (SMTP is configured).
+    emailVerification: emailVerificationEnabled,
+    passwordSignup: signup.open,
+    passwordSignupClosedReason: signup.open ? null : signup.reason,
     providers: enabledAuthProviders,
   });
 });
@@ -127,6 +137,24 @@ async function bootstrap() {
     await runMigrations();
   } else {
     console.log("[uptime-auth] Auth schema is up to date.");
+  }
+
+  if (emailVerificationEnabled && smtp) {
+    const backfilled = await backfillVerifiedEmailsOnce();
+    if (backfilled !== null) {
+      console.log(
+        `[uptime-auth] Email verification enabled for the first time; marked ${backfilled} existing account(s) as verified.`,
+      );
+    }
+    console.log(
+      `[uptime-auth] Email verification: on (verification links are sent via ${smtp.host}:${smtp.port}).`,
+    );
+  } else {
+    console.log(
+      inviteOnlySignup
+        ? "[uptime-auth] Email verification: off (SMTP_HOST/SMTP_FROM not set); invite-only password sign-up is limited to the first account."
+        : "[uptime-auth] Email verification: off (SMTP_HOST/SMTP_FROM not set).",
+    );
   }
 
   const port = Number(process.env.AUTH_PORT || process.env.PORT || 4101);

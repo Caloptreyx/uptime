@@ -2,6 +2,7 @@
 
 pub mod checks;
 pub mod declarative;
+pub mod domain_verification;
 pub mod heartbeats;
 pub mod maintenance;
 pub mod notify;

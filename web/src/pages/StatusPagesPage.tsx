@@ -790,6 +790,12 @@ export function StatusPagesPage() {
   const [structureErr, setStructureErr] = useState<string | null>(null);
   const [structureSaved, setStructureSaved] = useState(false);
 
+  // Custom domain ownership check (DNS TXT record)
+  const [verifyingDomainId, setVerifyingDomainId] = useState<string | null>(null);
+  const [verifyDomainErr, setVerifyDomainErr] = useState<{ id: string; message: string } | null>(
+    null,
+  );
+
   // Design / theme / domain customization panel state
   const [editingPage, setEditingPage] = useState<StatusPageItem | null>(null);
   const [editTitle, setEditTitle] = useState("");
@@ -1328,6 +1334,26 @@ export function StatusPagesPage() {
     setSubs((prev) => prev.filter((s) => s.id !== subId));
   };
 
+  const handleVerifyDomain = async (p: StatusPageItem) => {
+    setVerifyDomainErr(null);
+    setVerifyingDomainId(p.id);
+    try {
+      const updated = await api<StatusPageItem>(
+        `/api/v1/status-pages/${p.id}/verify-domain`,
+        { method: "POST" },
+      );
+      setPages((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+      setEditingPage((cur) => (cur?.id === updated.id ? updated : cur));
+    } catch (err) {
+      setVerifyDomainErr({
+        id: p.id,
+        message: errText(err, "Could not verify the domain"),
+      });
+    } finally {
+      setVerifyingDomainId(null);
+    }
+  };
+
   const handleDelete = async (id: string) => {
     await api(`/api/v1/status-pages/${id}`, { method: "DELETE" });
     if (editingPage?.id === id) setEditingPage(null);
@@ -1549,7 +1575,9 @@ export function StatusPagesPage() {
                 className="pg-input font-mono"
               />
               <p id="sp-domain-hint" className="mt-1.5 text-[13px]" style={muted}>
-                Point a CNAME record for this hostname at your Uptime server.
+                Point a CNAME record for this hostname at your Uptime server. After
+                creating the page, add the DNS TXT record it shows to verify you own
+                the domain.
               </p>
             </div>
             <div>
@@ -2112,7 +2140,8 @@ export function StatusPagesPage() {
             />
             <p id="ed-domain-hint" className="mt-1.5 text-[13px]" style={muted}>
               Point a CNAME record for this hostname at your Uptime server.
-              Leave empty to use /status/{p.slug} only.
+              Leave empty to use /status/{p.slug} only. A new domain must be
+              verified with a DNS TXT record before it serves the page.
             </p>
           </div>
           <div className="md:col-span-2">
@@ -2392,12 +2421,13 @@ export function StatusPagesPage() {
   };
 
   const renderEmbed = (p: StatusPageItem) => {
-    // Visitors reach the page on its custom domain when one is set; the badge and RSS paths are
-    // served on every host, and summary.json also has a host-level route.
-    const base = p.custom_domain ? `https://${p.custom_domain}` : window.location.origin;
-    const pageUrl = p.custom_domain ? `${base}/` : `${base}/status/${p.slug}`;
+    // Visitors reach the page on its custom domain once that is verified; the badge and RSS
+    // paths are served on every host, and summary.json also has a host-level route.
+    const domain = p.custom_domain_verified_at ? p.custom_domain : null;
+    const base = domain ? `https://${domain}` : window.location.origin;
+    const pageUrl = domain ? `${base}/` : `${base}/status/${p.slug}`;
     const badgeUrl = `${base}/status/${p.slug}/badge.svg`;
-    const summaryUrl = p.custom_domain
+    const summaryUrl = domain
       ? `${base}/summary.json`
       : `${base}/status/${p.slug}/summary.json`;
     const rssUrl = `${base}/status/${p.slug}/rss.xml`;
@@ -2418,11 +2448,11 @@ export function StatusPagesPage() {
           "Embed and feeds",
           <>
             Put the live status badge in a README or help center, or read the page from tools.
-            {p.custom_domain && (
+            {domain && (
               <>
                 {" "}
                 Links use the custom domain{" "}
-                <span className="font-mono">{p.custom_domain}</span>.
+                <span className="font-mono">{domain}</span>.
               </>
             )}
           </>,
@@ -2463,6 +2493,54 @@ export function StatusPagesPage() {
     );
   };
 
+  /** The TXT record to publish and a Verify button, for a custom domain not yet verified. */
+  const renderDomainVerification = (p: StatusPageItem) => {
+    const busy = verifyingDomainId === p.id;
+    const error = verifyDomainErr?.id === p.id ? verifyDomainErr.message : null;
+    const idBase = `domain-${p.id}`;
+    return (
+      <div
+        className="space-y-3 rounded-[4px] border px-3 py-3"
+        style={{
+          borderColor: "var(--st-warn-line)",
+          backgroundColor: "var(--st-warn-bg)",
+          color: "var(--p-ink)",
+        }}
+      >
+        <p className="text-[14px]">
+          <span className="font-mono">{p.custom_domain}</span> does not show this
+          page until you prove you own it. Add this TXT record at your DNS provider,
+          then verify. Visitors can use {`/status/${p.slug}`} meanwhile.
+        </p>
+        {p.custom_domain_record_name && p.custom_domain_record_value && (
+          <div className="grid gap-3 lg:grid-cols-2">
+            <SnippetField
+              id={`${idBase}-name`}
+              label="TXT record name"
+              value={p.custom_domain_record_name}
+            />
+            <SnippetField
+              id={`${idBase}-value`}
+              label="TXT record value"
+              value={p.custom_domain_record_value}
+            />
+          </div>
+        )}
+        <button
+          type="button"
+          onClick={() => handleVerifyDomain(p)}
+          disabled={busy}
+          aria-label={`Verify ${p.custom_domain}`}
+          className="pg-btn pg-btn--secondary pg-btn--compact"
+        >
+          <RotateCw aria-hidden="true" className={`h-3.5 w-3.5${busy ? " animate-spin" : ""}`} />
+          <span>{busy ? "Checking DNS…" : "Verify domain"}</span>
+        </button>
+        {error && <InlineError>{error}</InlineError>}
+      </div>
+    );
+  };
+
   const renderPageRow = (p: StatusPageItem) => {
     const paletteMeta =
       COLOR_THEMES.find((c) => c.id === p.theme) ?? COLOR_THEMES[0];
@@ -2478,6 +2556,7 @@ export function StatusPagesPage() {
     const panelId = `sp-panel-${p.id}`;
     const pathLabel = `/status/${p.slug}`;
     const locked = p.password_protected;
+    const domainVerified = Boolean(p.custom_domain && p.custom_domain_verified_at);
     const activeBtn = {
       borderColor: "var(--p-accent)",
       color: "var(--p-accent)",
@@ -2533,20 +2612,39 @@ export function StatusPagesPage() {
                 <ExternalLink aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
                 <span className="sr-only">(opens in a new tab)</span>
               </a>
-              {p.custom_domain && (
-                <a
-                  href={`https://${p.custom_domain}/`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="pg-link inline-flex min-w-0 items-center gap-1.5 break-all font-mono text-[13px]"
-                >
-                  <Globe aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-                  <span className="sr-only">Custom domain:</span>
-                  <span>{p.custom_domain}</span>
-                  <span className="sr-only">(opens in a new tab)</span>
-                </a>
-              )}
+              {p.custom_domain &&
+                (domainVerified ? (
+                  <span className="inline-flex min-w-0 flex-wrap items-center gap-2">
+                    <a
+                      href={`https://${p.custom_domain}/`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="pg-link inline-flex min-w-0 items-center gap-1.5 break-all font-mono text-[13px]"
+                    >
+                      <Globe aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                      <span className="sr-only">Custom domain:</span>
+                      <span>{p.custom_domain}</span>
+                      <span className="sr-only">(opens in a new tab)</span>
+                    </a>
+                    <span className="pg-chip" style={{ color: "var(--st-up)" }}>
+                      Verified
+                    </span>
+                  </span>
+                ) : (
+                  <span
+                    className="inline-flex min-w-0 items-center gap-1.5 break-all font-mono text-[13px]"
+                    style={muted}
+                  >
+                    <Globe aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                    <span className="sr-only">Custom domain:</span>
+                    <span>{p.custom_domain}</span>
+                    <span className="pg-chip font-sans" style={{ color: "var(--st-warn)" }}>
+                      Not verified
+                    </span>
+                  </span>
+                ))}
             </div>
+            {p.custom_domain && !domainVerified && renderDomainVerification(p)}
             {p.description && (
               <p className="line-clamp-2 text-[14px]" style={muted}>
                 {p.description}

@@ -7,6 +7,9 @@ use crate::auth::{AuthContext, OrgRole};
 use crate::crypto::generate_token;
 use crate::error::{ApiError, ApiResult};
 use crate::repositories::ownership::{Owned, require_owned};
+use crate::services::checks::{
+    RegionStateRow, freshness_cutoff, region_freshness_window_secs, region_views,
+};
 use crate::services::probe_hub::TriggerOutcome;
 use crate::state::AppState;
 use axum::Json;
@@ -20,6 +23,7 @@ use pulsegrid_shared::{
 };
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
+use std::collections::HashSet;
 use uuid::Uuid;
 
 /// Column list matching [`MonitorDto`], shared by every query that returns one.
@@ -316,7 +320,8 @@ pub async fn create_monitor(
     }))
 }
 
-#[derive(Debug, Serialize, sqlx::FromRow)]
+/// One region of a monitor's detail view; see [`region_state_dtos`].
+#[derive(Debug, Serialize)]
 pub struct RegionStateDto {
     pub region: String,
     pub status: String,
@@ -326,6 +331,56 @@ pub struct RegionStateDto {
     pub last_metadata: serde_json::Value,
     pub last_checked_at: DateTime<Utc>,
     pub status_since: DateTime<Utc>,
+}
+
+/// One worker's row of `monitor_region_state`, as the detail view reads it.
+#[derive(sqlx::FromRow)]
+struct ReporterStateRow {
+    #[sqlx(flatten)]
+    state: RegionStateRow,
+    last_latency_ms: Option<f32>,
+    last_error: Option<String>,
+    last_metadata: serde_json::Value,
+    status_since: DateTime<Utc>,
+}
+
+impl AsRef<RegionStateRow> for ReporterStateRow {
+    fn as_ref(&self) -> &RegionStateRow {
+        &self.state
+    }
+}
+
+/// One row per region, aggregated exactly like quorum does ([`region_views`]): the state of the
+/// region's healthiest fresh worker, its consecutive failures (0 while any fresh worker is not
+/// failing, else the highest among them) and its latest check. A region whose workers all went
+/// stale keeps showing its last known state.
+fn region_state_dtos(
+    reporters: &[ReporterStateRow],
+    max_age_secs: i64,
+    now: DateTime<Utc>,
+) -> Vec<RegionStateDto> {
+    let cutoff = freshness_cutoff(now, max_age_secs);
+    let fresh_regions: HashSet<&str> = reporters
+        .iter()
+        .filter(|r| r.state.last_checked_at >= cutoff)
+        .map(|r| r.state.region.as_str())
+        .collect();
+    let shown = reporters.iter().filter(|r| {
+        r.state.last_checked_at >= cutoff || !fresh_regions.contains(r.state.region.as_str())
+    });
+    region_views(shown)
+        .into_iter()
+        .map(|view| RegionStateDto {
+            region: view.lead.state.region.clone(),
+            status: view.lead.state.status.clone(),
+            consecutive_failures: view.consecutive_failures,
+            last_latency_ms: view.lead.last_latency_ms,
+            last_error: view.lead.last_error.clone(),
+            last_metadata: view.lead.last_metadata.clone(),
+            last_checked_at: view.last_checked_at,
+            status_since: view.lead.status_since,
+        })
+        .collect()
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
@@ -424,18 +479,22 @@ pub async fn get_monitor_detail(
     .fetch_one(&state.pool)
     .await?;
 
-    let regions: Vec<RegionStateDto> = sqlx::query_as(
+    let reporters: Vec<ReporterStateRow> = sqlx::query_as(
         r#"
-        SELECT region, status, consecutive_failures, last_latency_ms, last_error,
+        SELECT region, reporter, status, consecutive_failures, last_latency_ms, last_error,
                last_metadata, last_checked_at, status_since
         FROM monitor_region_state
         WHERE monitor_id = $1
-        ORDER BY region ASC
         "#,
     )
     .bind(id)
     .fetch_all(&state.pool)
     .await?;
+    let regions = region_state_dtos(
+        &reporters,
+        region_freshness_window_secs(monitor.interval_secs, monitor.timeout_ms, monitor.retries),
+        Utc::now(),
+    );
 
     let recent_checks: Vec<CheckResultDto> = sqlx::query_as(
         r#"

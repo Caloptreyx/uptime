@@ -198,13 +198,15 @@ pub async fn get_prometheus_metrics(
         );
     }
 
-    // 2. Per-region latest latency
+    // 2. Per-region latest latency: the most recent of the region's workers, one series per region.
     let latencies: Vec<RegionLatencyRow> = sqlx::query_as(
         r#"
-        SELECT r.monitor_id, m.org_id, m.name AS monitor_name, r.region, r.last_latency_ms
+        SELECT DISTINCT ON (r.monitor_id, r.region)
+            r.monitor_id, m.org_id, m.name AS monitor_name, r.region, r.last_latency_ms
         FROM monitor_region_state r
         JOIN monitors m ON m.id = r.monitor_id
         WHERE r.last_latency_ms IS NOT NULL
+        ORDER BY r.monitor_id, r.region, r.last_checked_at DESC
         "#,
     )
     .fetch_all(&state.pool)

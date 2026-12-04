@@ -1,18 +1,18 @@
 # Backend review and rework (v1.0.5)
 
-Audit of the Rust backend (`crates/server`, `crates/probe`, `crates/shared`, `crates/cli`) and the Better Auth service (`services/auth`) at v1.0.4 (`fa41058`), followed by a refactor and fixes on branch `Xylo01/backend-rework`.
+Audit of the Rust backend (`crates/server`, `crates/probe`, `crates/shared`, `crates/cli`) and the Better Auth service (`services/auth`) at v1.0.4 (`fa41058`), followed by a refactor and fixes on branch `Xylo01/backend-rework` (v1.0.5). The follow-ups the owner decided on were done in v1.0.6 (branch `Xylo01/uptime-1.0.6`); those rows say so.
 
 - **Locations** (`file:line`) point at **v1.0.4**, where the finding was made. The **Fixed in** column names the file in the new layout.
-- **Status:** **Fixed**, **Partial** (the rest is listed under owner decisions) or **Open**.
+- **Status:** **Fixed**, **Partial**, **Open**, or **Accepted** (the owner chose to document the limit instead of changing the code).
 
 ## Summary
 
-| Severity | Found | Fixed | Partial | Open |
-|---|---|---|---|---|
-| Critical | 1 | 1 | 0 | 0 |
-| High | 11 | 11 | 0 | 0 |
-| Medium | 25 | 22 | 2 | 1 |
-| Low | 33 | 30 | 1 | 2 |
+| Severity | Found | Fixed | Partial | Open | Accepted |
+|---|---|---|---|---|---|
+| Critical | 1 | 1 | 0 | 0 | 0 |
+| High | 11 | 11 | 0 | 0 | 0 |
+| Medium | 25 | 25 | 0 | 0 | 0 |
+| Low | 33 | 32 | 0 | 0 | 1 |
 
 Findings that were reported by more than one audit area are counted once.
 
@@ -64,11 +64,11 @@ Other refactors:
 |---|---|---|---|---|
 | M1 | Changing a status page password did not revoke unlock cookies (the fingerprint was a constant Argon2 prefix). | `status_pages.rs:386-388` | The cookie MAC covers the whole hash. | Fixed |
 | M2 | Auth proxy path traversal (`/api/auth/%2e%2e/…`) reached internal auth-service routes. | `auth.rs:340-345` | Raw and encoded dot segments are rejected, and the upstream path must stay under `/api/auth/`. | Fixed |
-| M3 | Email ownership is never verified, which weakens invite-only signup and invitations. | `auth.ts:225-266` | Needs SMTP in the auth service; options under owner decisions. | Open |
+| M3 | Email ownership is never verified, which weakens invite-only signup and invitations. | `auth.ts:225-266` | v1.0.6: with `SMTP_HOST` and `SMTP_FROM` set, the auth service sends verification mail, password sign-in needs a verified address and invitations need one too (`requireEmailVerificationOnInvitation`). Existing accounts are marked verified once, the first time it is turned on. Without SMTP, invite-only instances accept a password sign-up only for the first account; SSO and social sign-ups still need a pending invitation. | Fixed |
 | M4 | The SSE stream kept sending org events after a ban, removal or token deletion. | `api/mod.rs:88-125` | Access is re-validated every 60 s and the stream ends on failure. A `resync` event is sent on lag. | Fixed |
 | M5 | Subscriber webhook SSRF through DNS names and redirects (the check looked at literal IPs only). | `status_pages.rs:2385-2427` | Subscriber webhooks always use the guarded client. | Fixed |
 | M6 | Argon2 ran on async worker threads with no limit (unauthenticated DoS). | `status_pages.rs:373-380` | `spawn_blocking` behind a semaphore; 429 when it is full. | Fixed |
-| M7 | Custom domains: IP literals were accepted and ownership is never verified. | `status_pages.rs:474-538` | IP literals and all-numeric TLDs are rejected. DNS ownership verification is an owner decision. | Partial |
+| M7 | Custom domains: IP literals were accepted and ownership is never verified. | `status_pages.rs:474-538` | IP literals and all-numeric TLDs are rejected. v1.0.6: a domain serves its page, and appears in public links, only after a DNS TXT check (`_uptime-verify.<domain>` = `uptime-verify=<token>`, a new token whenever the domain changes; `POST /api/v1/status-pages/{id}/verify-domain`). Only verified domains are unique, so an unverified claim cannot block the real owner. Migration `0008` marks existing domains verified. | Fixed |
 | M8 | Public status endpoints (page, summary, badge, RSS, HTML) re-ran a 90-day raw aggregation on every request. | `status_pages.rs:1536-1592` | Per-page in-memory cache (20 s, single-flight), cleared on admin writes. | Fixed |
 | M9 | "Check now" had no rate limit and was sent to every connected worker, including other tenants' workers. | `monitors.rs:807-829`, `hub.rs:63-70` | 10 s per-monitor cooldown (429), sent only to workers assigned the monitor. The probe drops duplicate triggers. | Fixed |
 | M10 | Heartbeat push: no body or rate limit, and the body could fake certificate data (`days_remaining`) to fire SSL alerts. | `monitors.rs:890-957`, `engine.rs:58-76` | 16 KiB body limit, the body is stored namespaced (`{msg, payload}`), duration is validated, sub-second repeats are ignored, and certificate data is read only from TLS checks. | Fixed |
@@ -81,7 +81,7 @@ Other refactors:
 | M17 | A deleted worker kept receiving assignments (with secrets) while it only sent heartbeats. | `workers.rs:162`, `hub.rs:219-229` | `delete_worker` disconnects it; every frame type checks that the worker still exists. | Fixed |
 | M18 | The probe's own clock decided region freshness, and future timestamps froze a region. | `engine.rs:260,352` | `checked_at` is clamped to now and freshness uses the server clock. | Fixed |
 | M19 | Results were not checked against what the worker was assigned (heartbeat monitors, other regions, the region name `heartbeat`). | `hub.rs:230-246`, `engine.rs:147` | One SQL predicate for assignment and acceptance; the region `heartbeat` is rejected. | Fixed |
-| M20 | No size limits on probe frames, batches, errors or metadata. | `hub.rs:115` | 1 MiB frames, 500 results per batch, error and metadata truncated. A per-monitor rate limit is not added (it would drop legitimate spool replays). | Partial |
+| M20 | No size limits on probe frames, batches, errors or metadata. | `hub.rs:115` | 1 MiB frames, 500 results per batch, error and metadata truncated. v1.0.6: at most 60 stored results per monitor and worker within ±30 s of a result's `checked_at` (one query per batch; dropped results are acknowledged and logged). Normal checks and spool replays, which keep their original timestamps, stay far below it. | Fixed |
 | M21 | The probe read response bodies with no limit (OOM on a shared probe). | `probe/checks/http.rs:198`, `synthetic.rs:94`, `fivem.rs:38`, `external_status.rs:49`, `rdap.rs:39` | Shared 1 MiB capped reader. | Fixed |
 | M22 | A single check had no total time limit (about 30 minutes possible), starving shared probes. | `probe/checks/mod.rs:73-87`, `scheduler.rs:91-104` | Per-attempt cap (synthetic: one timeout per step), retries bounded by the interval, duplicate triggers dropped. | Fixed |
 | M23 | Dead WebSocket connections were never detected on either side. | `hub.rs:176`, `probe/main.rs:297` | Pings every 15 s, idle timeout of 45 s, non-blocking flush with spool fallback. | Fixed |
@@ -123,8 +123,8 @@ Other refactors:
 | L29 | DOWN alert repeated on Degraded↔Down flapping. | `engine.rs:605` | Fixed |
 | L30 | Certificate/domain expiry off by up to a day (12 h left was "expired"). | `probe/checks/tls.rs:83`, `rdap.rs:82` | Fixed |
 | L31 | SSL alert spam when regions saw different certificates; SSL alerts during maintenance; RDAP results read as SSL data. | `engine.rs:286-300` | Fixed |
-| L32 | Workers in the same region overwrite each other's region state. | `0001_initial.sql:65`, `engine.rs:241` | Open: needs a schema and quorum redesign |
-| L33 | Multiple replicas duplicate watcher work; the hub is per replica. | `engine.rs`, `hub.rs` | Partial: leader lock for watchers; assignment pushes still reach only the local replica's workers. Open: LISTEN/NOTIFY |
+| L32 | Workers in the same region overwrite each other's region state. | `0001_initial.sql:65`, `engine.rs:241` | Fixed in v1.0.6: state per monitor, region and worker (migration `0009`); quorum works on per-region views of the fresh workers; deleting a worker removes its state |
+| L33 | Multiple replicas duplicate watcher work; the hub is per replica. | `engine.rs`, `hub.rs` | Accepted: leader lock for watchers; one server replica is the supported setup, documented in the README with the session-mode Postgres requirement. No LISTEN/NOTIFY |
 
 ## Breaking changes
 
@@ -151,15 +151,25 @@ Each one is limited to what the fix needs.
    - `/health` errors have no `error` text.
    - A status page maintenance window with no monitors selected covers that page's monitors at creation time; it returns 400 if the page has none. The dashboard labels this "Monitors on this page".
 
+In v1.0.6:
+
+8. **SMTP turns on email verification.** The compose files now pass `SMTP_*` to the auth service too. Instances with SMTP set: new password accounts confirm their address before signing in, and invitations need a verified address. Existing accounts are marked verified once.
+9. **Invite-only without SMTP:** invited people can no longer register with a password; they use SSO or a social login.
+10. **Custom domains:** a domain set or changed after the upgrade (in the UI or the API) serves nothing until `POST /api/v1/status-pages/{id}/verify-domain` succeeds. Create and update no longer return 409 for a domain another page entered but never verified; the 409 comes from the verify step.
+11. **Region state:** monitor detail `regions[].consecutive_failures` is 0 while any fresh worker in the region is healthy, else the highest count among its workers. Migration `0009` drops region state left behind by deleted workers.
+
 ## Owner decisions
 
-- **Email verification for invitations (M3).** Recommended: when SMTP is configured, turn on Better Auth email verification and `requireEmailVerificationOnInvitation`. Without SMTP, allow password sign-up in invite-only mode only for the first account.
-- **Custom domain ownership (M7).** Add a DNS TXT verification step with a `custom_domain_verified_at` column, backfilling existing domains as verified.
-- **Page-wide unlock cap** (100 failures in 15 minutes locks new unlocks on that page). This protects weak passwords from distributed guessing, but anyone can trigger it. Tune it or drop it.
-- **Subscriber limits:** 10 subscribe attempts per hour per IP; 100 webhooks, 500 pending emails and 50,000 subscribers per page. Should webhook subscribers also need a challenge?
-- **`BOOTSTRAP_WORKER_TOKEN` unset** currently deletes the bootstrap worker. The alternative is to only revoke it on rotation.
-- **Multiple replicas:** add LISTEN/NOTIFY for assignment pushes, or document single-replica. The watcher leader lock needs a session-mode Postgres connection (not PgBouncer in transaction mode).
-- **Remaining open items:** per-worker region state (L32); a TimescaleDB daily continuous aggregate for uptime bars.
+Decided on 2026-12-04 and done in v1.0.6:
+
+- **Email verification for invitations (M3): yes.** With SMTP, Better Auth email verification and `requireEmailVerificationOnInvitation` are on. Without SMTP, invite-only instances allow password sign-up only for the first account.
+- **Custom domain ownership (M7): yes.** DNS TXT verification with a `custom_domain_verified_at` column; existing domains are backfilled as verified.
+- **Page-wide unlock cap:** kept at 100 failures in 15 minutes.
+- **Subscriber limits:** kept (10 subscribe attempts per hour per IP; 100 webhooks, 500 pending emails and 50,000 subscribers per page). No challenge for webhook subscribers.
+- **`BOOTSTRAP_WORKER_TOKEN` unset:** keeps deleting the bootstrap worker.
+- **Multiple replicas:** single-replica is documented (README, "One server replica"); no LISTEN/NOTIFY.
+- **Per-worker region state (L32):** done.
+- **TimescaleDB daily continuous aggregate** for uptime bars: not done; public status endpoints are already cached (M8).
 
 ## Verification
 

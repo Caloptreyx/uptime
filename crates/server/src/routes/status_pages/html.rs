@@ -108,7 +108,10 @@ fn status_page_html(index: &str, state: &AppState, page: &StatusPageRow) -> Stri
     let url = public_page_url(
         &state.config.public_url,
         &page.slug,
-        page.custom_domain.as_deref(),
+        verified_domain(
+            page.custom_domain.as_deref(),
+            page.custom_domain_verified_at,
+        ),
     );
     let description = page.description.clone().unwrap_or_else(|| {
         format!(

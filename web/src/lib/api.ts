@@ -23,6 +23,14 @@ export interface AuthProvidersResponse {
   twoFactorEnabled: boolean;
   /** Present on auth services with DISABLE_SIGNUP; true means only invited emails can register. */
   inviteOnly?: boolean;
+  /** True when the auth service has SMTP: password accounts confirm their email before signing in. */
+  emailVerification?: boolean;
+  /** Whether the email/password sign-up form can create an account right now (absent on older services). */
+  passwordSignup?: boolean;
+  passwordSignupClosedReason?:
+    | "password_auth_disabled"
+    | "invite_only_without_email_verification"
+    | null;
   providers: Array<{
     id: string;
     name: string;
@@ -245,6 +253,11 @@ export interface StatusPageItem {
   title: string;
   description: string | null;
   custom_domain: string | null;
+  /** Set once the DNS TXT record was confirmed; until then the domain does not serve the page. */
+  custom_domain_verified_at: string | null;
+  /** TXT record that proves ownership of `custom_domain` (null without a domain). */
+  custom_domain_record_name: string | null;
+  custom_domain_record_value: string | null;
   theme: string;
   layout_theme: string;
   bar_style: string;

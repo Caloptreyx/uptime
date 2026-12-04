@@ -375,7 +375,10 @@ pub(super) async fn hydrate_public_status(
         slug: page.slug,
         title: page.title,
         description: page.description,
-        custom_domain: page.custom_domain,
+        // Visitors and feeds link to the custom domain only once it serves the page.
+        custom_domain: page
+            .custom_domain
+            .filter(|_| page.custom_domain_verified_at.is_some()),
         theme: page.theme,
         layout_theme: page.layout_theme,
         bar_style: page.bar_style,
@@ -478,7 +481,8 @@ pub(super) async fn load_published_page_by_host(
     host: &str,
 ) -> ApiResult<StatusPageRow> {
     let page: StatusPageRow = sqlx::query_as(&format!(
-        "SELECT {STATUS_PAGE_ROW_COLUMNS} FROM status_pages WHERE LOWER(custom_domain) = $1 AND published = TRUE"
+        "SELECT {STATUS_PAGE_ROW_COLUMNS} FROM status_pages \
+         WHERE LOWER(custom_domain) = $1 AND custom_domain_verified_at IS NOT NULL AND published = TRUE"
     ))
     .bind(host)
     .fetch_one(&state.pool)

@@ -16,7 +16,7 @@ Self-hosted, distributed uptime monitoring and status page platform built with *
 - **Customizable Public & Private Status Pages**
   - Visual **Structure & Categories** editor (choose which monitors appear under which collapsible group with live group rollups)
   - **4 Layout Themes** (`Classic`, `Signal`, `Flat`, `Spark`), **7 Color Palettes** (`Forest`, `Dark`, `Slate`, `Terminal`, `Light`, `Minimal Light`, `System`), **3 Bar Styles** (`Bars`, `Signal`, `Blocks`), 30/60/90-day history range, 0–6 decimal precision, custom favicon & CSS
-  - Custom domains (`Host` / `X-Forwarded-Host`), Argon2id password protection with brute-force lockout, email + HMAC webhook subscribers, `/summary.json`, `/badge.svg`, and `/rss.xml`
+  - Custom domains with DNS TXT ownership verification (`Host` / `X-Forwarded-Host`), Argon2id password protection with brute-force lockout, email + HMAC webhook subscribers, `/summary.json`, `/badge.svg`, and `/rss.xml`
 - **Multi-Tenant Auth, SSO & Security**
   - **Server Admin** (first registered user automatically promoted) + **Organizations** (`owner`, `admin`, `member`)
   - Generic **OIDC/SSO** (Authentik, Keycloak, Pocket ID, Okta, Entra ID), GitHub & Google OAuth, TOTP 2FA with backup codes, and scoped organization API tokens
@@ -96,6 +96,26 @@ docker run -d --restart unless-stopped --name uptime-probe-eu-central \
 
 Or deploy [`docker-compose.probe.yml`](docker-compose.probe.yml) on Coolify / Docker with `UPTIME_SERVER_URL`, `UPTIME_WORKER_TOKEN`, and `UPTIME_REGION`.
 
+### Several probes in one region
+
+Each probe keeps its own state for every monitor, and the probes of a region are combined into one view of that region:
+
+- The region is healthy while any of its probes sees the target healthy, so one probe with a local network problem cannot mark the region down.
+- The region counts as down once all of its probes see the target failing and at least one of them has reached the monitor's failure confirmation count.
+- Probes that have not reported within the monitor's freshness window are left out, so an offline probe never hides an outage the others see. Deleting a probe in **Workers** removes its state at once.
+
+A probe can store at most 60 results per monitor within any 60 seconds of check time. Extra results are acknowledged and dropped; normal checks and the replay of a probe's disk spool stay far below that.
+
+## Status Page Custom Domains
+
+A custom domain serves its status page only after you prove you own it:
+
+1. Point the domain at your Uptime server (CNAME or A record) and enter it in the status page settings.
+2. Add the TXT record the **Status Pages** list shows: name `_uptime-verify.<your-domain>`, value `uptime-verify=<token>`. Each page gets its own token, and changing the domain issues a new one.
+3. Press **Verify domain**. The server looks the record up at that moment (at most 5 checks per page per minute; new records can take a few minutes to appear).
+
+Until then the page stays available at `/status/<slug>`, and feeds, embeds and notification links use that address. Another page can enter the same domain, but only the first page to verify it gets it. Domains connected before v1.0.6 were marked verified on upgrade.
+
 ---
 
 ## Container Images
@@ -123,8 +143,8 @@ Or deploy [`docker-compose.probe.yml`](docker-compose.probe.yml) on Coolify / Do
 | `TWO_FACTOR_ISSUER` | `auth` | Authenticator app issuer name (default `Uptime`) |
 | `METRICS_TOKEN` | `server` | Bearer token for Prometheus `/metrics` (`Authorization: Bearer …`; `?token=` also works but ends up in proxy logs). Unset: `/metrics` answers only clients on private networks (Prometheus on the same Docker network or LAN) and returns 404 to everyone else |
 | `METRICS_PUBLIC` | `server` | `true` serves `/metrics` to anyone when `METRICS_TOKEN` is unset (the previous default). The output lists every organization's monitors and workers |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM` | `server` | Optional instance-level SMTP for status page email subscribers |
-| `DISABLE_SIGNUP` | `auth` | `true` makes registration invite-only: only the first account and emails with a pending invitation can sign up |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_USERNAME`, `SMTP_PASSWORD` | `server`, `auth` | Optional instance-level SMTP. The server sends status page subscriber mail with it. The auth service sends account verification mail: with `SMTP_HOST` and `SMTP_FROM` set, email verification is on (see Security notes). Port 465 is implicit TLS; other ports (default 587) require STARTTLS |
+| `DISABLE_SIGNUP` | `auth` | `true` makes registration invite-only: only the first account and emails with a pending invitation can sign up. Without SMTP, invited people sign up with SSO or a social login; password sign-up is open only for the first account |
 | `STATUS_PAGE_ACCESS_SECRET` | `server` | Optional key for password-protected status page unlock cookies (defaults to `BETTER_AUTH_SECRET`). Values shorter than 32 characters or the `change_me…` example are ignored; with neither usable the server picks a random key at start-up, so visitors re-enter page passwords after a restart |
 | `TRUSTED_PROXIES` | `server` | Reverse proxies (IPs/CIDRs, or `private`) whose `X-Forwarded-For` / `X-Real-IP` set the client IP for the status page lockout, sign-in rate limits and the `/metrics` private-network check. Unset: the TCP peer is used. The compose files default to `private` (Traefik/Coolify, nginx on the host) |
 
@@ -134,9 +154,17 @@ See [`.env.example`](.env.example) for the complete list.
 
 - **Secrets.** Set `BETTER_AUTH_SECRET`, `BOOTSTRAP_WORKER_TOKEN` and `POSTGRES_PASSWORD` to random values before exposing an instance. Changing `BETTER_AUTH_SECRET` later signs everyone out and makes existing two-factor enrolments unusable: those users need their 2FA reset and must enrol again.
 - **Upgrading an install that ran on the example secret.** The auth service keeps using it so nobody is locked out, and logs a `SECURITY` error on every start until you rotate it (set a new `BETTER_AUTH_SECRET` on both `auth` and `server`).
+- **Email verification.** With SMTP configured for the auth service, new password accounts must open an emailed link (valid 1 hour) before they can sign in, and workspace invitations can only be opened, accepted or declined from a verified address. This includes the first account of a fresh install, so test the SMTP settings first. The first start with SMTP marks every existing account as verified, once (recorded in the `uptime_auth_email_verification` table). Accounts created by password while SMTP was off afterwards verify by email when they next sign in (the sign-in page offers a new link). The auth log says at startup whether verification is on.
 - **`/metrics`.** Without `METRICS_TOKEN` it is served only to private-network clients. Docker's userland proxy (IPv6 or hairpin connections to a published port) makes outside clients appear to come from the Docker gateway, so set `METRICS_TOKEN` when port 4100 is published to the internet.
 - **`TRUSTED_PROXIES=private` with a published port.** The compose default trusts forwarding headers from private addresses. When clients reach port 4100 directly (no reverse proxy in front), set `TRUSTED_PROXIES=` (empty) so nobody connecting through the Docker gateway can choose their own client IP.
 - **API tokens.** Roles are `member`, `admin` and `owner`; a token never exceeds its creator's current role and stops working when the creator leaves the organization or is banned. Tokens cannot create other tokens.
+
+### One server replica
+
+Run **one** `server` container per installation. The probe hub (the live WebSocket connections of your probes) lives in that process: with several replicas, a monitor created, edited or triggered through one replica reaches only the probes connected to that same replica, until they reconnect. Several `auth` replicas are fine.
+
+- **Restarts and rolling deploys** are safe. The background watchers (overdue heartbeats, maintenance windows, pruning old status page unlock attempts) run only in the replica that holds a Postgres advisory lock, so a short overlap during a deploy does not run them twice.
+- **Connection poolers.** That lock is held by a dedicated session, so `DATABASE_URL` must reach Postgres directly or through a pooler in **session** mode. Behind PgBouncer in transaction mode the lock is unreliable and the watchers can run in two replicas at once.
 
 ---
 

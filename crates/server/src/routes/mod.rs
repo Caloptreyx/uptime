@@ -215,6 +215,10 @@ fn api_router(state: AppState) -> Router {
             put(status_pages::manage::update_status_page_monitors),
         )
         .route(
+            "/api/v1/status-pages/{id}/verify-domain",
+            post(status_pages::manage::verify_custom_domain),
+        )
+        .route(
             "/api/v1/status-pages/{id}/structure",
             get(status_pages::manage::get_status_page_structure)
                 .put(status_pages::manage::update_status_page_structure),

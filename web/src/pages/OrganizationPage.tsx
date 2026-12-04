@@ -72,6 +72,16 @@ const ERROR_COPY: Record<string, string> = {
     "You are the only owner. Make another member an owner before you leave.",
   YOU_CANNOT_LEAVE_THE_ORGANIZATION_WITHOUT_AN_OWNER:
     "A workspace needs at least one owner. Make another member an owner first.",
+  EMAIL_VERIFICATION_REQUIRED_FOR_INVITATION:
+    "Verify your email address to open this invitation. Use the link we emailed you, or send a new one.",
+  EMAIL_VERIFICATION_REQUIRED_BEFORE_ACCEPTING_OR_REJECTING_INVITATION:
+    "Verify your email address before you accept or decline this invitation. Use the link we emailed you, or send a new one.",
+};
+
+/** Invitation errors the signed-in user fixes by verifying their email address. */
+const VERIFY_EMAIL_CODES: Record<string, true> = {
+  EMAIL_VERIFICATION_REQUIRED_FOR_INVITATION: true,
+  EMAIL_VERIFICATION_REQUIRED_BEFORE_ACCEPTING_OR_REJECTING_INVITATION: true,
 };
 
 function authErrorText(
@@ -89,6 +99,8 @@ const inviteLink = (id: string) =>
 function InvitationPanel({ invitationId, onDone }: { invitationId: string; onDone: () => void }) {
   const [details, setDetails] = useState<InvitationDetails | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [needsVerifiedEmail, setNeedsVerifiedEmail] = useState(false);
+  const [verifyMail, setVerifyMail] = useState<"idle" | "sending" | "sent">("idle");
   const [busy, setBusy] = useState<"accept" | "decline" | null>(null);
 
   useEffect(() => {
@@ -98,6 +110,7 @@ function InvitationPanel({ invitationId, onDone }: { invitationId: string; onDon
       .then((res) => {
         if (cancelled) return;
         if (res.error) {
+          setNeedsVerifiedEmail(VERIFY_EMAIL_CODES[res.error.code ?? ""] === true);
           setError(authErrorText(res.error, "Could not load this invitation."));
         } else {
           setDetails(res.data as unknown as InvitationDetails);
@@ -119,6 +132,7 @@ function InvitationPanel({ invitationId, onDone }: { invitationId: string; onDon
       : await authClient.organization.rejectInvitation({ invitationId });
     if (res.error) {
       setBusy(null);
+      setNeedsVerifiedEmail(VERIFY_EMAIL_CODES[res.error.code ?? ""] === true);
       setError(authErrorText(res.error, "Could not update this invitation."));
       return;
     }
@@ -129,6 +143,25 @@ function InvitationPanel({ invitationId, onDone }: { invitationId: string; onDon
     }
     setBusy(null);
     onDone();
+  };
+
+  // The link signs the user in again and brings them back to this invitation.
+  const sendVerificationLink = async () => {
+    setVerifyMail("sending");
+    const session = await authClient.getSession();
+    const userEmail = session.data?.user.email;
+    const res = userEmail
+      ? await authClient.sendVerificationEmail({
+          email: userEmail,
+          callbackURL: `/organization?invitation=${encodeURIComponent(invitationId)}`,
+        })
+      : null;
+    if (!res || res.error) {
+      setVerifyMail("idle");
+      setError(res?.error?.message || "Could not send a verification link.");
+      return;
+    }
+    setVerifyMail("sent");
   };
 
   return (
@@ -155,6 +188,20 @@ function InvitationPanel({ invitationId, onDone }: { invitationId: string; onDon
         </p>
       )}
       <div className="mt-4 flex flex-col-reverse gap-2 sm:flex-row">
+        {needsVerifiedEmail && (
+          <button
+            type="button"
+            disabled={verifyMail !== "idle"}
+            onClick={sendVerificationLink}
+            className="pg-btn pg-btn--primary"
+          >
+            {verifyMail === "sending"
+              ? "Sending..."
+              : verifyMail === "sent"
+                ? "Link sent, check your email"
+                : "Send verification link"}
+          </button>
+        )}
         {details ? (
           <>
             <button

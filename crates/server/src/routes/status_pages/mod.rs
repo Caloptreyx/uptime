@@ -12,6 +12,7 @@ use crate::client_ip::{ClientIp, peer_ip};
 use crate::crypto::{constant_time_eq, generate_token};
 use crate::error::{ApiError, ApiResult};
 use crate::routes::monitors::DailyUptimeBar;
+use crate::services::domain_verification::{record_label, record_name, record_value, value_prefix};
 use crate::services::maintenance::sync_maintenance_windows;
 use crate::services::notify::{SubscriberNotice, notify_status_page_subscribers};
 use crate::state::AppState;
@@ -51,7 +52,7 @@ const ACCESS_COOKIE_TTL_SECS: i64 = 86_400; // 24 hours
 /// stay compile-time strings).
 macro_rules! status_page_columns {
     () => {
-        "id, org_id, slug, title, description, custom_domain, theme, \
+        "id, org_id, slug, title, description, custom_domain, custom_domain_verified_at, theme, \
          layout_theme, bar_style, bar_days, \
          sections_collapsible_default, sections_collapsed_default, \
          accent_color, logo_url, favicon_url, custom_css, footer_text, hide_powered_by, \
@@ -60,11 +61,19 @@ macro_rules! status_page_columns {
 }
 
 /// Column list for selecting a [`StatusPageRow`].
-const STATUS_PAGE_ROW_COLUMNS: &str = concat!(status_page_columns!(), ", password_hash");
-/// Column list for selecting or returning a [`StatusPageDto`].
+const STATUS_PAGE_ROW_COLUMNS: &str = concat!(
+    status_page_columns!(),
+    ", password_hash, custom_domain_token"
+);
+/// Column list for selecting or returning a [`StatusPageDto`]. The DNS record the owner must
+/// publish is built here as in [`record_name`] and [`record_value`] (NULL without a domain).
 const STATUS_PAGE_DTO_COLUMNS: &str = concat!(
     status_page_columns!(),
-    ", (password_hash IS NOT NULL) AS password_protected"
+    ", (password_hash IS NOT NULL) AS password_protected, '",
+    record_label!(),
+    ".' || LOWER(custom_domain) AS custom_domain_record_name, '",
+    value_prefix!(),
+    "' || custom_domain_token AS custom_domain_record_value"
 );
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -75,6 +84,9 @@ struct StatusPageRow {
     pub title: String,
     pub description: Option<String>,
     pub custom_domain: Option<String>,
+    pub custom_domain_verified_at: Option<DateTime<Utc>>,
+    /// Value the domain's TXT record must hold; regenerated whenever the domain changes.
+    pub custom_domain_token: Option<String>,
     pub theme: String,
     pub layout_theme: String,
     pub bar_style: String,
@@ -102,6 +114,11 @@ pub struct StatusPageDto {
     pub title: String,
     pub description: Option<String>,
     pub custom_domain: Option<String>,
+    /// When the domain's DNS TXT record was confirmed; until then the domain serves nothing.
+    pub custom_domain_verified_at: Option<DateTime<Utc>>,
+    /// Name and value of the TXT record that proves ownership of `custom_domain`.
+    pub custom_domain_record_name: Option<String>,
+    pub custom_domain_record_value: Option<String>,
     pub theme: String,
     pub layout_theme: String,
     pub bar_style: String,
@@ -124,12 +141,15 @@ pub struct StatusPageDto {
 impl From<StatusPageRow> for StatusPageDto {
     fn from(r: StatusPageRow) -> Self {
         Self {
+            custom_domain_record_name: r.custom_domain.as_deref().map(record_name),
+            custom_domain_record_value: r.custom_domain_token.as_deref().map(record_value),
             id: r.id,
             org_id: r.org_id,
             slug: r.slug,
             title: r.title,
             description: r.description,
             custom_domain: r.custom_domain,
+            custom_domain_verified_at: r.custom_domain_verified_at,
             theme: r.theme,
             layout_theme: r.layout_theme,
             bar_style: r.bar_style,
@@ -601,7 +621,8 @@ fn public_url_host(public_url: &str) -> Option<String> {
 }
 
 /// Rejects a custom domain that is the dashboard's own host (it would replace the dashboard
-/// with the status page) or that another status page already uses.
+/// with the status page) or that another status page has verified. Unverified claims do not
+/// count: whoever proves ownership first gets the domain, so a page cannot squat on it.
 async fn ensure_custom_domain_available(
     state: &AppState,
     domain: Option<&str>,
@@ -616,7 +637,8 @@ async fn ensure_custom_domain_available(
         )));
     }
     let taken: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM status_pages WHERE LOWER(custom_domain) = $1 AND ($2::uuid IS NULL OR id <> $2))",
+        "SELECT EXISTS(SELECT 1 FROM status_pages WHERE LOWER(custom_domain) = LOWER($1) \
+         AND custom_domain_verified_at IS NOT NULL AND ($2::uuid IS NULL OR id <> $2))",
     )
     .bind(domain)
     .bind(page_id)
@@ -624,7 +646,7 @@ async fn ensure_custom_domain_available(
     .await?;
     if taken {
         return Err(ApiError::Conflict(format!(
-            "{domain} is already connected to another status page"
+            "{domain} is already verified for another status page"
         )));
     }
     Ok(())
@@ -709,7 +731,14 @@ fn xml_escape(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-/// Canonical public URL of a status page: its custom domain when set, else `/status/{slug}`.
+/// The custom domain when its ownership is verified: only then does it serve the page, so
+/// public links use it only then.
+fn verified_domain(domain: Option<&str>, verified_at: Option<DateTime<Utc>>) -> Option<&str> {
+    domain.filter(|_| verified_at.is_some())
+}
+
+/// Canonical public URL of a status page: its custom domain when given (pass only a verified
+/// one, see [`verified_domain`]), else `/status/{slug}`.
 fn public_page_url(public_url: &str, slug: &str, custom_domain: Option<&str>) -> String {
     match custom_domain {
         Some(domain) => format!("https://{domain}/"),
