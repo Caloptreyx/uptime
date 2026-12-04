@@ -9,6 +9,7 @@ pub mod health;
 pub mod heartbeat;
 pub mod incidents;
 pub mod metrics;
+pub mod monitor_history;
 pub mod monitors;
 pub mod probe_ws;
 pub mod session;
@@ -103,6 +104,10 @@ fn api_router(state: AppState) -> Router {
         .route(
             "/api/v1/monitors/import",
             post(config_sync::import_monitors),
+        )
+        .route(
+            "/api/v1/monitors/history",
+            get(monitor_history::get_monitor_history),
         )
         .route(
             "/api/v1/monitors/{id}",
