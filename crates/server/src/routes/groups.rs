@@ -1,6 +1,7 @@
 //! Monitor groups and colored tags.
 
 use crate::auth::{AuthContext, OrgRole};
+use crate::repositories::ownership::{Owned, require_owned};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use axum::Json;
@@ -77,8 +78,7 @@ pub async fn list_groups(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> ApiResult<Json<Vec<MonitorGroupDto>>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Member)?;
+    let org_id = auth.active_org(OrgRole::Member)?;
 
     let groups: Vec<MonitorGroupDto> = sqlx::query_as(
         r#"
@@ -100,8 +100,7 @@ pub async fn create_group(
     auth: AuthContext,
     Json(req): Json<CreateGroupRequest>,
 ) -> ApiResult<Json<MonitorGroupDto>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Member)?;
+    let org_id = auth.active_org(OrgRole::Member)?;
 
     let name = req.name.trim();
     if name.is_empty() {
@@ -194,11 +193,7 @@ pub async fn delete_group(
     auth: AuthContext,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let org_id: String = sqlx::query_scalar("SELECT org_id FROM monitor_groups WHERE id = $1")
-        .bind(id)
-        .fetch_one(&state.pool)
-        .await?;
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
+    require_owned(&state.pool, &auth, Owned::MonitorGroup, id, OrgRole::Admin).await?;
 
     sqlx::query("DELETE FROM monitor_groups WHERE id = $1")
         .bind(id)
@@ -212,8 +207,7 @@ pub async fn list_tags(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> ApiResult<Json<Vec<MonitorTagDto>>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Member)?;
+    let org_id = auth.active_org(OrgRole::Member)?;
 
     let tags: Vec<MonitorTagDto> = sqlx::query_as(
         r#"
@@ -235,8 +229,7 @@ pub async fn create_tag(
     auth: AuthContext,
     Json(req): Json<CreateTagRequest>,
 ) -> ApiResult<Json<MonitorTagDto>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Member)?;
+    let org_id = auth.active_org(OrgRole::Member)?;
 
     let name = req.name.trim().to_lowercase();
     if name.is_empty() || name.len() > 48 {

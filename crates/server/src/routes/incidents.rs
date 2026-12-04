@@ -70,8 +70,7 @@ pub async fn list_incidents(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> ApiResult<Json<Vec<IncidentDto>>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Member)?;
+    let org_id = auth.active_org(OrgRole::Member)?;
 
     let rows: Vec<IncidentDto> = sqlx::query_as(
         r#"
@@ -129,8 +128,7 @@ pub async fn create_incident(
     auth: AuthContext,
     Json(mut req): Json<CreateIncidentRequest>,
 ) -> ApiResult<Json<IncidentDetailDto>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Member)?;
+    let org_id = auth.active_org(OrgRole::Member)?;
     if req.title.trim().is_empty() {
         return Err(ApiError::BadRequest("incident title is required".into()));
     }

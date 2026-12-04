@@ -114,6 +114,13 @@ impl AuthContext {
             })
     }
 
+    /// The active organization, after checking the caller holds at least `min_role` in it.
+    pub fn active_org(&self, min_role: OrgRole) -> Result<String, ApiError> {
+        let org_id = self.active_org_id()?;
+        self.require_org_role(&org_id, min_role)?;
+        Ok(org_id)
+    }
+
     pub fn org_role(&self, org_id: &str) -> Option<OrgRole> {
         self.memberships
             .iter()

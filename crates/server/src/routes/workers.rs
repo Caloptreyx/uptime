@@ -46,8 +46,7 @@ pub async fn list_workers(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> ApiResult<Json<Vec<WorkerDto>>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Member)?;
+    let org_id = auth.active_org(OrgRole::Member)?;
 
     let workers: Vec<WorkerDto> = sqlx::query_as(
         r#"
@@ -92,8 +91,7 @@ pub async fn create_worker(
         auth.require_server_admin()?;
         None
     } else {
-        let org_id = auth.active_org_id()?;
-        auth.require_org_role(&org_id, OrgRole::Admin)?;
+        let org_id = auth.active_org(OrgRole::Admin)?;
         Some(org_id)
     };
 

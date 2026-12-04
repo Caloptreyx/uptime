@@ -1,5 +1,6 @@
 use crate::state::AppState;
 use crate::auth::{AuthContext, OrgRole};
+use crate::repositories::ownership::{Owned, require_owned};
 use crate::error::{ApiError, ApiResult};
 use crate::services::notify::{AlertEvent, send_single};
 use axum::Json;
@@ -36,8 +37,7 @@ pub async fn list_channels(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> ApiResult<Json<Vec<ChannelDto>>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Member)?;
+    let org_id = auth.active_org(OrgRole::Member)?;
 
     let rows: Vec<ChannelDto> = sqlx::query_as(
         r#"
@@ -59,8 +59,7 @@ pub async fn create_channel(
     auth: AuthContext,
     Json(req): Json<CreateChannelRequest>,
 ) -> ApiResult<Json<ChannelDto>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
+    let org_id = auth.active_org(OrgRole::Admin)?;
 
     let allowed = [
         "discord",
@@ -115,12 +114,7 @@ pub async fn update_channel(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateChannelRequest>,
 ) -> ApiResult<Json<ChannelDto>> {
-    let org_id: String =
-        sqlx::query_scalar("SELECT org_id FROM notification_channels WHERE id = $1")
-            .bind(id)
-            .fetch_one(&state.pool)
-            .await?;
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
+    let org_id = require_owned(&state.pool, &auth, Owned::Channel, id, OrgRole::Admin).await?;
 
     let name = req.name.as_deref().map(str::trim);
     if name.is_some_and(str::is_empty) {
@@ -218,13 +212,7 @@ pub async fn delete_channel(
     auth: AuthContext,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let org_id: String =
-        sqlx::query_scalar("SELECT org_id FROM notification_channels WHERE id = $1")
-            .bind(id)
-            .fetch_one(&state.pool)
-            .await?;
-
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
+    require_owned(&state.pool, &auth, Owned::Channel, id, OrgRole::Admin).await?;
     sqlx::query("DELETE FROM notification_channels WHERE id = $1")
         .bind(id)
         .execute(&state.pool)

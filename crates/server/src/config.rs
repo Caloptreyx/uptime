@@ -11,6 +11,29 @@ pub struct SmtpConfig {
     pub password: Option<String>,
 }
 
+/// Which organizations may point monitors on shared probes and notification channels at
+/// loopback, private or link-local addresses (`PRIVATE_TARGETS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrivateTargets {
+    /// Organizations with a server admin among their members (the operator's own); default.
+    AdminOrgs,
+    /// Every organization (single-tenant installs that trust all users).
+    All,
+    /// No organization.
+    None,
+}
+
+impl PrivateTargets {
+    fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "admin-orgs" | "admin_orgs" | "admins" => Some(Self::AdminOrgs),
+            "all" | "allow" | "true" => Some(Self::All),
+            "none" | "deny" | "false" => Some(Self::None),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     pub database_url: String,
@@ -27,6 +50,8 @@ pub struct AppConfig {
     pub smtp: Option<SmtpConfig>,
     /// Proxies whose `X-Forwarded-For` / `X-Real-IP` are believed (`TRUSTED_PROXIES`).
     pub trusted_proxies: TrustedProxies,
+    /// Who may reach private network targets through shared probes and notifications.
+    pub private_targets: PrivateTargets,
 }
 
 fn normalize_origin(url: &str) -> Option<String> {
@@ -164,6 +189,15 @@ impl AppConfig {
             );
         }
 
+        let raw_private_targets = env::var("PRIVATE_TARGETS").unwrap_or_default();
+        let private_targets = PrivateTargets::parse(&raw_private_targets).unwrap_or_else(|| {
+            tracing::warn!(
+                value = %raw_private_targets,
+                "unknown PRIVATE_TARGETS value (expected admin-orgs, all or none); using admin-orgs"
+            );
+            PrivateTargets::AdminOrgs
+        });
+
         let metrics_token = env::var("METRICS_TOKEN")
             .ok()
             .filter(|s| !s.trim().is_empty());
@@ -228,6 +262,7 @@ impl AppConfig {
             status_page_access_secret,
             smtp,
             trusted_proxies,
+            private_targets,
         }
     }
 }

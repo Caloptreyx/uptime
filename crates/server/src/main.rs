@@ -3,6 +3,7 @@ mod client_ip;
 mod config;
 mod crypto;
 mod error;
+mod repositories;
 mod routes;
 mod services;
 mod state;
@@ -12,6 +13,7 @@ use config::AppConfig;
 use crypto::sha256_hex;
 use pulsegrid_shared::DashboardEvent;
 use reqwest::Client;
+use services::outbound::Outbound;
 use services::probe_hub::ProbeHub;
 use sqlx::postgres::PgPoolOptions;
 use state::AppState;
@@ -71,6 +73,7 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState {
         pool,
         http,
+        outbound: Outbound::new()?,
         config: config.clone(),
         hub: ProbeHub::new(),
         events_tx,

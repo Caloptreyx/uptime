@@ -43,6 +43,12 @@ pub struct MonitorAssignment {
     pub timeout_ms: u64,
     pub retries: u8,
     pub revision: i64,
+    /// When true the probe must refuse targets that resolve to loopback, private, link-local
+    /// or otherwise internal addresses (`pulsegrid_shared::net::is_public_ip`). Set for
+    /// monitors of organizations that may not reach private networks through a shared probe.
+    /// Absent in messages from older servers, which means unrestricted.
+    #[serde(default)]
+    pub restrict_private_targets: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

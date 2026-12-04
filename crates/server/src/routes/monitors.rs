@@ -1,5 +1,6 @@
 use crate::auth::{AuthContext, OrgRole};
 use crate::crypto::generate_token;
+use crate::repositories::ownership::{Owned, require_owned};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use axum::Json;
@@ -124,8 +125,7 @@ pub async fn get_overview(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> ApiResult<Json<OverviewResponse>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Member)?;
+    let org_id = auth.active_org(OrgRole::Member)?;
 
     let (total_monitors, up_monitors, degraded_monitors, down_monitors, paused_monitors): (
         i64,
@@ -209,8 +209,7 @@ pub async fn list_monitors(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> ApiResult<Json<Vec<MonitorListItem>>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Member)?;
+    let org_id = auth.active_org(OrgRole::Member)?;
 
     let monitors: Vec<MonitorDto> = sqlx::query_as(
         r#"
@@ -287,8 +286,7 @@ pub async fn create_monitor(
     auth: AuthContext,
     Json(req): Json<CreateMonitorRequest>,
 ) -> ApiResult<Json<MonitorListItem>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Member)?;
+    let org_id = auth.active_org(OrgRole::Member)?;
 
     if req.name.trim().is_empty() {
         return Err(ApiError::BadRequest("monitor name is required".into()));
@@ -769,12 +767,7 @@ pub async fn delete_monitor(
     auth: AuthContext,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let org_id: String = sqlx::query_scalar("SELECT org_id FROM monitors WHERE id = $1")
-        .bind(id)
-        .fetch_one(&state.pool)
-        .await?;
-
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
+    require_owned(&state.pool, &auth, Owned::Monitor, id, OrgRole::Admin).await?;
 
     // Auto incidents only ever resolve through the monitor's own checks; once it is gone they
     // would stay open forever (monitor_id becomes NULL), so close them with a timeline note.

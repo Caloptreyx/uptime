@@ -118,6 +118,8 @@ pub async fn load_assignments_for_worker(
                 timeout_ms: row.timeout_ms.max(500) as u64,
                 retries: row.retries.clamp(0, 5) as u8,
                 revision: row.revision,
+                // Set per organization by the private target policy (PRIVATE_TARGETS).
+                restrict_private_targets: false,
             });
         }
     }

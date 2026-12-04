@@ -57,8 +57,7 @@ pub async fn export_config(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> ApiResult<Json<DeclarativeConfigDocument>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Member)?;
+    let org_id = auth.active_org(OrgRole::Member)?;
 
     let rows: Vec<ExistingMonitorRow> = sqlx::query_as(
         r#"
@@ -103,8 +102,7 @@ pub async fn apply_config(
     auth: AuthContext,
     Json(req): Json<ApplyConfigRequest>,
 ) -> ApiResult<Json<ApplyConfigReport>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
+    let org_id = auth.active_org(OrgRole::Admin)?;
 
     // Validate every desired monitor up front so apply is atomic against invalid inputs
     let mut seen_names = HashSet::new();
@@ -295,8 +293,7 @@ pub async fn import_monitors(
     auth: AuthContext,
     Json(req): Json<ImportMonitorsRequest>,
 ) -> ApiResult<Json<ImportMonitorsResponse>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
+    let org_id = auth.active_org(OrgRole::Admin)?;
 
     let (format_detected, parsed, mut skipped) =
         parse_imported_monitors(&req.format, &req.payload).map_err(ApiError::BadRequest)?;

@@ -1,13 +1,13 @@
 //! Scheduled maintenance windows (organization-wide or per status page).
 
 use super::*;
+use crate::repositories::ownership::{Owned, require_owned};
 
 pub async fn list_maintenance(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> ApiResult<Json<Vec<MaintenanceDto>>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Member)?;
+    let org_id = auth.active_org(OrgRole::Member)?;
 
     let rows: Vec<MaintenanceDto> = sqlx::query_as(
         r#"
@@ -30,8 +30,7 @@ pub async fn create_org_maintenance(
     auth: AuthContext,
     Json(req): Json<CreateMaintenanceRequest>,
 ) -> ApiResult<Json<MaintenanceDto>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
+    let org_id = auth.active_org(OrgRole::Admin)?;
     if let Some(page_id) = req.status_page_id {
         // The page must belong to the caller's org, or the window would show on another tenant's page.
         let owned: bool = sqlx::query_scalar(
@@ -54,11 +53,7 @@ pub async fn create_maintenance(
     Path(page_id): Path<Uuid>,
     Json(req): Json<CreateMaintenanceRequest>,
 ) -> ApiResult<Json<MaintenanceDto>> {
-    let org_id: String = sqlx::query_scalar("SELECT org_id FROM status_pages WHERE id = $1")
-        .bind(page_id)
-        .fetch_one(&state.pool)
-        .await?;
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
+    let org_id = require_owned(&state.pool, &auth, Owned::StatusPage, page_id, OrgRole::Admin).await?;
     insert_maintenance(&state, &org_id, Some(page_id), req).await
 }
 
@@ -152,11 +147,7 @@ pub async fn delete_maintenance(
     auth: AuthContext,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let org_id: String = sqlx::query_scalar("SELECT org_id FROM maintenance_windows WHERE id = $1")
-        .bind(id)
-        .fetch_one(&state.pool)
-        .await?;
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
+    require_owned(&state.pool, &auth, Owned::MaintenanceWindow, id, OrgRole::Admin).await?;
 
     sqlx::query("DELETE FROM maintenance_windows WHERE id = $1")
         .bind(id)

@@ -1,13 +1,13 @@
 //! Status page management: CRUD, monitor structure and subscriber admin.
 
 use super::*;
+use crate::repositories::ownership::{Owned, require_owned};
 
 pub async fn list_status_pages(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> ApiResult<Json<Vec<StatusPageDto>>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Member)?;
+    let org_id = auth.active_org(OrgRole::Member)?;
 
     let pages: Vec<StatusPageDto> = sqlx::query_as(
         r#"
@@ -34,8 +34,7 @@ pub async fn create_status_page(
     auth: AuthContext,
     Json(req): Json<CreateStatusPageRequest>,
 ) -> ApiResult<Json<StatusPageDto>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
+    let org_id = auth.active_org(OrgRole::Admin)?;
 
     let slug = validate_slug(&req.slug)?;
     let title = req.title.trim();
@@ -420,11 +419,7 @@ pub async fn get_status_page_structure(
     auth: AuthContext,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<StatusPageStructureResponse>> {
-    let org_id: String = sqlx::query_scalar("SELECT org_id FROM status_pages WHERE id = $1")
-        .bind(id)
-        .fetch_one(&state.pool)
-        .await?;
-    auth.require_org_role(&org_id, OrgRole::Member)?;
+    require_owned(&state.pool, &auth, Owned::StatusPage, id, OrgRole::Member).await?;
 
     let section_rows: Vec<SectionRow> = sqlx::query_as(
         r#"
@@ -504,11 +499,7 @@ pub async fn update_status_page_structure(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateStatusPageStructureRequest>,
 ) -> ApiResult<Json<StatusPageStructureResponse>> {
-    let org_id: String = sqlx::query_scalar("SELECT org_id FROM status_pages WHERE id = $1")
-        .bind(id)
-        .fetch_one(&state.pool)
-        .await?;
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
+    let org_id = require_owned(&state.pool, &auth, Owned::StatusPage, id, OrgRole::Admin).await?;
 
     apply_structure_tx(&state.pool, id, &org_id, &req.sections).await?;
     get_status_page_structure(State(state), auth, Path(id)).await
@@ -520,11 +511,7 @@ pub async fn update_status_page_monitors(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateStatusPageMonitorsRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let org_id: String = sqlx::query_scalar("SELECT org_id FROM status_pages WHERE id = $1")
-        .bind(id)
-        .fetch_one(&state.pool)
-        .await?;
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
+    let org_id = require_owned(&state.pool, &auth, Owned::StatusPage, id, OrgRole::Admin).await?;
 
     let mut grouped: Vec<(String, Vec<StatusPageSectionMonitorInput>)> = Vec::new();
     for item in req.monitors {
@@ -571,11 +558,7 @@ pub async fn delete_status_page(
     auth: AuthContext,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let org_id: String = sqlx::query_scalar("SELECT org_id FROM status_pages WHERE id = $1")
-        .bind(id)
-        .fetch_one(&state.pool)
-        .await?;
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
+    require_owned(&state.pool, &auth, Owned::StatusPage, id, OrgRole::Admin).await?;
 
     sqlx::query("DELETE FROM status_pages WHERE id = $1")
         .bind(id)
@@ -590,11 +573,7 @@ pub async fn list_subscribers(
     auth: AuthContext,
     Path(page_id): Path<Uuid>,
 ) -> ApiResult<Json<Vec<SubscriberDto>>> {
-    let org_id: String = sqlx::query_scalar("SELECT org_id FROM status_pages WHERE id = $1")
-        .bind(page_id)
-        .fetch_one(&state.pool)
-        .await?;
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
+    require_owned(&state.pool, &auth, Owned::StatusPage, page_id, OrgRole::Admin).await?;
 
     let subs: Vec<SubscriberDto> = sqlx::query_as(
         r#"
@@ -616,11 +595,7 @@ pub async fn delete_subscriber(
     auth: AuthContext,
     Path((page_id, sub_id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let org_id: String = sqlx::query_scalar("SELECT org_id FROM status_pages WHERE id = $1")
-        .bind(page_id)
-        .fetch_one(&state.pool)
-        .await?;
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
+    require_owned(&state.pool, &auth, Owned::StatusPage, page_id, OrgRole::Admin).await?;
 
     sqlx::query("DELETE FROM status_page_subscribers WHERE id = $1 AND status_page_id = $2")
         .bind(sub_id)

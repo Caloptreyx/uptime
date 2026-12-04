@@ -2,6 +2,7 @@
 
 use crate::auth::{AuthContext, OrgRole};
 use crate::crypto::{generate_token, sha256_hex};
+use crate::repositories::ownership::{Owned, require_owned};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 use axum::Json;
@@ -43,8 +44,7 @@ pub async fn list_api_tokens(
     State(state): State<AppState>,
     auth: AuthContext,
 ) -> ApiResult<Json<Vec<ApiTokenDto>>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
+    let org_id = auth.active_org(OrgRole::Admin)?;
 
     let rows: Vec<ApiTokenDto> = sqlx::query_as(
         r#"
@@ -66,8 +66,7 @@ pub async fn create_api_token(
     auth: AuthContext,
     Json(req): Json<CreateApiTokenRequest>,
 ) -> ApiResult<Json<CreateApiTokenResponse>> {
-    let org_id = auth.active_org_id()?;
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
+    let org_id = auth.active_org(OrgRole::Admin)?;
     // Tokens act as their creator's membership (see `authenticate_api_token`), so a server admin
     // must join the organization before issuing one for it.
     let Some(creator_role) = auth.org_role(&org_id) else {
@@ -138,11 +137,7 @@ pub async fn delete_api_token(
     auth: AuthContext,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let org_id: String = sqlx::query_scalar("SELECT org_id FROM api_tokens WHERE id = $1")
-        .bind(id)
-        .fetch_one(&state.pool)
-        .await?;
-    auth.require_org_role(&org_id, OrgRole::Admin)?;
+    require_owned(&state.pool, &auth, Owned::ApiToken, id, OrgRole::Admin).await?;
 
     sqlx::query("DELETE FROM api_tokens WHERE id = $1")
         .bind(id)
