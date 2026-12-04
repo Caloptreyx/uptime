@@ -85,7 +85,7 @@ impl ProbeHub {
 
     /// Removes session `conn_id`; true when `worker_id` has no session left and is now offline.
     pub async fn unregister(&self, worker_id: Uuid, conn_id: Uuid) -> bool {
-        remove_session(&mut self.connections.write().await, worker_id, conn_id)
+        remove_session(&mut *self.connections.write().await, worker_id, conn_id)
     }
 
     /// Number of connected workers.
