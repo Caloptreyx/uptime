@@ -1,4 +1,4 @@
-use crate::AppState;
+use crate::state::AppState;
 use crate::auth::AuthContext;
 use crate::error::{ApiError, ApiResult};
 use axum::Json;

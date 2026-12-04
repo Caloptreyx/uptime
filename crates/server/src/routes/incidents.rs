@@ -1,4 +1,4 @@
-use crate::AppState;
+use crate::state::AppState;
 use crate::auth::{AuthContext, OrgRole};
 use crate::error::{ApiError, ApiResult};
 use axum::Json;
@@ -192,12 +192,12 @@ pub async fn create_incident(
         title: incident.title.clone(),
     });
 
-    crate::notify::notify_status_page_subscribers(
+    crate::services::notify::notify_status_page_subscribers(
         &state.pool,
         &state.http,
         &state.config.public_url,
         state.config.smtp.as_ref(),
-        crate::notify::SubscriberNotice {
+        crate::services::notify::SubscriberNotice {
             org_id,
             status_page_id: None,
             monitor_id: incident.monitor_id,
@@ -355,12 +355,12 @@ pub async fn add_incident_update(
         "incident.updated"
     };
 
-    crate::notify::notify_status_page_subscribers(
+    crate::services::notify::notify_status_page_subscribers(
         &state.pool,
         &state.http,
         &state.config.public_url,
         state.config.smtp.as_ref(),
-        crate::notify::SubscriberNotice {
+        crate::services::notify::SubscriberNotice {
             org_id,
             status_page_id: None,
             monitor_id,

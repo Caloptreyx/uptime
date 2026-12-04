@@ -1,36 +1,23 @@
-mod api;
 mod auth;
 mod client_ip;
 mod config;
-mod engine;
+mod crypto;
 mod error;
-mod hub;
-mod notify;
+mod routes;
+mod services;
+mod state;
+mod workers;
 
-use axum::http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, COOKIE};
-use axum::http::{HeaderName, HeaderValue, Method};
 use config::AppConfig;
-use hub::{ProbeHub, hash_worker_token};
+use crypto::sha256_hex;
 use pulsegrid_shared::DashboardEvent;
 use reqwest::Client;
-use sqlx::PgPool;
+use services::probe_hub::ProbeHub;
 use sqlx::postgres::PgPoolOptions;
+use state::AppState;
 use std::time::Duration;
 use tokio::sync::broadcast;
-use tower_http::compression::CompressionLayer;
-use tower_http::cors::CorsLayer;
-use tower_http::services::{ServeDir, ServeFile};
-use tower_http::trace::TraceLayer;
 use tracing::info;
-
-#[derive(Clone)]
-pub struct AppState {
-    pub pool: PgPool,
-    pub http: Client,
-    pub config: AppConfig,
-    pub hub: ProbeHub,
-    pub events_tx: broadcast::Sender<DashboardEvent>,
-}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -52,14 +39,13 @@ async fn main() -> anyhow::Result<()> {
 
     info!("running TimescaleDB / PostgreSQL migrations...");
     sqlx::migrate!("./migrations").run(&pool).await?;
-
     // Optional dev/single-node bootstrap global probe worker
     if let (Some(name), Some(region), Some(token)) = (
         &config.bootstrap_worker_name,
         &config.bootstrap_worker_region,
         &config.bootstrap_worker_token,
     ) {
-        let token_hash = hash_worker_token(token);
+        let token_hash = sha256_hex(token);
         let token_prefix: String = token.chars().take(12).collect();
         let _ = sqlx::query(
             r#"
@@ -82,20 +68,6 @@ async fn main() -> anyhow::Result<()> {
         .build()?;
     let (events_tx, _) = broadcast::channel::<DashboardEvent>(2048);
 
-    // Spawn background Heartbeat / Cron dead-man's switch & Maintenance window evaluators
-    engine::spawn_heartbeat_watcher(
-        pool.clone(),
-        http.clone(),
-        config.clone(),
-        events_tx.clone(),
-    );
-    engine::spawn_maintenance_watcher(
-        pool.clone(),
-        http.clone(),
-        config.clone(),
-        events_tx.clone(),
-    );
-
     let state = AppState {
         pool,
         http,
@@ -103,51 +75,9 @@ async fn main() -> anyhow::Result<()> {
         hub: ProbeHub::new(),
         events_tx,
     };
+    workers::spawn_all(&state);
 
-    let allowed_origins: Vec<HeaderValue> = config
-        .cors_origins
-        .iter()
-        .filter_map(|o| HeaderValue::from_str(o).ok())
-        .collect();
-
-    let cors = CorsLayer::new()
-        .allow_origin(allowed_origins)
-        .allow_credentials(true)
-        .allow_methods([
-            Method::GET,
-            Method::POST,
-            Method::PUT,
-            Method::PATCH,
-            Method::DELETE,
-            Method::OPTIONS,
-        ])
-        .allow_headers([
-            AUTHORIZATION,
-            CONTENT_TYPE,
-            ACCEPT,
-            COOKIE,
-            HeaderName::from_static("x-organization-id"),
-        ]);
-
-    let mut router = api::build_router(state.clone());
-    if config.web_dist_dir.is_some() {
-        // `/` and `/status/{slug}` get the status page's title, description and og tags
-        // injected into index.html, since crawlers and link unfurlers do not run JavaScript.
-        router = router.merge(api::status_pages::spa_html_routes(state));
-    }
-    let mut app = router
-        .layer(cors)
-        .layer(CompressionLayer::new())
-        .layer(TraceLayer::new_for_http());
-
-    if let Some(dist_dir) = &config.web_dist_dir {
-        let index_path = format!("{dist_dir}/index.html");
-        info!(dir = %dist_dir, "serving static frontend SPA");
-        app = app.fallback_service(
-            ServeDir::new(dist_dir).fallback(ServeFile::new(index_path)),
-        );
-    }
-
+    let app = routes::app(state);
     let listener = tokio::net::TcpListener::bind(&config.server_bind).await?;
     info!(addr = %config.server_bind, "Uptime server ready");
     // Connection info gives handlers the TCP peer, the fallback client address (client_ip.rs).

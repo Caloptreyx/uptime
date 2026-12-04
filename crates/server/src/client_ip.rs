@@ -5,7 +5,7 @@
 //! is the client. With the default (no trusted proxies) nobody can choose their own address by
 //! sending a header, which keeps the status page lockout and the auth rate limits meaningful.
 
-use crate::AppState;
+use crate::state::AppState;
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::HeaderMap;
 use axum::http::request::Parts;

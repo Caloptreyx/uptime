@@ -1,7 +1,7 @@
-use crate::AppState;
+use crate::state::AppState;
 use crate::auth::{AuthContext, OrgRole};
 use crate::error::{ApiError, ApiResult};
-use crate::notify::{AlertEvent, send_single};
+use crate::services::notify::{AlertEvent, send_single};
 use axum::Json;
 use axum::extract::{Path, State};
 use chrono::{DateTime, Utc};

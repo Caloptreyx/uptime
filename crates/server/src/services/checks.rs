@@ -1,36 +1,39 @@
-use crate::config::AppConfig;
-use crate::notify::{
-    AlertEvent, SubscriberNotice, dispatch_monitor_alert, notify_status_page_subscribers,
+//! Check result ingest: per-region state, multi-region quorum, incidents and alerts.
+
+use crate::services::notify::{
+    AlertEvent,
+    SubscriberNotice,
+    dispatch_monitor_alert,
+    notify_status_page_subscribers,
 };
+use crate::state::AppState;
 use chrono::{DateTime, Utc};
-use pulsegrid_shared::{CheckResultPayload, CheckStatus, DashboardEvent, MonitorConfig};
-use reqwest::Client;
+use pulsegrid_shared::{CheckResultPayload, CheckStatus, DashboardEvent};
 use sqlx::PgPool;
-use std::time::Duration;
-use tokio::sync::broadcast;
-use tracing::{error, info, warn};
+use tracing::error;
 use uuid::Uuid;
+use std::time::Duration;
 
 #[derive(sqlx::FromRow)]
-struct MonitorMetaRow {
-    id: Uuid,
-    org_id: String,
-    name: String,
-    status: String,
-    interval_secs: i32,
-    timeout_ms: i32,
-    retries: i16,
-    quorum_min_regions: i16,
-    confirm_failures: i16,
-    ssl_last_alert_threshold: Option<i32>,
+pub(crate) struct MonitorMetaRow {
+    pub(crate) id: Uuid,
+    pub(crate) org_id: String,
+    pub(crate) name: String,
+    pub(crate) status: String,
+    pub(crate) interval_secs: i32,
+    pub(crate) timeout_ms: i32,
+    pub(crate) retries: i16,
+    pub(crate) quorum_min_regions: i16,
+    pub(crate) confirm_failures: i16,
+    pub(crate) ssl_last_alert_threshold: Option<i32>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub(crate) struct RegionStateRow {
-    region: String,
-    status: String,
-    consecutive_failures: i32,
-    last_checked_at: DateTime<Utc>,
+    pub(crate) region: String,
+    pub(crate) status: String,
+    pub(crate) consecutive_failures: i32,
+    pub(crate) last_checked_at: DateTime<Utc>,
 }
 
 /// Checks whether a monitor is covered by any currently active maintenance window.
@@ -95,7 +98,7 @@ pub fn ssl_alert_threshold(days_remaining: i32) -> Option<i32> {
 /// Computes the reporting freshness window (seconds) for a region before a dead/offline worker
 /// stops masking outages from live regions.
 /// Formula: `interval + (retries + 1) * ceil(timeout_ms / 1000) + retries * 10 + 30s` grace.
-pub fn region_freshness_window_secs(interval_secs: i32, timeout_ms: i32, retries: i16) -> i64 {
+pub(crate) fn region_freshness_window_secs(interval_secs: i32, timeout_ms: i32, retries: i16) -> i64 {
     let interval = interval_secs.max(5) as i64;
     let timeout_s = ((timeout_ms.max(500) + 999) / 1000) as i64;
     let retries_i = retries.max(0) as i64;
@@ -130,14 +133,12 @@ pub(crate) fn filter_fresh_regions<'a>(
 /// 5. Opens/updates/resolves auto-incidents without timeline spam & dispatches alerts/subscribers
 /// 6. Emits real-time SSE events
 pub async fn ingest_check_results(
-    pool: &PgPool,
-    http: &Client,
-    config: &AppConfig,
-    events_tx: &broadcast::Sender<DashboardEvent>,
+    state: &AppState,
     worker_id: Option<Uuid>,
     region: &str,
     results: Vec<CheckResultPayload>,
 ) -> usize {
+    let (pool, http, config, events_tx) = (&state.pool, &state.http, &state.config, &state.events_tx);
     let mut accepted = 0usize;
 
     for res in results {
@@ -494,7 +495,7 @@ pub fn compute_quorum_status(
     compute_quorum_status_refs(&refs, quorum_min_regions, confirm_failures)
 }
 
-fn compute_quorum_status_refs(
+pub(crate) fn compute_quorum_status_refs(
     regions: &[&RegionStateRow],
     quorum_min_regions: usize,
     confirm_failures: i32,
@@ -784,320 +785,6 @@ fn should_alert_degraded(
         }),
         _ => false,
     }
-}
-
-/// Background Dead-Man's Switch watcher for passive Heartbeat / Cron Push monitors.
-pub fn spawn_heartbeat_watcher(
-    pool: PgPool,
-    http: Client,
-    config: AppConfig,
-    events_tx: broadcast::Sender<DashboardEvent>,
-) {
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(10));
-        loop {
-            tick.tick().await;
-            if let Err(e) = evaluate_overdue_heartbeats(&pool, &http, &config, &events_tx).await {
-                warn!(error = %e, "heartbeat watcher pass failed");
-            }
-        }
-    });
-}
-
-/// Background Scheduled Maintenance watcher:
-/// - Automatically sets affected monitors to `maintenance` when a window begins
-/// - Suppresses false alerts & notifies status page subscribers at window start/end
-/// - Restores monitors out of `maintenance` immediately when a window concludes
-pub fn spawn_maintenance_watcher(
-    pool: PgPool,
-    http: Client,
-    config: AppConfig,
-    events_tx: broadcast::Sender<DashboardEvent>,
-) {
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(15));
-        loop {
-            tick.tick().await;
-            if let Err(e) = sync_maintenance_windows(&pool, &http, &config, &events_tx).await {
-                warn!(error = %e, "maintenance watcher pass failed");
-            }
-        }
-    });
-}
-
-#[derive(sqlx::FromRow)]
-struct ActiveMaintenanceRow {
-    id: Uuid,
-    org_id: String,
-    status_page_id: Option<Uuid>,
-    title: String,
-    description: Option<String>,
-    ends_at: DateTime<Utc>,
-    monitor_ids: Vec<Uuid>,
-    notified_start: bool,
-}
-
-#[derive(sqlx::FromRow)]
-struct EndedMaintenanceRow {
-    id: Uuid,
-    org_id: String,
-    status_page_id: Option<Uuid>,
-    title: String,
-    monitor_ids: Vec<Uuid>,
-}
-
-pub async fn sync_maintenance_windows(
-    pool: &PgPool,
-    http: &Client,
-    config: &AppConfig,
-    events_tx: &broadcast::Sender<DashboardEvent>,
-) -> anyhow::Result<()> {
-    let now = Utc::now();
-
-    // 1. Enter maintenance for active windows & notify subscribers once
-    let active: Vec<ActiveMaintenanceRow> = sqlx::query_as(
-        r#"
-        SELECT id, org_id, status_page_id, title, description, ends_at, monitor_ids, notified_start
-        FROM maintenance_windows
-        WHERE starts_at <= NOW() AND ends_at >= NOW()
-        "#,
-    )
-    .fetch_all(pool)
-    .await?;
-
-    for win in active {
-        // Report each monitor's real previous status in the SSE event (not a guessed `up`).
-        let affected: Vec<(Uuid, String)> = sqlx::query_as(
-            r#"
-            UPDATE monitors m
-            SET status = 'maintenance', status_since = NOW(), updated_at = NOW()
-            FROM (
-                SELECT id, status
-                FROM monitors
-                WHERE org_id = $1 AND paused = FALSE AND status <> 'maintenance'
-                  AND (cardinality($2::uuid[]) = 0 OR id = ANY($2))
-                FOR UPDATE
-            ) prev
-            WHERE m.id = prev.id
-            RETURNING m.id, prev.status
-            "#,
-        )
-        .bind(&win.org_id)
-        .bind(&win.monitor_ids)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-
-        for (mid, prev_status) in affected {
-            let _ = events_tx.send(DashboardEvent::MonitorStatusChanged {
-                org_id: win.org_id.clone(),
-                monitor_id: mid,
-                old_status: CheckStatus::from_str_lossy(&prev_status),
-                new_status: CheckStatus::Maintenance,
-                changed_at: now,
-            });
-        }
-
-        if !win.notified_start {
-            let _ = sqlx::query(
-                "UPDATE maintenance_windows SET notified_start = TRUE WHERE id = $1",
-            )
-            .bind(win.id)
-            .execute(pool)
-            .await;
-
-            notify_status_page_subscribers(
-                pool,
-                http,
-                &config.public_url,
-                config.smtp.as_ref(),
-                SubscriberNotice {
-                    org_id: win.org_id.clone(),
-                    status_page_id: win.status_page_id,
-                    monitor_id: None,
-                    event_type: "maintenance.started".into(),
-                    incident_id: None,
-                    subject: format!("Maintenance started: {}", win.title),
-                    body: format!(
-                        "Scheduled maintenance \"{}\" is now in progress.\n\n{}\nScheduled end: {}",
-                        win.title,
-                        win.description
-                            .as_deref()
-                            .unwrap_or("Alerting is suppressed during this maintenance window."),
-                        win.ends_at.to_rfc3339()
-                    ),
-                },
-            )
-            .await;
-        }
-    }
-
-    // 2. Exit maintenance for monitors no longer covered by any active window
-    let stuck_monitors: Vec<MonitorMetaRow> = sqlx::query_as(
-        r#"
-        SELECT m.id, m.org_id, m.name, m.status, m.interval_secs, m.timeout_ms, m.retries,
-               m.quorum_min_regions, m.confirm_failures, m.ssl_last_alert_threshold
-        FROM monitors m
-        WHERE m.status = 'maintenance'
-          AND NOT EXISTS (
-              SELECT 1 FROM maintenance_windows w
-              WHERE w.org_id = m.org_id
-                AND w.starts_at <= NOW()
-                AND w.ends_at >= NOW()
-                AND (cardinality(w.monitor_ids) = 0 OR m.id = ANY(w.monitor_ids))
-          )
-        "#,
-    )
-    .fetch_all(pool)
-    .await?;
-
-    for m in stuck_monitors {
-        let regions: Vec<RegionStateRow> = sqlx::query_as(
-            "SELECT region, status, consecutive_failures, last_checked_at FROM monitor_region_state WHERE monitor_id = $1",
-        )
-        .bind(m.id)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-
-        let max_age = region_freshness_window_secs(m.interval_secs, m.timeout_ms, m.retries);
-        let fresh = filter_fresh_regions(&regions, "", now, max_age);
-        let restored = compute_quorum_status_refs(
-            &fresh,
-            m.quorum_min_regions.max(1) as usize,
-            m.confirm_failures.max(1) as i32,
-        );
-
-        let _ = sqlx::query(
-            "UPDATE monitors SET status = $2, status_since = NOW(), updated_at = NOW() WHERE id = $1",
-        )
-        .bind(m.id)
-        .bind(restored.as_str())
-        .execute(pool)
-        .await;
-
-        let _ = events_tx.send(DashboardEvent::MonitorStatusChanged {
-            org_id: m.org_id.clone(),
-            monitor_id: m.id,
-            old_status: CheckStatus::Maintenance,
-            new_status: restored,
-            changed_at: now,
-        });
-    }
-
-    // 3. Notify subscribers once for windows that just finished
-    let ended: Vec<EndedMaintenanceRow> = sqlx::query_as(
-        r#"
-        SELECT id, org_id, status_page_id, title, monitor_ids
-        FROM maintenance_windows
-        WHERE ends_at < NOW() AND notified_start = TRUE AND notified_end = FALSE
-        "#,
-    )
-    .fetch_all(pool)
-    .await?;
-
-    for win in ended {
-        let _ = win.monitor_ids;
-        let _ = sqlx::query("UPDATE maintenance_windows SET notified_end = TRUE WHERE id = $1")
-            .bind(win.id)
-            .execute(pool)
-            .await;
-
-        notify_status_page_subscribers(
-            pool,
-            http,
-            &config.public_url,
-            config.smtp.as_ref(),
-            SubscriberNotice {
-                org_id: win.org_id,
-                status_page_id: win.status_page_id,
-                monitor_id: None,
-                event_type: "maintenance.completed".into(),
-                incident_id: None,
-                subject: format!("Maintenance completed: {}", win.title),
-                body: format!(
-                    "Scheduled maintenance \"{}\" has completed. Normal monitoring and alerting have resumed.",
-                    win.title
-                ),
-            },
-        )
-        .await;
-    }
-
-    Ok(())
-}
-
-#[derive(sqlx::FromRow)]
-struct HeartbeatMonitorRow {
-    id: Uuid,
-    org_id: String,
-    name: String,
-    config: serde_json::Value,
-    status: String,
-    last_heartbeat_at: Option<DateTime<Utc>>,
-    created_at: DateTime<Utc>,
-}
-
-async fn evaluate_overdue_heartbeats(
-    pool: &PgPool,
-    http: &Client,
-    config: &AppConfig,
-    events_tx: &broadcast::Sender<DashboardEvent>,
-) -> anyhow::Result<()> {
-    let rows: Vec<HeartbeatMonitorRow> = sqlx::query_as(
-        r#"
-        SELECT id, org_id, name, config, status, last_heartbeat_at, created_at
-        FROM monitors
-        WHERE monitor_type = 'heartbeat' AND paused = FALSE
-        "#,
-    )
-    .fetch_all(pool)
-    .await?;
-
-    let now = Utc::now();
-    for row in rows {
-        if is_monitor_in_maintenance(pool, &row.org_id, row.id).await {
-            continue;
-        }
-        let Ok(MonitorConfig::Heartbeat(cfg)) = serde_json::from_value::<MonitorConfig>(row.config)
-        else {
-            continue;
-        };
-        let baseline = row.last_heartbeat_at.unwrap_or(row.created_at);
-        let deadline_secs = (cfg.expected_interval_secs + cfg.grace_secs) as i64;
-        let elapsed = (now - baseline).num_seconds();
-
-        if elapsed > deadline_secs && row.status != "down" {
-            info!(monitor_id = %row.id, name = %row.name, elapsed, deadline_secs, "heartbeat overdue");
-            let payload = CheckResultPayload {
-                id: Uuid::new_v4(),
-                monitor_id: row.id,
-                checked_at: now,
-                status: CheckStatus::Down,
-                latency_ms: 0.0,
-                timings: Default::default(),
-                status_code: None,
-                error: Some(format!(
-                    "Missed heartbeat: last beat {elapsed}s ago (limit {deadline_secs}s)"
-                )),
-                metadata: serde_json::json!({
-                    "elapsed_secs": elapsed,
-                    "deadline_secs": deadline_secs,
-                }),
-            };
-            ingest_check_results(
-                pool,
-                http,
-                config,
-                events_tx,
-                None,
-                "heartbeat",
-                vec![payload],
-            )
-            .await;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

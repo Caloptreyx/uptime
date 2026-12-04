@@ -1,4 +1,5 @@
-use crate::AppState;
+use crate::crypto::constant_time_eq;
+use crate::state::AppState;
 use axum::extract::{Query, State};
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{HeaderMap, StatusCode};
@@ -75,11 +76,6 @@ fn prom_escape(s: &str) -> String {
         }
     }
     out
-}
-
-/// Compares secrets without short-circuiting on the first differing byte.
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 pub async fn get_prometheus_metrics(

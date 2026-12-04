@@ -1,8 +1,7 @@
-use crate::AppState;
-use crate::api::monitors::generate_token;
+use crate::state::AppState;
 use crate::auth::{AuthContext, OrgRole};
 use crate::error::{ApiError, ApiResult};
-use crate::hub::hash_worker_token;
+use crate::crypto::{generate_token, sha256_hex};
 use axum::Json;
 use axum::extract::{Path, State};
 use chrono::{DateTime, Utc};
@@ -99,7 +98,7 @@ pub async fn create_worker(
     };
 
     let raw_token = generate_token("pgw");
-    let token_hash = hash_worker_token(&raw_token);
+    let token_hash = sha256_hex(&raw_token);
     let token_prefix = raw_token.chars().take(12).collect::<String>();
 
     let worker: WorkerDto = sqlx::query_as(

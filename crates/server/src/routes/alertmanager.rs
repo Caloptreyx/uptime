@@ -1,8 +1,8 @@
-use crate::AppState;
-use crate::api::monitors::generate_token;
+use crate::crypto::{generate_token, sha256_hex};
+use crate::state::AppState;
 use crate::auth::{AuthContext, OrgRole};
 use crate::error::{ApiError, ApiResult};
-use crate::notify::{SubscriberNotice, notify_status_page_subscribers};
+use crate::services::notify::{SubscriberNotice, notify_status_page_subscribers};
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
@@ -10,7 +10,6 @@ use axum::http::header::AUTHORIZATION;
 use chrono::{DateTime, Utc};
 use pulsegrid_shared::DashboardEvent;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
@@ -65,12 +64,6 @@ fn default_severity_map() -> serde_json::Value {
         "warning": "major",
         "info": "minor"
     })
-}
-
-fn sha256_hex(input: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(input.as_bytes());
-    hex::encode(hasher.finalize())
 }
 
 pub async fn list_alertmanager_integrations(
