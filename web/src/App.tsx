@@ -246,6 +246,10 @@ function ProtectedApp() {
                     />
                     <Route path="/status-pages" element={inWorkspace(<StatusPagesPage />)} />
                     <Route
+                      path="/maintenance"
+                      element={inWorkspace(<StatusPagesPage view="maintenance" />)}
+                    />
+                    <Route
                       path="/workers"
                       element={inWorkspace(
                         <WorkersPage isServerAdmin={me.is_server_admin} liveTick={liveTick} />,

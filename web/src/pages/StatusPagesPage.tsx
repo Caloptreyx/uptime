@@ -739,10 +739,12 @@ function WindowStatePill({ state }: { state: WindowState }) {
 /* Page                                                                */
 /* ------------------------------------------------------------------ */
 
-export function StatusPagesPage() {
+/** Status pages and maintenance windows: `/status-pages` and `/maintenance` (the old
+ * `/status-pages#maintenance` link still opens maintenance). */
+export function StatusPagesPage({ view }: { view?: Tab }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const tab: Tab = location.hash === "#maintenance" ? "maintenance" : "pages";
+  const tab: Tab = view ?? (location.hash === "#maintenance" ? "maintenance" : "pages");
   const tabRefs = useRef<Record<Tab, HTMLButtonElement | null>>({
     pages: null,
     maintenance: null,
@@ -875,14 +877,7 @@ export function StatusPagesPage() {
   }, [createOpen]);
 
   const selectTab = (t: Tab, focus = false) => {
-    navigate(
-      {
-        pathname: location.pathname,
-        search: location.search,
-        hash: t === "maintenance" ? "#maintenance" : "",
-      },
-      { replace: true },
-    );
+    navigate(t === "maintenance" ? "/maintenance" : "/status-pages", { replace: true });
     if (focus) tabRefs.current[t]?.focus();
   };
 

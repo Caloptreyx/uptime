@@ -111,6 +111,23 @@ export interface DailyUptimeBar {
   avg_latency_ms: number;
 }
 
+/** One slot of `GET /api/v1/monitors/history`: check counts by state and the mean latency. */
+export interface HistorySlot {
+  total: number;
+  up: number;
+  degraded: number;
+  down: number;
+  maintenance: number;
+  avg_ms: number | null;
+}
+
+export interface MonitorHistoryResponse {
+  window: "24h" | "90d";
+  bucket_secs: number;
+  start: string;
+  monitors: Array<{ monitor_id: string; slots: Array<HistorySlot | null> }>;
+}
+
 export interface RegionPercentileRow {
   region: string;
   total_checks: number;

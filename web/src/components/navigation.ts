@@ -3,10 +3,11 @@ import {
   AlertTriangle,
   Bell,
   Building2,
+  CalendarClock,
   Globe,
   KeyRound,
-  LayoutDashboard,
-  Server,
+  LayoutGrid,
+  RadioTower,
   Shield,
 } from "lucide-react";
 import type { ComponentType } from "react";
@@ -19,80 +20,65 @@ export interface NavItem {
   /** Extra words the command menu matches on. */
   keywords?: string;
   adminOnly?: boolean;
+  /** Shown in the phone tab bar (the rest live under "More"). */
+  tab?: boolean;
 }
 
 export interface NavGroup {
-  /** Heading shown above the group; the first group has none. */
-  label?: string;
+  label: string;
+  /** Rail position: work areas at the top, workspace settings at the bottom. */
+  placement: "top" | "bottom";
   items: NavItem[];
 }
 
-/** One navigation model for the sidebar, the breadcrumb and the command menu. */
+/** One navigation model for the rail, the phone tab bar and "More" sheet, and the command menu. */
 export const NAV_GROUPS: NavGroup[] = [
   {
-    items: [
-      { to: "/", label: "Overview", icon: LayoutDashboard, end: true, keywords: "home dashboard" },
-    ],
-  },
-  {
     label: "Monitoring",
+    placement: "top",
     items: [
-      { to: "/monitors", label: "Monitors", icon: Activity, keywords: "checks targets uptime" },
-      { to: "/incidents", label: "Incidents", icon: AlertTriangle, keywords: "outages alerts" },
-      { to: "/workers", label: "Probes", icon: Server, keywords: "workers regions agents" },
+      { to: "/", label: "Overview", icon: LayoutGrid, end: true, tab: true, keywords: "home dashboard wall" },
+      { to: "/monitors", label: "Monitors", icon: Activity, tab: true, keywords: "checks targets uptime" },
+      { to: "/incidents", label: "Incidents", icon: AlertTriangle, tab: true, keywords: "outages alerts" },
+      { to: "/maintenance", label: "Maintenance", icon: CalendarClock, keywords: "windows planned downtime" },
     ],
   },
   {
     label: "Publish",
+    placement: "top",
     items: [
-      {
-        to: "/status-pages",
-        label: "Status pages",
-        icon: Globe,
-        keywords: "public maintenance subscribers",
-      },
+      { to: "/status-pages", label: "Status pages", icon: Globe, tab: true, keywords: "public subscribers badge" },
+      { to: "/workers", label: "Probes", icon: RadioTower, keywords: "workers regions agents" },
     ],
   },
   {
     label: "Workspace",
+    placement: "bottom",
     items: [
       {
         to: "/integrations",
-        label: "Integrations",
+        label: "Notifications",
         icon: Bell,
-        keywords: "notifications channels slack discord webhook alertmanager",
+        keywords: "integrations channels slack discord telegram ntfy email webhook alertmanager",
       },
       { to: "/organization", label: "Organization", icon: Building2, keywords: "members invite team" },
-      {
-        to: "/security",
-        label: "Security & API",
-        icon: KeyRound,
-        keywords: "2fa two-factor tokens password",
-      },
-    ],
-  },
-  {
-    label: "Instance",
-    items: [
-      {
-        to: "/admin",
-        label: "Server admin",
-        icon: Shield,
-        keywords: "users organizations ban",
-        adminOnly: true,
-      },
+      { to: "/security", label: "Security & API", icon: KeyRound, keywords: "2fa two-factor tokens password" },
+      { to: "/admin", label: "Server admin", icon: Shield, keywords: "users organizations ban", adminOnly: true },
     ],
   },
 ];
 
+export const NAV_ITEMS: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
+
+export function isActive(item: NavItem, pathname: string): boolean {
+  return item.end ? pathname === item.to : pathname === item.to || pathname.startsWith(`${item.to}/`);
+}
+
 /** The page a path belongs to, plus a sub-page label for nested routes. */
 export function locate(pathname: string): { item?: NavItem; sub?: string } {
-  const items = NAV_GROUPS.flatMap((g) => g.items);
-  const item =
-    items.find((i) => (i.end ? pathname === i.to : pathname === i.to || pathname.startsWith(`${i.to}/`))) ??
-    undefined;
+  const item = NAV_ITEMS.find((i) => isActive(i, pathname));
   if (pathname === "/monitors/new") return { item, sub: "New monitor" };
   if (/^\/monitors\/[^/]+\/edit$/.test(pathname)) return { item, sub: "Edit monitor" };
-  if (pathname.startsWith("/monitors/")) return { item, sub: "Monitor details" };
+  if (pathname.startsWith("/monitors/")) return { item, sub: "Monitor" };
   return { item };
 }

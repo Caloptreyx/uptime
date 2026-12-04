@@ -3,22 +3,28 @@ import {
   ChevronsUpDown,
   KeyRound,
   LogOut,
-  Menu as MenuIcon,
+  Monitor,
+  Moon,
+  MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
   Search,
+  Sun,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
-import { type AuthMeResponse, type OverviewStats, api } from "../lib/api";
+import type { AuthMeResponse } from "../lib/api";
 import { authClient } from "../lib/auth-client";
+import { MonitorDataProvider, useMonitorData } from "../lib/monitor-data";
+import { type SchemePreference, useScheme } from "../lib/scheme";
 import { BrandMark } from "./BrandMark";
 import { CommandPalette } from "./CommandPalette";
 import { Dialog } from "./Dialog";
 import { Menu, type MenuEntry } from "./Menu";
-import { NAV_GROUPS, locate } from "./navigation";
+import { MonitorListPane } from "./MonitorListPane";
+import { NAV_GROUPS, NAV_ITEMS, type NavItem, isActive, locate } from "./navigation";
 
 interface AppShellProps {
   me: AuthMeResponse;
@@ -29,58 +35,45 @@ interface AppShellProps {
   children: React.ReactNode;
 }
 
-const COLLAPSE_KEY = "uptime.sidebar.collapsed";
+const LIST_KEY = "uptime.listpane.hidden";
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
-export function AppShell({
-  me,
-  liveConnected,
-  liveTick,
-  onRefreshMe,
-  onSwitchOrg,
-  children,
-}: AppShellProps) {
+const SCHEMES: Array<{ id: SchemePreference; label: string; icon: typeof Sun }> = [
+  { id: "system", label: "System", icon: Monitor },
+  { id: "light", label: "Light", icon: Sun },
+  { id: "dark", label: "Dark", icon: Moon },
+];
+
+export function AppShell(props: AppShellProps) {
+  return (
+    <MonitorDataProvider orgId={props.me.active_organization_id} liveTick={props.liveTick}>
+      <Shell {...props} />
+    </MonitorDataProvider>
+  );
+}
+
+function Shell({ me, liveConnected, onRefreshMe, onSwitchOrg, children }: AppShellProps) {
   const navigate = useNavigate();
   const location = useLocation();
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [collapsed, setCollapsed] = useState(
-    () => typeof localStorage !== "undefined" && localStorage.getItem(COLLAPSE_KEY) === "1",
+  const { overview, monitors } = useMonitorData();
+  const { preference, setPreference } = useScheme();
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [listHidden, setListHidden] = useState(
+    () => typeof localStorage !== "undefined" && localStorage.getItem(LIST_KEY) === "1",
   );
   const [commandOpen, setCommandOpen] = useState(false);
   const [createOrgOpen, setCreateOrgOpen] = useState(false);
   const [newOrgName, setNewOrgName] = useState("");
   const [orgErr, setOrgErr] = useState<string | null>(null);
   const [creatingOrg, setCreatingOrg] = useState(false);
-  const [counts, setCounts] = useState<Pick<
-    OverviewStats,
-    "open_incidents" | "down_monitors"
-  > | null>(null);
-  const drawerRef = useRef<HTMLDivElement>(null);
-  const drawerToggleRef = useRef<HTMLButtonElement>(null);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const moreToggleRef = useRef<HTMLButtonElement>(null);
 
-  // Close the drawer on navigation.
   useEffect(() => {
-    setDrawerOpen(false);
+    setMoreOpen(false);
   }, [location.pathname]);
 
-  // Live counts for the nav (open incidents, down monitors); refreshed on every live event.
-  useEffect(() => {
-    if (!me.active_organization_id) return;
-    let cancelled = false;
-    const t = setTimeout(() => {
-      api<OverviewStats>("/api/v1/overview")
-        .then((s) => {
-          if (!cancelled) setCounts({ open_incidents: s.open_incidents, down_monitors: s.down_monitors });
-        })
-        .catch(() => {});
-    }, 250);
-    return () => {
-      cancelled = true;
-      clearTimeout(t);
-    };
-  }, [liveTick, me.active_organization_id]);
-
-  // Global shortcut: Ctrl+K / Cmd+K opens the command menu.
+  // Ctrl+K / Cmd+K opens the command menu.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
@@ -92,16 +85,16 @@ export function AppShell({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // Drawer: lock page scroll, trap focus, Escape closes, focus returns to the toggle.
+  // "More" sheet: lock page scroll, trap focus, Escape closes, focus returns to the toggle.
   useEffect(() => {
-    if (!drawerOpen) return;
+    if (!moreOpen) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    const panel = drawerRef.current;
+    const panel = sheetRef.current;
     panel?.querySelector<HTMLElement>("button, a")?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setDrawerOpen(false);
+        setMoreOpen(false);
         return;
       }
       if (e.key !== "Tab" || !panel) return;
@@ -120,26 +113,24 @@ export function AppShell({
       }
     };
     document.addEventListener("keydown", onKey);
-    const toggle = drawerToggleRef.current;
+    const toggle = moreToggleRef.current;
     return () => {
       document.body.style.overflow = prevOverflow;
       document.removeEventListener("keydown", onKey);
       toggle?.focus();
     };
-  }, [drawerOpen]);
+  }, [moreOpen]);
 
-  const toggleCollapsed = () => {
-    setCollapsed((c) => {
-      localStorage.setItem(COLLAPSE_KEY, c ? "0" : "1");
-      return !c;
+  const toggleList = () => {
+    setListHidden((h) => {
+      localStorage.setItem(LIST_KEY, h ? "0" : "1");
+      return !h;
     });
   };
 
   const activeOrg =
-    me.memberships.find((m) => m.organizationId === me.active_organization_id) ??
-    me.memberships[0];
-  const roleLabel =
-    me.active_organization_role ?? (me.is_server_admin ? "Server admin" : "Member");
+    me.memberships.find((m) => m.organizationId === me.active_organization_id) ?? me.memberships[0];
+  const roleLabel = me.active_organization_role ?? (me.is_server_admin ? "Server admin" : "Member");
 
   const handleSignOut = useCallback(async () => {
     await authClient.signOut();
@@ -196,6 +187,13 @@ export function AppShell({
     { label: "Security & API", icon: KeyRound, to: "/security" },
     { label: "Organization", icon: Building2, to: "/organization" },
     { separator: true },
+    ...SCHEMES.map((s) => ({
+      label: `${s.label} theme`,
+      icon: s.icon,
+      checked: preference === s.id,
+      onSelect: () => setPreference(s.id),
+    })),
+    { separator: true },
     { label: "Sign out", icon: LogOut, danger: true, onSelect: handleSignOut },
   ];
 
@@ -207,218 +205,151 @@ export function AppShell({
       .map((p) => p[0]?.toUpperCase())
       .join("") || me.user.email[0]?.toUpperCase();
 
-  const renderSidebar = (rail: boolean) => (
-    <div className="flex h-full flex-col">
-      {/* Organization switcher doubles as the brand header */}
-      <div className="flex h-14 shrink-0 items-center gap-2 border-b px-3" style={{ borderColor: "var(--p-line)" }}>
-        <Menu
-          label="Organizations"
-          items={orgMenu}
-          matchWidth={!rail}
-          minWidth={240}
-          triggerLabel={rail ? `Organization: ${activeOrg?.name ?? "none"}` : undefined}
-          triggerClassName={`pg-org-trigger ${rail ? "pg-org-trigger--rail" : ""}`}
-        >
-          <BrandMark size={26} />
-          {!rail && (
-            <>
-              <span className="min-w-0 flex-1 text-left">
-                <span className="block truncate text-[14px] font-medium leading-tight">
-                  {activeOrg?.name ?? "No workspace"}
-                </span>
-                <span className="block truncate text-[13px] capitalize leading-tight" style={{ color: "var(--p-muted)" }}>
-                  {roleLabel}
-                </span>
-              </span>
-              <ChevronsUpDown className="h-4 w-4 shrink-0" style={{ color: "var(--p-muted)" }} aria-hidden="true" />
-            </>
-          )}
-        </Menu>
-        {!rail && drawerOpen && (
-          <button
-            type="button"
-            onClick={() => setDrawerOpen(false)}
-            aria-label="Close navigation"
-            className="pg-icon-btn shrink-0 lg:hidden"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        )}
-      </div>
+  const countFor = (item: NavItem): { n: number; label: string } | null => {
+    if (item.to === "/incidents" && overview?.open_incidents)
+      return { n: overview.open_incidents, label: "open incidents" };
+    if (item.to === "/monitors" && overview?.down_monitors)
+      return { n: overview.down_monitors, label: "monitors down" };
+    return null;
+  };
 
-      <nav
-        aria-label="Workspace"
-        className={`flex-1 pb-4 pt-2 ${rail ? "px-2" : "overflow-y-auto px-3"}`}
+  const visible = (item: NavItem) => !item.adminOnly || me.is_server_admin;
+  const railItem = (item: NavItem) => {
+    const Icon = item.icon;
+    const count = countFor(item);
+    return (
+      <NavLink
+        key={item.to}
+        to={item.to}
+        end={item.end}
+        className="pg-rail__item"
+        data-tip={item.label}
+        aria-label={count ? `${item.label}, ${count.n} ${count.label}` : item.label}
       >
-        {NAV_GROUPS.map((group, gi) => {
-          const items = group.items.filter((i) => !i.adminOnly || me.is_server_admin);
-          if (items.length === 0) return null;
-          const headingId = `nav-group-${gi}-${rail ? "rail" : "full"}`;
-          return (
-            <div key={group.label ?? "root"} role="group" aria-labelledby={group.label ? headingId : undefined}>
-              {group.label &&
-                (rail ? (
-                  <div
-                    className="mx-auto my-3 h-px w-6"
-                    style={{ backgroundColor: "var(--p-line-strong)" }}
-                    aria-hidden="true"
-                  >
-                    <span id={headingId} className="sr-only">
-                      {group.label}
-                    </span>
-                  </div>
-                ) : (
-                  <div id={headingId} className="pg-nav-heading">
-                    {group.label}
-                  </div>
-                ))}
-              <ul className="space-y-0.5">
-                {items.map((item) => {
-                  const Icon = item.icon;
-                  const count =
-                    item.to === "/incidents"
-                      ? counts?.open_incidents
-                      : item.to === "/monitors"
-                        ? counts?.down_monitors
-                        : undefined;
-                  const countLabel =
-                    item.to === "/incidents" ? "open incidents" : "monitors down";
-                  return (
-                    <li key={item.to}>
-                      <NavLink
-                        to={item.to}
-                        end={item.end}
-                        className={`pg-nav-item ${rail ? "pg-nav-item--rail" : ""}`}
-                        data-tip={rail ? item.label : undefined}
-                      >
-                        <Icon aria-hidden="true" />
-                        <span className={rail ? "sr-only" : "min-w-0 flex-1 truncate"}>{item.label}</span>
-                        {!!count && (
-                          <span className={rail ? "pg-nav-count pg-nav-count--rail" : "pg-nav-count"}>
-                            {count}
-                            <span className="sr-only"> {countLabel}</span>
-                          </span>
-                        )}
-                      </NavLink>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          );
-        })}
-      </nav>
-
-      {/* Account */}
-      <div className="shrink-0 border-t p-3" style={{ borderColor: "var(--p-line)" }}>
-        <Menu
-          label="Account"
-          items={userMenu}
-          side="top"
-          matchWidth={!rail}
-          minWidth={240}
-          triggerLabel={rail ? `Account: ${me.user.name}` : undefined}
-          triggerClassName={`pg-org-trigger ${rail ? "pg-org-trigger--rail" : ""}`}
-        >
-          <span className="pg-avatar" aria-hidden="true">
-            {initials}
+        <Icon aria-hidden="true" />
+        {count && (
+          <span className="pg-rail__count" aria-hidden="true">
+            {count.n}
           </span>
-          {!rail && (
-            <>
-              <span className="min-w-0 flex-1 text-left">
-                <span className="block truncate text-[14px] font-medium leading-tight">{me.user.name}</span>
-                <span className="block truncate text-[13px] leading-tight" style={{ color: "var(--p-muted)" }}>
-                  {me.user.email}
-                </span>
-              </span>
-              <ChevronsUpDown className="h-4 w-4 shrink-0" style={{ color: "var(--p-muted)" }} aria-hidden="true" />
-            </>
-          )}
-        </Menu>
-      </div>
-    </div>
+        )}
+      </NavLink>
+    );
+  };
+
+  const SchemeIcon = SCHEMES.find((s) => s.id === preference)?.icon ?? Monitor;
+  const nextScheme = SCHEMES[(SCHEMES.findIndex((s) => s.id === preference) + 1) % SCHEMES.length];
+  const showList = !listHidden && !!me.active_organization_id;
+  const tabItems = NAV_ITEMS.filter((i) => i.tab);
+  const moreItems = NAV_ITEMS.filter((i) => !i.tab && visible(i));
+  const moreActive = moreItems.some((i) => isActive(i, location.pathname));
+
+  const orgSwitcher = (
+    <Menu
+      label="Organizations"
+      items={orgMenu}
+      matchWidth
+      minWidth={260}
+      triggerClassName="pg-org-trigger"
+    >
+      <span
+        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[4px] text-[12px] font-semibold"
+        style={{ backgroundColor: "var(--p-ink)", color: "var(--p-bg)" }}
+        aria-hidden="true"
+      >
+        {(activeOrg?.name ?? "U").slice(0, 1).toUpperCase()}
+      </span>
+      <span className="min-w-0 flex-1 text-left">
+        <span className="block truncate text-[13.5px] font-medium leading-tight">
+          {activeOrg?.name ?? "No workspace"}
+        </span>
+        <span className="block truncate text-[12px] capitalize leading-tight" style={{ color: "var(--p-muted)" }}>
+          {roleLabel}
+          {monitors ? `, ${monitors.length} monitor${monitors.length === 1 ? "" : "s"}` : ""}
+        </span>
+      </span>
+      <ChevronsUpDown className="h-4 w-4 shrink-0" style={{ color: "var(--p-muted)" }} aria-hidden="true" />
+    </Menu>
   );
 
   return (
-    <div className="flex min-h-dvh" style={{ backgroundColor: "var(--p-bg)", color: "var(--p-ink)" }}>
+    <div className="pg-shell" data-list={showList}>
       <a className="pg-skip-link" href="#main-content">
         Skip to content
       </a>
 
-      {/* Desktop sidebar: full or icon rail */}
-      <aside
-        aria-label="Sidebar"
-        className="pg-sidebar hidden shrink-0 border-r lg:sticky lg:top-0 lg:block lg:h-dvh"
-        data-collapsed={collapsed}
-        style={{ backgroundColor: "var(--p-surface)", borderColor: "var(--p-line)" }}
-      >
-        {renderSidebar(collapsed)}
-      </aside>
+      {/* Rail: work areas on top, workspace settings, theme and account at the bottom */}
+      <nav className="pg-rail" aria-label="Main">
+        <Link to="/" className="mb-2 inline-flex h-10 w-10 items-center justify-center" aria-label="Uptime overview">
+          <BrandMark size={28} />
+        </Link>
+        {NAV_GROUPS.filter((g) => g.placement === "top").map((g, gi) => (
+          <div key={g.label} className="flex flex-col items-center gap-0.5">
+            {gi > 0 && <span className="pg-rail__sep" aria-hidden="true" />}
+            {g.items.filter(visible).map(railItem)}
+          </div>
+        ))}
+        <div className="flex-1" />
+        {NAV_GROUPS.filter((g) => g.placement === "bottom").map((g) => (
+          <div key={g.label} className="flex flex-col items-center gap-0.5">
+            {g.items.filter(visible).map(railItem)}
+          </div>
+        ))}
+        <span className="pg-rail__sep" aria-hidden="true" />
+        <button
+          type="button"
+          className="pg-rail__item"
+          onClick={() => setPreference(nextScheme.id)}
+          data-tip={`Theme: ${SCHEMES.find((s) => s.id === preference)?.label}. Switch to ${nextScheme.label.toLowerCase()}`}
+          aria-label={`Theme follows ${preference === "system" ? "the system" : preference}. Switch to ${nextScheme.label.toLowerCase()}`}
+        >
+          <SchemeIcon aria-hidden="true" />
+        </button>
+        <Menu
+          label="Account"
+          items={userMenu}
+          side="top"
+          minWidth={240}
+          triggerLabel={`Account: ${me.user.name}`}
+          triggerClassName="pg-rail__item"
+        >
+          <span className="pg-avatar" aria-hidden="true">
+            {initials}
+          </span>
+        </Menu>
+      </nav>
 
-      {/* Mobile / tablet drawer */}
-      <div
-        className="pg-drawer-backdrop lg:hidden"
-        data-open={drawerOpen}
-        onClick={() => setDrawerOpen(false)}
-        aria-hidden="true"
-      />
-      <div
-        ref={drawerRef}
-        id="mobile-nav"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Navigation"
-        className="pg-drawer lg:hidden"
-        data-open={drawerOpen}
-        inert={!drawerOpen}
-      >
-        {renderSidebar(false)}
-      </div>
+      {showList && <MonitorListPane header={orgSwitcher} />}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top bar: context on the left, search and live state on the right */}
-        <header
-          className="sticky top-0 flex h-14 shrink-0 items-center gap-2 border-b px-3 sm:px-5"
-          style={{
-            zIndex: "var(--z-sticky)",
-            backgroundColor: "var(--p-bg)",
-            borderColor: "var(--p-line)",
-          }}
-        >
-          <button
-            ref={drawerToggleRef}
-            type="button"
-            onClick={() => setDrawerOpen(true)}
-            aria-expanded={drawerOpen}
-            aria-controls="mobile-nav"
-            aria-label="Open navigation"
-            className="pg-icon-btn shrink-0 lg:hidden"
-          >
-            <MenuIcon className="h-5 w-5" />
-          </button>
-          <button
-            type="button"
-            onClick={toggleCollapsed}
-            aria-pressed={collapsed}
-            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            className="pg-icon-btn hidden shrink-0 lg:inline-flex"
-          >
-            {collapsed ? <PanelLeftOpen className="h-[18px] w-[18px]" /> : <PanelLeftClose className="h-[18px] w-[18px]" />}
-          </button>
-
-          <Link to="/" className="flex items-center gap-2 no-underline lg:hidden" aria-label="Uptime overview">
-            <BrandMark size={24} />
+        <header className="pg-topbar">
+          <Link to="/" className="inline-flex shrink-0 items-center md:hidden" aria-label="Uptime overview">
+            <BrandMark size={26} />
           </Link>
+          {me.active_organization_id && (
+            <button
+              type="button"
+              onClick={toggleList}
+              aria-pressed={showList}
+              aria-label={showList ? "Hide monitor list" : "Show monitor list"}
+              data-tip={showList ? "Hide monitor list" : "Show monitor list"}
+              data-tip-side="right"
+              className="pg-icon-btn hidden xl:inline-flex"
+            >
+              {showList ? <PanelLeftClose aria-hidden="true" /> : <PanelLeftOpen aria-hidden="true" />}
+            </button>
+          )}
 
           <nav aria-label="Breadcrumb" className="min-w-0 flex-1">
-            <ol className="flex min-w-0 items-center gap-1.5 text-[14px]">
-              <li className="hidden min-w-0 truncate sm:block" style={{ color: "var(--p-muted)" }}>
-                {activeOrg?.name ?? "Uptime"}
+            <ol className="flex min-w-0 items-center gap-1.5 text-[13.5px]">
+              <li className={`min-w-0 ${showList ? "xl:hidden" : ""}`}>
+                <Menu label="Organizations" items={orgMenu} minWidth={260} triggerClassName="pg-crumb inline-flex max-w-[40vw] items-center gap-1">
+                  <span className="truncate">{activeOrg?.name ?? "Uptime"}</span>
+                  <ChevronsUpDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                </Menu>
               </li>
               {currentItem && (
                 <>
-                  <li aria-hidden="true" className="hidden sm:block" style={{ color: "var(--p-line-strong)" }}>
+                  <li aria-hidden="true" className={showList ? "xl:hidden" : ""} style={{ color: "var(--p-line-strong)" }}>
                     /
                   </li>
                   <li className="min-w-0 truncate">
@@ -447,20 +378,6 @@ export function AppShell({
             </ol>
           </nav>
 
-          <span
-            className="hidden items-center gap-2 text-[13px] md:flex"
-            style={{ color: "var(--p-muted)" }}
-            role="status"
-            title={liveConnected ? "Receiving live check results" : "Live updates paused, reconnecting"}
-          >
-            <span
-              className="h-1.5 w-1.5 rounded-full"
-              style={{ backgroundColor: liveConnected ? "var(--st-up)" : "var(--st-warn)" }}
-              aria-hidden="true"
-            />
-            {liveConnected ? "Live" : "Reconnecting"}
-          </span>
-
           <button
             type="button"
             onClick={() => setCommandOpen(true)}
@@ -469,18 +386,131 @@ export function AppShell({
             aria-keyshortcuts={isMac ? "Meta+K" : "Control+K"}
           >
             <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span className="hidden sm:inline">Search or jump to</span>
-            <span className="pg-kbd ml-auto hidden sm:inline-flex" aria-hidden="true">
+            <span className="hidden truncate md:inline">Search or jump to</span>
+            <span className="pg-kbd ml-auto hidden md:inline-flex" aria-hidden="true">
               {isMac ? "⌘K" : "Ctrl K"}
             </span>
           </button>
+          <span
+            className="pg-live"
+            data-live={liveConnected}
+            role="status"
+            aria-label={liveConnected ? "Live: receiving check results" : "Live updates paused, reconnecting"}
+          >
+            <span className="pg-live__dot" aria-hidden="true" />
+            <span className="hidden sm:inline" aria-hidden="true">
+              {liveConnected ? "Live" : "Reconnecting"}
+            </span>
+            {overview && overview.total_workers > 0 && (
+              <span className="pg-num hidden lg:inline" aria-hidden="true">
+                {overview.online_workers}/{overview.total_workers} probes
+              </span>
+            )}
+          </span>
         </header>
 
-        <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 outline-none">
-          <div className="mx-auto w-full max-w-[1200px] px-4 py-6 sm:px-8 lg:px-10 lg:py-8">
-            {children}
-          </div>
+        <main id="main-content" tabIndex={-1} className="pg-main outline-none">
+          {children}
         </main>
+      </div>
+
+      {/* Phone: tab bar with the four work areas and "More" */}
+      <nav className="pg-tabbar" aria-label="Main">
+        {tabItems.map((item) => {
+          const Icon = item.icon;
+          const count = countFor(item);
+          return (
+            <NavLink key={item.to} to={item.to} end={item.end} className="pg-tabbar__item">
+              <Icon aria-hidden="true" />
+              {item.label === "Status pages" ? "Status" : item.label}
+              {count && (
+                <span className="pg-rail__count">
+                  {count.n}
+                  <span className="sr-only"> {count.label}</span>
+                </span>
+              )}
+            </NavLink>
+          );
+        })}
+        <button
+          ref={moreToggleRef}
+          type="button"
+          className="pg-tabbar__item"
+          aria-expanded={moreOpen}
+          aria-controls="more-sheet"
+          aria-current={moreActive ? "page" : undefined}
+          onClick={() => setMoreOpen(true)}
+        >
+          <MoreHorizontal aria-hidden="true" />
+          More
+        </button>
+      </nav>
+
+      <div
+        className="pg-drawer-backdrop md:hidden"
+        data-open={moreOpen}
+        onClick={() => setMoreOpen(false)}
+        aria-hidden="true"
+      />
+      <div
+        ref={sheetRef}
+        id="more-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-label="More"
+        className="pg-drawer md:hidden"
+        data-open={moreOpen}
+        inert={!moreOpen}
+      >
+        <div className="flex items-center gap-2 pb-2">
+          <div className="min-w-0 flex-1">{orgSwitcher}</div>
+          <button type="button" onClick={() => setMoreOpen(false)} aria-label="Close" className="pg-icon-btn">
+            <X aria-hidden="true" />
+          </button>
+        </div>
+        <ul className="space-y-0.5">
+          {moreItems.map((item) => {
+            const Icon = item.icon;
+            return (
+              <li key={item.to}>
+                <NavLink to={item.to} end={item.end} className="pg-nav-item">
+                  <Icon aria-hidden="true" />
+                  {item.label}
+                </NavLink>
+              </li>
+            );
+          })}
+        </ul>
+        <div className="pg-nav-heading">Theme</div>
+        <div className="pg-segmented flex w-full" role="group" aria-label="Theme">
+          {SCHEMES.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              className="pg-segmented__item flex-1 justify-center"
+              aria-pressed={preference === s.id}
+              onClick={() => setPreference(s.id)}
+            >
+              <s.icon className="h-4 w-4" aria-hidden="true" />
+              {s.label}
+            </button>
+          ))}
+        </div>
+        <div className="mt-3 flex items-center gap-3 border-t pt-3" style={{ borderColor: "var(--p-line)" }}>
+          <span className="pg-avatar" aria-hidden="true">
+            {initials}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[14px] font-medium">{me.user.name}</span>
+            <span className="block truncate text-[12.5px]" style={{ color: "var(--p-muted)" }}>
+              {me.user.email}
+            </span>
+          </span>
+          <button type="button" onClick={handleSignOut} className="pg-btn pg-btn--secondary">
+            <LogOut aria-hidden="true" />
+            Sign out
+          </button>
+        </div>
       </div>
 
       <CommandPalette
@@ -515,7 +545,7 @@ export function AppShell({
               className="pg-input"
             />
             {orgErr && (
-              <p id="new-org-error" role="alert" className="mt-1.5 text-[13px]" style={{ color: "var(--st-down)" }}>
+              <p id="new-org-error" role="alert" className="pg-field-error">
                 {orgErr}
               </p>
             )}

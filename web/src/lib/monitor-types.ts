@@ -22,7 +22,7 @@ export const MONITOR_TYPES: MonitorTypeMeta[] = [
   {
     type: "http_keyword",
     label: "HTTP Keyword",
-    shortCode: "KEY",
+    shortCode: "Keyword",
     category: "Web & Synthetic",
     description:
       "Assert presence or absence of text or regex in an HTTP response body.",
@@ -38,7 +38,7 @@ export const MONITOR_TYPES: MonitorTypeMeta[] = [
   {
     type: "http_synthetic",
     label: "Multi-Step Synthetic",
-    shortCode: "SYN",
+    shortCode: "Synthetic",
     category: "Web & Synthetic",
     description:
       "Chained HTTP requests with {{var}} extraction for login and API flows.",
@@ -62,7 +62,7 @@ export const MONITOR_TYPES: MonitorTypeMeta[] = [
   {
     type: "icmp",
     label: "ICMP Ping",
-    shortCode: "ICMP",
+    shortCode: "Ping",
     category: "Network & Protocol",
     description: "Host reachability, average RTT, and packet loss percentage.",
   },
@@ -85,14 +85,14 @@ export const MONITOR_TYPES: MonitorTypeMeta[] = [
   {
     type: "minecraft_java",
     label: "Minecraft Java",
-    shortCode: "MC-J",
+    shortCode: "MC Java",
     category: "Game Servers",
     description: "Native SLP ping with live player count, MOTD, and version.",
   },
   {
     type: "minecraft_bedrock",
     label: "Minecraft Bedrock",
-    shortCode: "MC-B",
+    shortCode: "MC Bedrock",
     category: "Game Servers",
     description:
       "Native RakNet Unconnected Ping with players, gamemode, and MOTD.",
@@ -100,7 +100,7 @@ export const MONITOR_TYPES: MonitorTypeMeta[] = [
   {
     type: "source_a2s",
     label: "Valve Source / A2S",
-    shortCode: "A2S",
+    shortCode: "Source",
     category: "Game Servers",
     description:
       "Steam A2S_INFO (CS2, Rust, ARK, TF2, Palworld) with map, players, and VAC.",
@@ -108,14 +108,14 @@ export const MONITOR_TYPES: MonitorTypeMeta[] = [
   {
     type: "fivem",
     label: "FiveM Server",
-    shortCode: "FX",
+    shortCode: "FiveM",
     category: "Game Servers",
     description: "Queries dynamic.json for hostname, online clients, and map.",
   },
   {
     type: "heartbeat",
     label: "Heartbeat / Cron Push",
-    shortCode: "BEAT",
+    shortCode: "Push",
     category: "Security & Push",
     description:
       "Dead-man's switch endpoint for scheduled cron jobs, backups, and workers.",
@@ -131,7 +131,7 @@ export const MONITOR_TYPES: MonitorTypeMeta[] = [
   {
     type: "rdap",
     label: "Domain Expiry (RDAP)",
-    shortCode: "RDAP",
+    shortCode: "Domain",
     category: "Security & Push",
     description:
       "Track registrar domain expiration via RDAP with early warning windows.",
@@ -139,7 +139,7 @@ export const MONITOR_TYPES: MonitorTypeMeta[] = [
   {
     type: "external_status",
     label: "External Status Feed",
-    shortCode: "FEED",
+    shortCode: "Feed",
     category: "Web & Synthetic",
     description:
       "Syndicate third-party Statuspage.io, Instatus, or Uptime JSON status feeds.",
