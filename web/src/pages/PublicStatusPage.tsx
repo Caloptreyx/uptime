@@ -997,7 +997,7 @@ export function PublicStatusPage({
             </div>
           </div>
           <div className="pg-skeleton h-24 w-full" style={{ borderRadius: 0 }} />
-          <div className="ps-wrap ps-board max-w-[1184px] py-6">
+          <div className="ps-wrap ps-board max-w-[1184px] pb-8 pt-4">
             <div className="space-y-4">
               {[5, 3].map((rows, s) => (
                 <div key={s} className="pg-panel">

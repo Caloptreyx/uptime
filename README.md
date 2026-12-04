@@ -15,7 +15,7 @@ Self-hosted, distributed uptime monitoring and status page platform built with *
   - Multi-region quorum, stale-region awareness, and consecutive failure confirmation to eliminate false positives
 - **Customizable Public & Private Status Pages**
   - Visual **Structure & Categories** editor (choose which monitors appear under which collapsible group with live group rollups)
-  - **4 Layout Themes** (`Classic`, `Signal`, `Flat`, `Spark`), **7 Color Palettes** (`Forest`, `Dark`, `Slate`, `Terminal`, `Light`, `Minimal Light`, `System`), **3 Bar Styles** (`Bars`, `Signal`, `Blocks`), 30/60/90-day history range, 0–6 decimal precision, custom favicon & CSS
+  - **4 Layouts** (`Board`, `Rows`, `Newspaper`, `Calendar`), **7 Color Palettes** (`Forest`, `Dark`, `Slate`, `Terminal`, `Light`, `Minimal Light`, `System`), **3 Bar Styles** (`Bars`, `Ribbon`, `Blocks`), 30/60/90-day history range, 0–6 decimal precision, custom favicon & CSS
   - Custom domains with DNS TXT ownership verification (`Host` / `X-Forwarded-Host`), Argon2id password protection with brute-force lockout, email + HMAC webhook subscribers, `/summary.json`, `/badge.svg`, and `/rss.xml`
 - **Multi-Tenant Auth, SSO & Security**
   - **Server Admin** (first registered user automatically promoted) + **Organizations** (`owner`, `admin`, `member`)
@@ -83,7 +83,7 @@ A starter [`render.yaml`](render.yaml) Blueprint is included (bring your own Pos
 
 ## Adding Remote Regional Probes
 
-1. Open **Workers** in the Uptime dashboard and click **Enroll Worker** (choose a region such as `us-east`, `eu-central`, `ap-south`).
+1. Open **Probes** in the Uptime dashboard and click **Add probe** (choose a region such as `us-east`, `eu-central`, `ap-south`).
 2. Run the generated Docker command on any remote VPS or Coolify host:
 
 ```bash
