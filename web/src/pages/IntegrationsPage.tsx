@@ -1,47 +1,60 @@
 import {
   Bell,
   BellOff,
+  type LucideIcon,
+  Mail,
+  Megaphone,
   MoreHorizontal,
+  Pencil,
+  RotateCw,
   Send,
   Trash2,
   Webhook,
 } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, Fragment, useEffect, useMemo, useState } from "react";
 import { ArrowGlyph } from "../components/BrandMark";
 import { CopyButton } from "../components/CopyButton";
 import { Dialog } from "../components/Dialog";
 import { EmptyState } from "../components/EmptyState";
 import { Menu } from "../components/Menu";
 import { PageHeader } from "../components/PageHeader";
+import { StatusGlyph } from "../components/StatusBadge";
 import {
   type AlertManagerIntegrationItem,
   type ChannelItem,
   type CreateAlertManagerResponse,
-  type MonitorItem,
   api,
 } from "../lib/api";
+import { useMonitorData } from "../lib/monitor-data";
+import "../styles/ops.css";
 
-const PROVIDERS: Array<{ value: string; label: string }> = [
-  { value: "discord", label: "Discord webhook" },
-  { value: "slack", label: "Slack webhook" },
-  { value: "google_chat", label: "Google Chat webhook" },
-  { value: "apprise", label: "Apprise gateway (90+ services)" },
-  { value: "webhook", label: "Generic webhook (HMAC-SHA256)" },
-  { value: "telegram", label: "Telegram bot" },
-  { value: "ntfy", label: "ntfy" },
-  { value: "smtp", label: "SMTP email" },
+/** Channel kinds, in picker order. A brand shows its own logo; the rest a neutral glyph. */
+const KINDS: Array<{ value: string; name: string; desc: string; logo?: string; glyph?: LucideIcon }> = [
+  { value: "slack", name: "Slack", desc: "Incoming webhook", logo: "/icons/slack.svg" },
+  { value: "discord", name: "Discord", desc: "Channel webhook", logo: "/icons/discord.svg" },
+  { value: "telegram", name: "Telegram", desc: "Bot message", logo: "/icons/telegram.svg" },
+  { value: "google_chat", name: "Google Chat", desc: "Space webhook", logo: "/icons/google-chat.svg" },
+  { value: "ntfy", name: "ntfy", desc: "Push to a topic", logo: "/icons/ntfy.svg" },
+  { value: "smtp", name: "Email", desc: "Your SMTP server", glyph: Mail },
+  { value: "webhook", name: "Webhook", desc: "Signed with HMAC-SHA256", glyph: Webhook },
+  { value: "apprise", name: "Apprise", desc: "Gateway to 90+ services", glyph: Megaphone },
 ];
 
-const PROVIDER_NAME: Record<string, string> = {
-  discord: "Discord",
-  slack: "Slack",
-  google_chat: "Google Chat",
-  apprise: "Apprise",
-  webhook: "Webhook",
-  telegram: "Telegram",
-  ntfy: "ntfy",
-  smtp: "Email (SMTP)",
-};
+const KIND = new Map(KINDS.map((k) => [k.value, k]));
+
+function KindIcon({ kind, large }: { kind: string; large?: boolean }) {
+  const k = KIND.get(kind);
+  const Glyph = k?.glyph ?? Bell;
+  return (
+    <span className={`ops-brand ${large ? "ops-brand--lg" : ""}`} aria-hidden="true">
+      {k?.logo ? <img src={k.logo} alt="" width={20} height={20} /> : <Glyph />}
+    </span>
+  );
+}
+
+function PrometheusIcon({ className }: { className?: string }) {
+  return <img src="/icons/prometheus.svg" alt="" width={20} height={20} className={className} />;
+}
 
 /** Host plus a masked path, so a channel row never prints a webhook secret in full. */
 function maskUrl(raw: string) {
@@ -74,12 +87,12 @@ function SecretField({ id, label, value }: { id: string; label: string; value: s
         {label}
       </div>
       <div
-        className="flex items-center gap-1 rounded-[4px] border pl-3"
-        style={{ borderColor: "var(--p-line)", backgroundColor: "var(--p-bg)" }}
+        className="flex items-center gap-1 rounded-[var(--r-md)] border pl-3"
+        style={{ borderColor: "var(--p-line)", backgroundColor: "var(--p-surface)" }}
       >
         <code
           aria-labelledby={id}
-          className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap py-2.5 font-mono text-[13px]"
+          className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap py-2.5 font-mono text-[12.5px]"
         >
           {value}
         </code>
@@ -91,19 +104,36 @@ function SecretField({ id, label, value }: { id: string; label: string; value: s
 
 function ErrorLine({ children }: { children: string }) {
   return (
-    <p role="alert" className="text-[14px]" style={{ color: "var(--st-down)" }}>
+    <p role="alert" className="text-[13.5px]" style={{ color: "var(--st-down)" }}>
       {children}
     </p>
+  );
+}
+
+/** Enabled or disabled, as a glyph and a word. */
+function OnOff({ on }: { on: boolean }) {
+  const state = on ? "up" : "paused";
+  return (
+    <span className="pg-state" data-state={state}>
+      <StatusGlyph state={state} />
+      {on ? "Enabled" : "Disabled"}
+    </span>
   );
 }
 
 function RowsSkeleton() {
   return (
     <ul aria-busy="true" aria-label="Loading">
-      {[0, 1].map((i) => (
-        <li key={i} className="space-y-2 border-t px-5 py-4" style={{ borderColor: "var(--p-line)" }}>
-          <div className="pg-skeleton h-4 w-48" />
-          <div className="pg-skeleton h-3.5 w-64 max-w-full" />
+      {[0, 1, 2].map((i) => (
+        <li
+          key={i}
+          className="flex items-center gap-3 border-b px-4 py-3 last:border-b-0"
+          style={{ borderColor: "var(--p-line)" }}
+        >
+          <div className="pg-skeleton h-7 w-7" />
+          <div className="pg-skeleton h-4 w-36" />
+          <div className="pg-skeleton hidden h-4 w-48 md:block" />
+          <div className="pg-skeleton ml-auto h-7 w-24" />
         </li>
       ))}
     </ul>
@@ -114,18 +144,21 @@ type PendingDelete =
   | { kind: "channel"; id: string; name: string }
   | { kind: "alertmanager"; id: string; name: string };
 
+type TestState = Record<string, { pending?: boolean; text?: string; ok?: boolean }>;
+
 export function IntegrationsPage() {
+  const { monitors: monitorList } = useMonitorData();
+  const monitors = monitorList ?? [];
   const [channels, setChannels] = useState<ChannelItem[] | null>(null);
   const [alertManagers, setAlertManagers] = useState<AlertManagerIntegrationItem[] | null>(
     null,
   );
-  const [monitors, setMonitors] = useState<MonitorItem[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   // Outbound channel form state
   const [channelFormOpen, setChannelFormOpen] = useState(false);
   const [name, setName] = useState("");
-  const [type, setType] = useState("discord");
+  const [type, setType] = useState("slack");
   const [webhookUrl, setWebhookUrl] = useState("");
   const [secret, setSecret] = useState("");
   const [botToken, setBotToken] = useState("");
@@ -143,9 +176,13 @@ export function IntegrationsPage() {
   const [smtpTo, setSmtpTo] = useState("");
   const [channelError, setChannelError] = useState<string | null>(null);
   const [savingChannel, setSavingChannel] = useState(false);
-  const [testState, setTestState] = useState<
-    Record<string, { pending?: boolean; text?: string; ok?: boolean }>
-  >({});
+  const [testState, setTestState] = useState<TestState>({});
+
+  // Rename
+  const [renaming, setRenaming] = useState<ChannelItem | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [savingRename, setSavingRename] = useState(false);
 
   // Inbound AlertManager form state
   const [amFormOpen, setAmFormOpen] = useState(false);
@@ -166,6 +203,7 @@ export function IntegrationsPage() {
   const load = () => {
     const fail = (err: unknown) =>
       setLoadError(err instanceof Error ? err.message : "Could not load integrations");
+    setLoadError(null);
     api<ChannelItem[]>("/api/v1/channels")
       .then(setChannels)
       .catch((err) => {
@@ -178,9 +216,13 @@ export function IntegrationsPage() {
         setAlertManagers((prev) => prev ?? []);
         fail(err);
       });
-    api<MonitorItem[]>("/api/v1/monitors").then(setMonitors).catch(() => {});
   };
   useEffect(load, []);
+
+  const monitorNames = useMemo(
+    () => new Map(monitors.map((m) => [m.id, m.name])),
+    [monitors],
+  );
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
@@ -305,6 +347,25 @@ export function IntegrationsPage() {
     }
   };
 
+  const handleRename = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!renaming) return;
+    setRenameError(null);
+    setSavingRename(true);
+    try {
+      await api(`/api/v1/channels/${renaming.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ name: renameValue.trim() }),
+      });
+      setRenaming(null);
+      load();
+    } catch (err) {
+      setRenameError(err instanceof Error ? err.message : "Could not rename the channel");
+    } finally {
+      setSavingRename(false);
+    }
+  };
+
   const confirmDelete = async () => {
     if (!pendingDelete) return;
     setDeleting(true);
@@ -332,44 +393,142 @@ export function IntegrationsPage() {
     setPendingDelete(d);
   };
 
+  const toggleChannelForm = () => {
+    setChannelError(null);
+    setChannelFormOpen((o) => !o);
+  };
+
+  const toggleAmForm = () => {
+    setAmError(null);
+    setAmFormOpen((o) => !o);
+  };
+
+  const channelMenu = (ch: ChannelItem) => (
+    <Menu
+      label={`Actions for ${ch.name}`}
+      triggerLabel={`More actions for ${ch.name}`}
+      triggerClassName="pg-icon-btn"
+      align="end"
+      items={[
+        {
+          label: "Rename channel",
+          icon: Pencil,
+          onSelect: () => {
+            setRenameError(null);
+            setRenameValue(ch.name);
+            setRenaming(ch);
+          },
+        },
+        {
+          label: ch.enabled ? "Disable channel" : "Enable channel",
+          icon: ch.enabled ? BellOff : Bell,
+          onSelect: () => toggleChannel(ch),
+        },
+        { separator: true },
+        {
+          label: "Delete channel",
+          icon: Trash2,
+          danger: true,
+          onSelect: () => askDelete({ kind: "channel", id: ch.id, name: ch.name }),
+        },
+      ]}
+    >
+      <MoreHorizontal className="h-4 w-4" />
+    </Menu>
+  );
+
+  const testButton = (ch: ChannelItem) => {
+    const test = testState[ch.id];
+    return (
+      <button
+        type="button"
+        onClick={() => handleTest(ch.id)}
+        disabled={test?.pending}
+        className="pg-btn pg-btn--secondary pg-btn--compact"
+      >
+        <Send className="h-3.5 w-3.5" aria-hidden="true" />
+        <span>{test?.pending ? "Sending..." : "Send test"}</span>
+      </button>
+    );
+  };
+
+  const testResult = (ch: ChannelItem) => {
+    const test = testState[ch.id];
+    if (!test?.text) return null;
+    return (
+      <p
+        role={test.ok ? "status" : "alert"}
+        className="pg-state text-[12.5px]"
+        data-state={test.ok ? "up" : "down"}
+        style={{ whiteSpace: "normal" }}
+      >
+        <StatusGlyph state={test.ok ? "up" : "down"} size={9} />
+        <span className="[overflow-wrap:anywhere]">{test.text}</span>
+      </p>
+    );
+  };
+
+  const destination = (ch: ChannelItem) => {
+    const target = channelTarget(ch);
+    if (!target) return <span style={{ color: "var(--p-muted)" }}>Not shown</span>;
+    return (
+      <span className="flex min-w-0 items-center gap-1">
+        <span className="pg-num truncate text-[12.5px]" style={{ color: "var(--p-muted)" }} title={target.shown}>
+          {target.shown}
+        </span>
+        {target.copy && <CopyButton value={target.copy} label={`Copy URL for ${ch.name}`} />}
+      </span>
+    );
+  };
+
+  const channelsEmpty = channels !== null && channels.length === 0;
+  const enabledCount = channels?.filter((c) => c.enabled).length ?? 0;
+  const amEmpty = alertManagers !== null && alertManagers.length === 0;
+
   return (
-    <div className="pg-enter space-y-6">
+    <div className="pg-enter space-y-5">
       <PageHeader
-        title="Integrations"
-        description="Send alerts to Discord, Slack, Google Chat, Apprise, Telegram, signed webhooks, ntfy or email, and open incidents from Prometheus AlertManager."
+        title="Notifications"
+        description="Where Uptime sends alerts when a monitor changes state, and the Prometheus AlertManager receivers that open incidents."
         actions={
-          <button
-            type="button"
-            aria-expanded={channelFormOpen}
-            aria-controls="channel-form"
-            onClick={() => {
-              setChannelError(null);
-              setChannelFormOpen((o) => !o);
-            }}
-            className="pg-btn pg-btn--primary"
-          >
-            <span>Add channel</span>
-            <ArrowGlyph />
-          </button>
+          !(channelsEmpty && !channelFormOpen) && (
+            <button
+              type="button"
+              aria-expanded={channelFormOpen}
+              aria-controls="channel-form"
+              onClick={toggleChannelForm}
+              className="pg-btn pg-btn--primary"
+            >
+              <span>Add channel</span>
+              <ArrowGlyph />
+            </button>
+          )
         }
       />
 
-      {loadError && <ErrorLine>{loadError}</ErrorLine>}
+      {loadError && (
+        <div
+          className="pg-panel flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+          style={{ borderColor: "var(--st-down-line)" }}
+        >
+          <ErrorLine>{loadError}</ErrorLine>
+          <button type="button" onClick={load} className="pg-btn pg-btn--secondary pg-btn--compact">
+            <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Retry</span>
+          </button>
+        </div>
+      )}
 
       {/* Outbound notification channels */}
       <section aria-labelledby="channels-title" className="pg-panel overflow-hidden">
-        <div className="flex flex-wrap items-baseline justify-between gap-2 px-5 py-4">
-          <div>
-            <h2 id="channels-title" className="pg-section-title">
-              Notification channels
-            </h2>
-            <p className="mt-1 text-[14px]" style={{ color: "var(--p-muted)" }}>
-              Where Uptime sends alerts when a monitor changes state.
-            </p>
-          </div>
+        <div className="pg-panel__head">
+          <h2 id="channels-title" className="pg-section-title">
+            Channels
+          </h2>
           {channels && channels.length > 0 && (
-            <span className="font-mono text-[13px] tabular-nums" style={{ color: "var(--p-muted)" }}>
-              {channels.length}
+            <span className="text-[12.5px]" style={{ color: "var(--p-muted)" }}>
+              <span className="pg-num">{enabledCount}</span> of{" "}
+              <span className="pg-num">{channels.length}</span> enabled
             </span>
           )}
         </div>
@@ -379,14 +538,33 @@ export function IntegrationsPage() {
             id="channel-form"
             onSubmit={handleCreate}
             aria-label="Add channel"
-            className="space-y-4 border-t px-5 py-5"
-            style={{
-              borderColor: "var(--p-line)",
-              backgroundColor: "color-mix(in srgb, var(--p-bg) 45%, var(--p-surface))",
-            }}
+            className="ops-inset space-y-5 px-4 py-4 sm:px-5"
+            style={{ borderTop: 0, borderBottom: "1px solid var(--p-line)" }}
           >
+            <fieldset>
+              <legend className="pg-label">Kind</legend>
+              <div className="ops-kinds">
+                {KINDS.map((k) => (
+                  <label key={k.value} className="ops-kind">
+                    <input
+                      type="radio"
+                      name="ch-type"
+                      value={k.value}
+                      checked={type === k.value}
+                      onChange={() => setType(k.value)}
+                    />
+                    <KindIcon kind={k.value} large />
+                    <span className="min-w-0">
+                      <span className="ops-kind__name">{k.name}</span>
+                      <span className="ops-kind__desc">{k.desc}</span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <div>
+              <div className="md:col-span-2 md:max-w-[calc(50%-8px)]">
                 <label htmlFor="ch-name" className="pg-label">
                   Channel name
                 </label>
@@ -400,24 +578,6 @@ export function IntegrationsPage() {
                   placeholder="#ops-alerts"
                   className="pg-input"
                 />
-              </div>
-
-              <div>
-                <label htmlFor="ch-type" className="pg-label">
-                  Provider
-                </label>
-                <select
-                  id="ch-type"
-                  value={type}
-                  onChange={(e) => setType(e.target.value)}
-                  className="pg-select"
-                >
-                  {PROVIDERS.map((p) => (
-                    <option key={p.value} value={p.value}>
-                      {p.label}
-                    </option>
-                  ))}
-                </select>
               </div>
 
               {(type === "discord" ||
@@ -604,7 +764,7 @@ export function IntegrationsPage() {
                       aria-describedby="ch-smtp-hint"
                       className="pg-input font-mono"
                     />
-                    <p id="ch-smtp-hint" className="mt-1.5 text-[13px]" style={{ color: "var(--p-muted)" }}>
+                    <p id="ch-smtp-hint" className="pg-hint">
                       465 uses implicit TLS. Other ports upgrade with STARTTLS.
                     </p>
                   </div>
@@ -687,130 +847,150 @@ export function IntegrationsPage() {
           <RowsSkeleton />
         ) : channels.length === 0 ? (
           !channelFormOpen && (
-            <div className="border-t p-4" style={{ borderColor: "var(--p-line)" }}>
-              <EmptyState icon={Bell} title="No notification channels">
-                Add a channel so Uptime can tell your team when a monitor goes down or
-                recovers. Use Add channel above.
-              </EmptyState>
-            </div>
+            <EmptyState
+              icon={Bell}
+              title="No notification channels"
+              action={
+                <div className="space-y-4">
+                  <ul className="flex flex-wrap gap-x-4 gap-y-2">
+                    {KINDS.map((k) => (
+                      <li key={k.value} className="flex items-center gap-2 text-[13px]">
+                        <KindIcon kind={k.value} />
+                        <span style={{ color: "var(--p-muted)" }}>{k.name}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  <button
+                    type="button"
+                    aria-expanded={channelFormOpen}
+                    aria-controls="channel-form"
+                    onClick={toggleChannelForm}
+                    className="pg-btn pg-btn--primary"
+                  >
+                    <span>Add channel</span>
+                    <ArrowGlyph />
+                  </button>
+                </div>
+              }
+            >
+              Add a channel so Uptime can tell your team when a monitor goes down or recovers.
+            </EmptyState>
           )
         ) : (
-          <ul className="divide-y border-t" style={{ borderColor: "var(--p-line)" }}>
-            {channels.map((ch) => {
-              const target = channelTarget(ch);
-              const test = testState[ch.id];
-              return (
-                <li key={ch.id} className="px-5 py-4" style={{ borderColor: "var(--p-line)" }}>
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-                    <div className="flex min-w-0 flex-1 items-start gap-3">
-                      <span
-                        aria-hidden="true"
-                        className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-[4px] border"
-                        style={{ borderColor: "var(--p-line)", color: "var(--p-accent)" }}
-                      >
-                        <Bell className="h-4 w-4" />
-                      </span>
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-[15px] font-medium">{ch.name}</span>
-                          <span className="pg-chip">{PROVIDER_NAME[ch.channel_type] ?? ch.channel_type}</span>
-                          {!ch.enabled && (
-                            <span className="pg-chip" style={{ color: "var(--st-warn)" }}>
-                              Disabled
-                            </span>
-                          )}
-                        </div>
-                        {target && (
-                          <div className="mt-0.5 flex min-w-0 items-center gap-1">
-                            <span
-                              className="truncate font-mono text-[13px]"
-                              style={{ color: "var(--p-muted)" }}
-                            >
-                              {target.shown}
-                            </span>
-                            {target.copy && (
-                              <CopyButton value={target.copy} label={`Copy URL for ${ch.name}`} />
-                            )}
-                          </div>
-                        )}
+          <>
+            <table className="pg-table hidden lg:table">
+              <thead>
+                <tr>
+                  <th scope="col">Channel</th>
+                  <th scope="col">Kind</th>
+                  <th scope="col">Destination</th>
+                  <th scope="col">State</th>
+                  <th scope="col">
+                    <span className="sr-only">Actions</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {channels.map((ch) => {
+                  const result = testResult(ch);
+                  return (
+                    <Fragment key={ch.id}>
+                      <tr>
+                        <td>
+                          <span className="flex min-w-0 items-center gap-2.5">
+                            <KindIcon kind={ch.channel_type} />
+                            <span className="truncate font-medium">{ch.name}</span>
+                          </span>
+                        </td>
+                        <td className="whitespace-nowrap">
+                          {KIND.get(ch.channel_type)?.name ?? ch.channel_type}
+                        </td>
+                        <td className="max-w-[260px]">{destination(ch)}</td>
+                        <td>
+                          <OnOff on={ch.enabled} />
+                        </td>
+                        <td className="w-[1%] whitespace-nowrap py-1">
+                          <span className="flex items-center justify-end gap-1.5">
+                            {testButton(ch)}
+                            {channelMenu(ch)}
+                          </span>
+                        </td>
+                      </tr>
+                      {result && (
+                        <tr>
+                          <td colSpan={5} className="py-2" style={{ height: "auto" }}>
+                            {result}
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+
+            {/* Stacked records below 1024px */}
+            <ul className="lg:hidden">
+              {channels.map((ch) => (
+                <li key={ch.id} className="ops-record">
+                  <div className="flex items-center gap-3">
+                    <KindIcon kind={ch.channel_type} large />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[14px] font-medium">{ch.name}</div>
+                      <div className="flex flex-wrap items-center gap-x-2.5 text-[12.5px]" style={{ color: "var(--p-muted)" }}>
+                        <span>{KIND.get(ch.channel_type)?.name ?? ch.channel_type}</span>
+                        <OnOff on={ch.enabled} />
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleTest(ch.id)}
-                        disabled={test?.pending}
-                        className="pg-btn pg-btn--secondary pg-btn--compact"
-                      >
-                        <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{test?.pending ? "Sending..." : "Send test"}</span>
-                      </button>
-                      <Menu
-                        label={`Actions for ${ch.name}`}
-                        triggerLabel={`More actions for ${ch.name}`}
-                        triggerClassName="pg-icon-btn"
-                        align="end"
-                        items={[
-                          {
-                            label: ch.enabled ? "Disable channel" : "Enable channel",
-                            icon: ch.enabled ? BellOff : Bell,
-                            onSelect: () => toggleChannel(ch),
-                          },
-                          {
-                            label: "Delete channel",
-                            icon: Trash2,
-                            danger: true,
-                            onSelect: () =>
-                              askDelete({ kind: "channel", id: ch.id, name: ch.name }),
-                          },
-                        ]}
-                      >
-                        <MoreHorizontal className="h-4 w-4" />
-                      </Menu>
-                    </div>
+                    {channelMenu(ch)}
                   </div>
-                  {test?.text && (
-                    <p
-                      role={test.ok ? "status" : "alert"}
-                      className="mt-2 text-[13px] sm:pl-11"
-                      style={{ color: test.ok ? "var(--st-up)" : "var(--st-down)" }}
-                    >
-                      {test.text}
-                    </p>
-                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">{destination(ch)}</div>
+                    {testButton(ch)}
+                  </div>
+                  {testResult(ch)}
                 </li>
-              );
-            })}
-          </ul>
+              ))}
+            </ul>
+
+            <p className="pg-hint border-t px-4 py-2.5 sm:px-5" style={{ borderColor: "var(--p-line)", marginTop: 0 }}>
+              A monitor with its own channels alerts only those. A monitor with none alerts every
+              enabled channel.
+            </p>
+          </>
         )}
       </section>
 
       {/* Inbound Prometheus AlertManager receivers */}
       <section aria-labelledby="am-title" className="pg-panel overflow-hidden">
-        <div className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-start sm:justify-between">
-          <div className="min-w-0">
-            <h2 id="am-title" className="pg-section-title">
-              AlertManager receivers
-            </h2>
-            <p className="mt-1 max-w-[70ch] text-[14px] leading-relaxed" style={{ color: "var(--p-muted)" }}>
-              Accept Prometheus AlertManager v4 webhooks, deduplicate by fingerprint, fill{" "}
-              <code className="font-mono text-[13px]">{"{{label}}"}</code> templates and resolve
-              incidents when alerts clear.
-            </p>
+        <div className="flex flex-col gap-3 border-b px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5" style={{ borderColor: "var(--p-line)" }}>
+          <div className="flex min-w-0 items-start gap-3">
+            <span className="ops-brand ops-brand--lg" aria-hidden="true">
+              <PrometheusIcon />
+            </span>
+            <div className="min-w-0">
+              <h2 id="am-title" className="pg-section-title">
+                AlertManager receivers
+              </h2>
+              <p className="mt-0.5 max-w-[70ch] text-[13px] leading-relaxed" style={{ color: "var(--p-muted)" }}>
+                Accept Prometheus AlertManager v4 webhooks, deduplicate by fingerprint, fill{" "}
+                <code className="font-mono text-[12px]">{"{{label}}"}</code> templates and resolve
+                incidents when alerts clear.
+              </p>
+            </div>
           </div>
-          <button
-            type="button"
-            aria-expanded={amFormOpen}
-            aria-controls="am-form"
-            onClick={() => {
-              setAmError(null);
-              setAmFormOpen((o) => !o);
-            }}
-            className="pg-btn pg-btn--secondary shrink-0"
-          >
-            <Webhook className="h-4 w-4" aria-hidden="true" />
-            <span>Add receiver</span>
-          </button>
+          {!(amEmpty && !amFormOpen && !createdAm) && (
+            <button
+              type="button"
+              aria-expanded={amFormOpen}
+              aria-controls="am-form"
+              onClick={toggleAmForm}
+              className="pg-btn pg-btn--secondary shrink-0 self-start sm:self-center"
+            >
+              <Webhook className="h-4 w-4" aria-hidden="true" />
+              <span>Add receiver</span>
+            </button>
+          )}
         </div>
 
         {amFormOpen && (
@@ -818,11 +998,8 @@ export function IntegrationsPage() {
             id="am-form"
             onSubmit={handleCreateAlertManager}
             aria-label="Add AlertManager receiver"
-            className="space-y-4 border-t px-5 py-5"
-            style={{
-              borderColor: "var(--p-line)",
-              backgroundColor: "color-mix(in srgb, var(--p-bg) 45%, var(--p-surface))",
-            }}
+            className="ops-inset space-y-4 px-4 py-4 sm:px-5"
+            style={{ borderTop: 0, borderBottom: "1px solid var(--p-line)" }}
           >
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
               <div>
@@ -873,16 +1050,16 @@ export function IntegrationsPage() {
               </div>
             </div>
 
-            <label className="flex min-h-[44px] cursor-pointer items-start gap-2.5 text-[14px]">
+            <label className="flex min-h-[44px] cursor-pointer items-start gap-2.5 text-[13.5px]">
               <input
                 type="checkbox"
                 checked={amAutoResolve}
                 onChange={(e) => setAmAutoResolve(e.target.checked)}
-                className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--p-action)]"
+                className="pg-check mt-0.5 shrink-0"
               />
               <span>
                 Resolve matching open incidents when AlertManager sends{" "}
-                <code className="font-mono text-[13px]">status: resolved</code>
+                <code className="font-mono text-[12.5px]">status: resolved</code>
               </span>
             </label>
 
@@ -905,14 +1082,15 @@ export function IntegrationsPage() {
 
         {createdAm && (
           <div
-            className="space-y-4 border-t px-5 py-5"
+            className="space-y-4 border-b px-4 py-4 sm:px-5"
             style={{ borderColor: "var(--st-up-line)", backgroundColor: "var(--st-up-bg)" }}
           >
             <div>
-              <h3 className="text-[15px] font-medium" style={{ color: "var(--st-up)" }}>
+              <h3 className="pg-state text-[14px]" data-state="up">
+                <StatusGlyph state="up" />
                 Receiver {createdAm.integration.name} created
               </h3>
-              <p className="mt-1 text-[14px]" style={{ color: "var(--p-muted)" }}>
+              <p className="mt-1 text-[13.5px]" style={{ color: "var(--p-muted)" }}>
                 Copy the bearer token now. Uptime shows it once; point AlertManager's webhook
                 config at the URL and send the token in the Authorization header.
               </p>
@@ -936,65 +1114,179 @@ export function IntegrationsPage() {
         ) : alertManagers.length === 0 ? (
           !amFormOpen &&
           !createdAm && (
-            <div className="border-t p-4" style={{ borderColor: "var(--p-line)" }}>
-              <EmptyState icon={Webhook} title="No AlertManager receivers">
-                Add a receiver to turn firing Prometheus alerts into Uptime incidents.
-              </EmptyState>
-            </div>
+            <EmptyState
+              icon={Webhook}
+              title="No AlertManager receivers"
+              action={
+                <button
+                  type="button"
+                  aria-expanded={amFormOpen}
+                  aria-controls="am-form"
+                  onClick={toggleAmForm}
+                  className="pg-btn pg-btn--secondary"
+                >
+                  <Webhook className="h-4 w-4" aria-hidden="true" />
+                  <span>Add receiver</span>
+                </button>
+              }
+            >
+              Add a receiver to turn firing Prometheus alerts into Uptime incidents.
+            </EmptyState>
           )
         ) : (
-          <ul className="divide-y border-t" style={{ borderColor: "var(--p-line)" }}>
-            {alertManagers.map((am) => (
-              <li
-                key={am.id}
-                className="flex items-start gap-3 px-5 py-4"
-                style={{ borderColor: "var(--p-line)" }}
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[15px] font-medium">{am.name}</span>
-                    <span className="pg-chip" title="Token prefix">
-                      {am.token_prefix}...
-                    </span>
-                    {am.auto_resolve && <span className="pg-chip">Auto-resolve</span>}
-                    {!am.enabled && (
-                      <span className="pg-chip" style={{ color: "var(--st-warn)" }}>
-                        Disabled
+          <>
+            <table className="pg-table hidden lg:table">
+              <thead>
+                <tr>
+                  <th scope="col">Receiver</th>
+                  <th scope="col">Webhook URL</th>
+                  <th scope="col">Token</th>
+                  <th scope="col">Incidents on</th>
+                  <th scope="col">Auto-resolve</th>
+                  <th scope="col">State</th>
+                  <th scope="col">
+                    <span className="sr-only">Actions</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {alertManagers.map((am) => (
+                  <tr key={am.id}>
+                    <td className="font-medium">{am.name}</td>
+                    <td className="max-w-[260px]">
+                      <span className="flex min-w-0 items-center gap-1">
+                        <span className="pg-num truncate text-[12.5px]" style={{ color: "var(--p-muted)" }}>
+                          POST {maskUrl(am.webhook_url)}
+                        </span>
+                        <CopyButton value={am.webhook_url} label={`Copy webhook URL for ${am.name}`} />
                       </span>
-                    )}
+                    </td>
+                    <td>
+                      <span className="pg-num text-[12.5px]" style={{ color: "var(--p-muted)" }} title="Token prefix">
+                        {am.token_prefix}...
+                      </span>
+                    </td>
+                    <td className="max-w-[180px] truncate">
+                      {am.default_monitor_id
+                        ? (monitorNames.get(am.default_monitor_id) ?? "A monitor")
+                        : "Organization"}
+                    </td>
+                    <td>{am.auto_resolve ? "Yes" : "No"}</td>
+                    <td>
+                      <OnOff on={am.enabled} />
+                    </td>
+                    <td className="w-[1%] text-right">
+                      <Menu
+                        label={`Actions for ${am.name}`}
+                        triggerLabel={`More actions for ${am.name}`}
+                        triggerClassName="pg-icon-btn"
+                        align="end"
+                        items={[
+                          {
+                            label: "Delete receiver",
+                            icon: Trash2,
+                            danger: true,
+                            onSelect: () =>
+                              askDelete({ kind: "alertmanager", id: am.id, name: am.name }),
+                          },
+                        ]}
+                      >
+                        <MoreHorizontal className="h-4 w-4" />
+                      </Menu>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            <ul className="lg:hidden">
+              {alertManagers.map((am) => (
+                <li key={am.id} className="ops-record">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="min-w-0 truncate text-[14px] font-medium">{am.name}</span>
+                    <span className="flex items-center gap-2">
+                      <OnOff on={am.enabled} />
+                      <Menu
+                        label={`Actions for ${am.name}`}
+                        triggerLabel={`More actions for ${am.name}`}
+                        triggerClassName="pg-icon-btn"
+                        align="end"
+                        items={[
+                          {
+                            label: "Delete receiver",
+                            icon: Trash2,
+                            danger: true,
+                            onSelect: () =>
+                              askDelete({ kind: "alertmanager", id: am.id, name: am.name }),
+                          },
+                        ]}
+                      >
+                        <MoreHorizontal className="h-4 w-4" />
+                      </Menu>
+                    </span>
                   </div>
-                  <div className="mt-0.5 flex min-w-0 items-center gap-1">
-                    <span
-                      className="truncate font-mono text-[13px]"
-                      style={{ color: "var(--p-muted)" }}
-                    >
+                  <span className="flex min-w-0 items-center gap-1">
+                    <span className="pg-num truncate text-[12.5px]" style={{ color: "var(--p-muted)" }}>
                       POST {maskUrl(am.webhook_url)}
                     </span>
                     <CopyButton value={am.webhook_url} label={`Copy webhook URL for ${am.name}`} />
-                  </div>
-                </div>
-                <Menu
-                  label={`Actions for ${am.name}`}
-                  triggerLabel={`More actions for ${am.name}`}
-                  triggerClassName="pg-icon-btn"
-                  align="end"
-                  items={[
-                    {
-                      label: "Delete receiver",
-                      icon: Trash2,
-                      danger: true,
-                      onSelect: () =>
-                        askDelete({ kind: "alertmanager", id: am.id, name: am.name }),
-                    },
-                  ]}
-                >
-                  <MoreHorizontal className="h-4 w-4" />
-                </Menu>
-              </li>
-            ))}
-          </ul>
+                  </span>
+                  <dl>
+                    <div>
+                      <dt>Token</dt>
+                      <dd className="pg-num">{am.token_prefix}...</dd>
+                    </div>
+                    <div>
+                      <dt>Auto-resolve</dt>
+                      <dd>{am.auto_resolve ? "Yes" : "No"}</dd>
+                    </div>
+                    <div>
+                      <dt>Incidents on</dt>
+                      <dd>
+                        {am.default_monitor_id
+                          ? (monitorNames.get(am.default_monitor_id) ?? "A monitor")
+                          : "Organization"}
+                      </dd>
+                    </div>
+                  </dl>
+                </li>
+              ))}
+            </ul>
+          </>
         )}
       </section>
+
+      <Dialog
+        open={renaming !== null}
+        onClose={() => setRenaming(null)}
+        title="Rename channel"
+        description="The new name shows in this list and in the monitor editor. Delivery does not change."
+      >
+        <form onSubmit={handleRename} className="space-y-4">
+          <div>
+            <label htmlFor="ch-rename" className="pg-label">
+              Channel name
+            </label>
+            <input
+              id="ch-rename"
+              type="text"
+              required
+              value={renameValue}
+              onChange={(e) => setRenameValue(e.target.value)}
+              className="pg-input"
+            />
+          </div>
+          {renameError && <ErrorLine>{renameError}</ErrorLine>}
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+            <button type="button" onClick={() => setRenaming(null)} className="pg-btn pg-btn--secondary">
+              Cancel
+            </button>
+            <button type="submit" disabled={savingRename} className="pg-btn pg-btn--primary">
+              {savingRename ? "Saving..." : "Save name"}
+            </button>
+          </div>
+        </form>
+      </Dialog>
 
       <Dialog
         open={pendingDelete !== null}
