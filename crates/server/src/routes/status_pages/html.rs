@@ -1,8 +1,10 @@
 //! Server-rendered metadata for public status pages (crawlers and link unfurlers do not
 //! run JavaScript, so title, description and og tags must be in index.html).
 
+use super::public::{
+    extract_request_host, load_published_page_by_host, load_published_page_by_slug,
+};
 use super::*;
-use super::public::{extract_request_host, load_published_page_by_host, load_published_page_by_slug};
 
 /// Background color of each status page theme, used for `<meta name="theme-color">`.
 fn theme_color(theme: &str) -> &'static str {
@@ -108,10 +110,12 @@ fn status_page_html(index: &str, state: &AppState, page: &StatusPageRow) -> Stri
         &page.slug,
         page.custom_domain.as_deref(),
     );
-    let description = page
-        .description
-        .clone()
-        .unwrap_or_else(|| format!("Live status, uptime history and incidents for {}.", page.title));
+    let description = page.description.clone().unwrap_or_else(|| {
+        format!(
+            "Live status, uptime history and incidents for {}.",
+            page.title
+        )
+    });
     let feed_url = page
         .password_hash
         .is_none()

@@ -23,9 +23,7 @@ fn heartbeat_deadline_secs(expected_interval_secs: u64, grace_secs: u64) -> i64 
     i64::try_from(expected_interval_secs.saturating_add(grace_secs)).unwrap_or(i64::MAX)
 }
 
-pub async fn evaluate_overdue_heartbeats(
-    state: &AppState,
-) -> anyhow::Result<()> {
+pub async fn evaluate_overdue_heartbeats(state: &AppState) -> anyhow::Result<()> {
     // Monitors already down need no second miss, and monitors in maintenance are not judged.
     let rows: Vec<HeartbeatMonitorRow> = sqlx::query_as(concat!(
         "SELECT m.id, m.name, m.config, m.last_heartbeat_at, m.created_at \

@@ -291,7 +291,12 @@ pub(super) async fn hydrate_public_status(
         .collect();
 
     for (comp, sec_id) in components.iter().zip(row_section_ids) {
-        match find_section(&sections, |s| (s.id, s.name.as_str()), sec_id, &comp.group_name) {
+        match find_section(
+            &sections,
+            |s| (s.id, s.name.as_str()),
+            sec_id,
+            &comp.group_name,
+        ) {
             Some(idx) => sections[idx].components.push(comp.clone()),
             None => {
                 let next_order = sections.len() as i32;
@@ -313,11 +318,7 @@ pub(super) async fn hydrate_public_status(
     sections.retain(|s| !s.components.is_empty());
     for sec in &mut sections {
         sec.overall_status = summarize_component_status(&sec.components);
-        let vals: Vec<f64> = sec
-            .components
-            .iter()
-            .filter_map(|c| c.uptime_90d)
-            .collect();
+        let vals: Vec<f64> = sec.components.iter().filter_map(|c| c.uptime_90d).collect();
         if !vals.is_empty() {
             sec.uptime_pct = Some(vals.iter().sum::<f64>() / vals.len() as f64);
         }
@@ -430,14 +431,22 @@ pub(super) async fn public_status(
             None => {
                 cache.retain(|_, e| now.duration_since(e.created) < PUBLIC_CACHE_TTL);
                 let cell = Arc::new(OnceCell::new());
-                cache.insert(page.id, CachedPayload { created: now, cell: cell.clone() });
+                cache.insert(
+                    page.id,
+                    CachedPayload {
+                        created: now,
+                        cell: cell.clone(),
+                    },
+                );
                 cell
             }
         }
     };
     let payload = cell
         .get_or_try_init(move || async move {
-            hydrate_public_status(state, page.into()).await.map(Arc::new)
+            hydrate_public_status(state, page.into())
+                .await
+                .map(Arc::new)
         })
         .await?;
     Ok(payload.clone())
@@ -445,10 +454,16 @@ pub(super) async fn public_status(
 
 /// Drops every cached public payload, so admin changes show on the next request.
 pub(super) fn invalidate_public_status_cache() {
-    PUBLIC_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    PUBLIC_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
 }
 
-pub(super) async fn load_published_page_by_slug(state: &AppState, slug: &str) -> ApiResult<StatusPageRow> {
+pub(super) async fn load_published_page_by_slug(
+    state: &AppState,
+    slug: &str,
+) -> ApiResult<StatusPageRow> {
     let page: StatusPageRow = sqlx::query_as(&format!(
         "SELECT {STATUS_PAGE_ROW_COLUMNS} FROM status_pages WHERE slug = $1 AND published = TRUE"
     ))
@@ -458,7 +473,10 @@ pub(super) async fn load_published_page_by_slug(state: &AppState, slug: &str) ->
     Ok(page)
 }
 
-pub(super) async fn load_published_page_by_host(state: &AppState, host: &str) -> ApiResult<StatusPageRow> {
+pub(super) async fn load_published_page_by_host(
+    state: &AppState,
+    host: &str,
+) -> ApiResult<StatusPageRow> {
     let page: StatusPageRow = sqlx::query_as(&format!(
         "SELECT {STATUS_PAGE_ROW_COLUMNS} FROM status_pages WHERE LOWER(custom_domain) = $1 AND published = TRUE"
     ))
@@ -468,7 +486,11 @@ pub(super) async fn load_published_page_by_host(state: &AppState, host: &str) ->
     Ok(page)
 }
 
-pub(super) fn check_page_unlocked(state: &AppState, headers: &HeaderMap, page: &StatusPageRow) -> bool {
+pub(super) fn check_page_unlocked(
+    state: &AppState,
+    headers: &HeaderMap,
+    page: &StatusPageRow,
+) -> bool {
     match page.password_hash.as_deref() {
         None => true,
         Some(hash) => verify_access_cookie(
@@ -522,7 +544,11 @@ fn host_from_headers(
         .unwrap_or("")
         .trim()
         .to_lowercase();
-    if cleaned.is_empty() { None } else { Some(cleaned) }
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
 }
 
 /// Custom-domain lookup used by the SPA on every load: 200 with the payload, 401 when the
@@ -534,7 +560,8 @@ pub async fn get_public_status_by_host(
     extensions: Extensions,
     Query(query): Query<HostLookupQuery>,
 ) -> ApiResult<Response> {
-    let Some(host) = extract_request_host(&state, &headers, &extensions, query.host.as_deref()) else {
+    let Some(host) = extract_request_host(&state, &headers, &extensions, query.host.as_deref())
+    else {
         return Ok(StatusCode::NO_CONTENT.into_response());
     };
     let page = match load_published_page_by_host(&state, &host).await {
@@ -577,7 +604,10 @@ pub async fn preview_status_page(
     .bind(&slug)
     .fetch_one(&state.pool)
     .await?;
-    if auth.require_org_role(&page.org_id, OrgRole::Member).is_err() {
+    if auth
+        .require_org_role(&page.org_id, OrgRole::Member)
+        .is_err()
+    {
         return Err(ApiError::NotFound("status page not found".into()));
     }
     let published = page.published;
@@ -779,7 +809,9 @@ pub async fn unlock_status_page(
     let (count, locked_until) =
         count_unlock_attempt(&state, page.id, &client_key, MAX_AUTH_ATTEMPTS).await?;
     let remaining = match attempt_decision(count, locked_until, MAX_AUTH_ATTEMPTS, now) {
-        AttemptDecision::Locked { retry_after_secs } => return Ok(locked_out_response(retry_after_secs)),
+        AttemptDecision::Locked { retry_after_secs } => {
+            return Ok(locked_out_response(retry_after_secs));
+        }
         AttemptDecision::Allowed { remaining } => remaining,
     };
     let (page_count, page_locked_until) =
@@ -886,16 +918,26 @@ mod tests {
     fn lockout_decision() {
         let now = Utc::now();
         // Attempts within the budget are checked, counting down what is left after a failure.
-        assert_eq!(attempt_decision(1, None, 5, now), AttemptDecision::Allowed { remaining: 4 });
-        assert_eq!(attempt_decision(5, None, 5, now), AttemptDecision::Allowed { remaining: 0 });
+        assert_eq!(
+            attempt_decision(1, None, 5, now),
+            AttemptDecision::Allowed { remaining: 4 }
+        );
+        assert_eq!(
+            attempt_decision(5, None, 5, now),
+            AttemptDecision::Allowed { remaining: 0 }
+        );
         // A lockout in force rejects without checking, with the time left (at least 1 s).
         assert_eq!(
             attempt_decision(6, Some(now + ChronoDuration::seconds(90)), 5, now),
-            AttemptDecision::Locked { retry_after_secs: 90 }
+            AttemptDecision::Locked {
+                retry_after_secs: 90
+            }
         );
         assert_eq!(
             attempt_decision(6, Some(now + ChronoDuration::milliseconds(200)), 5, now),
-            AttemptDecision::Locked { retry_after_secs: 1 }
+            AttemptDecision::Locked {
+                retry_after_secs: 1
+            }
         );
         // An expired lockout no longer blocks.
         assert_eq!(
@@ -913,10 +955,19 @@ mod tests {
     fn forwarded_host_needs_a_trusted_peer() {
         let mut headers = HeaderMap::new();
         headers.insert(HOST, HeaderValue::from_static("Status.Acme.test:8443"));
-        headers.insert("x-forwarded-host", HeaderValue::from_static("victim.example.com, proxy"));
+        headers.insert(
+            "x-forwarded-host",
+            HeaderValue::from_static("victim.example.com, proxy"),
+        );
 
-        assert_eq!(host_from_headers(&headers, None, false).as_deref(), Some("status.acme.test"));
-        assert_eq!(host_from_headers(&headers, None, true).as_deref(), Some("victim.example.com"));
+        assert_eq!(
+            host_from_headers(&headers, None, false).as_deref(),
+            Some("status.acme.test")
+        );
+        assert_eq!(
+            host_from_headers(&headers, None, true).as_deref(),
+            Some("victim.example.com")
+        );
         // The SPA's explicit host parameter wins either way.
         assert_eq!(
             host_from_headers(&headers, Some("other.example.org"), false).as_deref(),
@@ -951,10 +1002,10 @@ mod tests {
 
         let scoped = scope_maintenances(
             vec![
-                window(None, vec![foreign]),        // org-wide, other monitors only: hidden
-                window(None, vec![mine, foreign]),  // org-wide, touches this page: shown, trimmed
-                window(None, vec![]),               // org-wide, every monitor: shown
-                window(Some(page), vec![foreign]),  // this page's own: shown, trimmed
+                window(None, vec![foreign]), // org-wide, other monitors only: hidden
+                window(None, vec![mine, foreign]), // org-wide, touches this page: shown, trimmed
+                window(None, vec![]),        // org-wide, every monitor: shown
+                window(Some(page), vec![foreign]), // this page's own: shown, trimmed
                 window(Some(other_page), vec![mine]), // another page's: hidden
             ],
             page,

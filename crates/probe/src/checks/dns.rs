@@ -49,25 +49,30 @@ pub async fn check_dns(cfg: &DnsConfig, timeout: Duration, egress: Egress) -> Si
     } else {
         match TokioResolver::builder_tokio() {
             Ok(b) => b.build(),
-            Err(e) => return SingleCheckOutcome::down(0.0, format!("DNS resolver init error: {e}")),
+            Err(e) => {
+                return SingleCheckOutcome::down(0.0, format!("DNS resolver init error: {e}"));
+            }
         }
     };
 
-    let lookup = match tokio::time::timeout(timeout, resolver.lookup(cfg.hostname.as_str(), record_type)).await {
-        Ok(Ok(l)) => l,
-        Ok(Err(e)) => {
-            return SingleCheckOutcome::down(
-                start.elapsed().as_secs_f32() * 1000.0,
-                format!("DNS lookup failed: {e}"),
-            );
-        }
-        Err(_) => {
-            return SingleCheckOutcome::down(
-                start.elapsed().as_secs_f32() * 1000.0,
-                "DNS lookup timed out",
-            );
-        }
-    };
+    let lookup =
+        match tokio::time::timeout(timeout, resolver.lookup(cfg.hostname.as_str(), record_type))
+            .await
+        {
+            Ok(Ok(l)) => l,
+            Ok(Err(e)) => {
+                return SingleCheckOutcome::down(
+                    start.elapsed().as_secs_f32() * 1000.0,
+                    format!("DNS lookup failed: {e}"),
+                );
+            }
+            Err(_) => {
+                return SingleCheckOutcome::down(
+                    start.elapsed().as_secs_f32() * 1000.0,
+                    "DNS lookup timed out",
+                );
+            }
+        };
 
     let dns_ms = start.elapsed().as_secs_f32() * 1000.0;
     let records: Vec<String> = lookup.iter().map(|r| r.to_string()).collect();

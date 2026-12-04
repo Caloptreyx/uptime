@@ -32,7 +32,10 @@ pub async fn check(cfg: &FivemConfig, timeout: Duration, egress: Egress) -> Sing
         Err(e) => {
             return SingleCheckOutcome::down(
                 start.elapsed().as_secs_f32() * 1000.0,
-                format!("FiveM dynamic.json request failed: {}", crate::checks::error_chain(&e)),
+                format!(
+                    "FiveM dynamic.json request failed: {}",
+                    crate::checks::error_chain(&e)
+                ),
             );
         }
     };
@@ -61,10 +64,7 @@ pub async fn check(cfg: &FivemConfig, timeout: Duration, egress: Egress) -> Sing
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let players_online = dynamic
-        .get("clients")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0) as u32;
+    let players_online = dynamic.get("clients").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
     let players_max = dynamic
         .get("sv_maxclients")
         .and_then(|v| {

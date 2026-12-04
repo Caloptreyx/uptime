@@ -61,7 +61,10 @@ pub async fn require_owned(
 ) -> ApiResult<String> {
     // The table name comes from the fixed list above, never from input.
     let sql = format!("SELECT org_id FROM {} WHERE id = $1", kind.table());
-    let org_id: Option<String> = sqlx::query_scalar(&sql).bind(id).fetch_optional(pool).await?;
+    let org_id: Option<String> = sqlx::query_scalar(&sql)
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
     let Some(org_id) = org_id else {
         return Err(ApiError::NotFound(format!("{} not found", kind.label())));
     };

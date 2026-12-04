@@ -393,13 +393,7 @@ mod tests {
     fn token_decides_when_configured() {
         let lan = ip("10.0.0.5");
         assert_eq!(
-            metrics_access(
-                Some("s3cret"),
-                Some("s3cret"),
-                false,
-                ip("8.8.4.4"),
-                false
-            ),
+            metrics_access(Some("s3cret"), Some("s3cret"), false, ip("8.8.4.4"), false),
             MetricsAccess::Allowed
         );
         assert_eq!(

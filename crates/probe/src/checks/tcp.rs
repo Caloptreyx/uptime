@@ -50,21 +50,22 @@ pub async fn check_tcp(cfg: &TcpConfig, timeout: Duration, egress: Egress) -> Si
         };
 
         let tls_start = Instant::now();
-        let mut tls_stream = match tokio::time::timeout(timeout, connector.connect(server_name, stream)).await {
-            Ok(Ok(s)) => s,
-            Ok(Err(e)) => {
-                return SingleCheckOutcome::down(
-                    start.elapsed().as_secs_f32() * 1000.0,
-                    format!("TLS handshake failed: {e}"),
-                );
-            }
-            Err(_) => {
-                return SingleCheckOutcome::down(
-                    start.elapsed().as_secs_f32() * 1000.0,
-                    "TLS handshake timed out",
-                );
-            }
-        };
+        let mut tls_stream =
+            match tokio::time::timeout(timeout, connector.connect(server_name, stream)).await {
+                Ok(Ok(s)) => s,
+                Ok(Err(e)) => {
+                    return SingleCheckOutcome::down(
+                        start.elapsed().as_secs_f32() * 1000.0,
+                        format!("TLS handshake failed: {e}"),
+                    );
+                }
+                Err(_) => {
+                    return SingleCheckOutcome::down(
+                        start.elapsed().as_secs_f32() * 1000.0,
+                        "TLS handshake timed out",
+                    );
+                }
+            };
         let tls_ms = tls_start.elapsed().as_secs_f32() * 1000.0;
 
         if let Err(err) = exchange_banner(&mut tls_stream, cfg, timeout).await {

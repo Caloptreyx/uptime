@@ -6,10 +6,7 @@ use crate::config::{PrivateTargets, is_weak_secret};
 use crate::crypto::sha256_hex;
 use crate::services::checks::ingest_check_results;
 use crate::services::probe_hub::{
-    ConnectedWorker,
-    EGRESS_GUARD_CAPABILITY,
-    assigned_monitor_ids,
-    load_assignments_for_worker,
+    ConnectedWorker, EGRESS_GUARD_CAPABILITY, assigned_monitor_ids, load_assignments_for_worker,
 };
 use crate::state::AppState;
 use axum::extract::ws::{Message, WebSocket};
@@ -72,20 +69,19 @@ pub async fn ws_probe_handler(
         return (StatusCode::UNAUTHORIZED, "invalid worker token").into_response();
     }
 
-    let worker: WorkerAuthRow = match sqlx::query_as(
-        "SELECT id, org_id, name, region FROM workers WHERE token_hash = $1",
-    )
-    .bind(sha256_hex(raw_token))
-    .fetch_optional(&state.pool)
-    .await
-    {
-        Ok(Some(worker)) => worker,
-        Ok(None) => return (StatusCode::UNAUTHORIZED, "invalid worker token").into_response(),
-        Err(e) => {
-            error!(error = %e, "worker token lookup failed");
-            return (StatusCode::SERVICE_UNAVAILABLE, "database unavailable").into_response();
-        }
-    };
+    let worker: WorkerAuthRow =
+        match sqlx::query_as("SELECT id, org_id, name, region FROM workers WHERE token_hash = $1")
+            .bind(sha256_hex(raw_token))
+            .fetch_optional(&state.pool)
+            .await
+        {
+            Ok(Some(worker)) => worker,
+            Ok(None) => return (StatusCode::UNAUTHORIZED, "invalid worker token").into_response(),
+            Err(e) => {
+                error!(error = %e, "worker token lookup failed");
+                return (StatusCode::SERVICE_UNAVAILABLE, "database unavailable").into_response();
+            }
+        };
 
     ws.max_message_size(MAX_MESSAGE_BYTES)
         .max_frame_size(MAX_MESSAGE_BYTES)
@@ -120,10 +116,11 @@ async fn handle_probe_socket(socket: WebSocket, state: AppState, worker: WorkerA
         synced: false,
     };
 
-    if let Err(e) = sqlx::query("UPDATE workers SET online = TRUE, last_seen_at = NOW() WHERE id = $1")
-        .bind(worker.id)
-        .execute(&state.pool)
-        .await
+    if let Err(e) =
+        sqlx::query("UPDATE workers SET online = TRUE, last_seen_at = NOW() WHERE id = $1")
+            .bind(worker.id)
+            .execute(&state.pool)
+            .await
     {
         error!(worker_id = %worker.id, error = %e, "failed to mark worker online");
     }
@@ -470,7 +467,11 @@ mod tests {
         assert!(!token_allowed_from(placeholder, ip("8.8.4.4"), false));
         assert!(!token_allowed_from(placeholder, ip("10.0.0.2"), true));
         // Short tokens count as weak too.
-        assert!(!token_allowed_from("pgw_0123456789abcdef", ip("9.9.9.9"), false));
+        assert!(!token_allowed_from(
+            "pgw_0123456789abcdef",
+            ip("9.9.9.9"),
+            false
+        ));
         // Generated worker tokens work from anywhere.
         let generated = "pgw_3f9a1c0b7e2d4f6a8b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e";
         assert!(token_allowed_from(generated, ip("9.9.9.9"), true));

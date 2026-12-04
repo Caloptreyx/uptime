@@ -20,7 +20,11 @@ pub async fn check(
         Err(e) => return SingleCheckOutcome::down(start.elapsed().as_secs_f32() * 1000.0, e),
     };
 
-    let bind = if addr.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+    let bind = if addr.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
     let socket = match UdpSocket::bind(bind).await {
         Ok(s) => s,
         Err(e) => return SingleCheckOutcome::down(0.0, format!("UDP bind failed: {e}")),

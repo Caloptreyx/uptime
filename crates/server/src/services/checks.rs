@@ -2,10 +2,7 @@
 
 use crate::services::maintenance::window_covers_monitor_sql;
 use crate::services::notify::{
-    AlertEvent,
-    SubscriberNotice,
-    dispatch_monitor_alert,
-    notify_status_page_subscribers,
+    AlertEvent, SubscriberNotice, dispatch_monitor_alert, notify_status_page_subscribers,
 };
 use crate::state::AppState;
 use chrono::{DateTime, Utc};
@@ -119,7 +116,11 @@ fn ssl_alert_step(
 /// Computes the reporting freshness window (seconds) for a region before a dead/offline worker
 /// stops masking outages from live regions.
 /// Formula: `interval + (retries + 1) * ceil(timeout_ms / 1000) + retries * 10 + 30s` grace.
-pub(crate) fn region_freshness_window_secs(interval_secs: i32, timeout_ms: i32, retries: i16) -> i64 {
+pub(crate) fn region_freshness_window_secs(
+    interval_secs: i32,
+    timeout_ms: i32,
+    retries: i16,
+) -> i64 {
     let interval = interval_secs.max(5) as i64;
     let timeout_s = ((timeout_ms.max(500) + 999) / 1000) as i64;
     let retries_i = retries.max(0) as i64;
@@ -460,7 +461,8 @@ async fn evaluate_in_tx(
         )
     };
     let old_status = CheckStatus::from_str_lossy(&monitor.status);
-    let alert_degraded = should_alert_degraded(old_status, &fresh_regions, region, confirm_failures);
+    let alert_degraded =
+        should_alert_degraded(old_status, &fresh_regions, region, confirm_failures);
 
     sqlx::query(
         r#"
@@ -925,7 +927,8 @@ fn should_alert_degraded(
 ) -> bool {
     match old_status {
         CheckStatus::Up => regions.iter().any(|r| {
-            r.status == "degraded" || (r.status == "down" && r.consecutive_failures >= confirm_failures)
+            r.status == "degraded"
+                || (r.status == "down" && r.consecutive_failures >= confirm_failures)
         }),
         CheckStatus::Degraded => regions.iter().any(|r| {
             r.region == region && r.status == "down" && r.consecutive_failures == confirm_failures
@@ -962,9 +965,15 @@ mod tests {
             },
         ];
         let refs: Vec<&RegionStateRow> = states.iter().collect();
-        assert_eq!(compute_quorum_status_refs(&refs, 2, 2), CheckStatus::Degraded);
+        assert_eq!(
+            compute_quorum_status_refs(&refs, 2, 2),
+            CheckStatus::Degraded
+        );
         assert_eq!(compute_quorum_status_refs(&refs, 1, 2), CheckStatus::Down);
-        assert_eq!(compute_quorum_status_refs(&refs, 1, 3), CheckStatus::Degraded);
+        assert_eq!(
+            compute_quorum_status_refs(&refs, 1, 3),
+            CheckStatus::Degraded
+        );
     }
 
     #[test]
@@ -1022,9 +1031,15 @@ mod tests {
     #[test]
     fn certificate_telemetry_comes_only_from_tls_data() {
         let tls = serde_json::json!({ "days_remaining": 5, "issuer": "R3" });
-        assert_eq!(extract_ssl_metadata("tls", &tls).map(|c| c.days_remaining), Some(5));
+        assert_eq!(
+            extract_ssl_metadata("tls", &tls).map(|c| c.days_remaining),
+            Some(5)
+        );
         let https = serde_json::json!({ "status_code": 200, "tls": { "days_remaining": 12 } });
-        assert_eq!(extract_ssl_metadata("http", &https).map(|c| c.days_remaining), Some(12));
+        assert_eq!(
+            extract_ssl_metadata("http", &https).map(|c| c.days_remaining),
+            Some(12)
+        );
         // Domain expiry carries `days_remaining` at the top level but is not a certificate.
         let rdap = serde_json::json!({ "domain": "example.com", "days_remaining": 3 });
         assert_eq!(extract_ssl_metadata("rdap", &rdap), None);
@@ -1109,6 +1124,11 @@ mod tests {
         assert!(should_alert_degraded(CheckStatus::Degraded, &refs, "eu", 2));
         let still_partial = [row("eu", "down", 3), row("us", "up", 0)];
         let refs: Vec<&RegionStateRow> = still_partial.iter().collect();
-        assert!(!should_alert_degraded(CheckStatus::Degraded, &refs, "eu", 2));
+        assert!(!should_alert_degraded(
+            CheckStatus::Degraded,
+            &refs,
+            "eu",
+            2
+        ));
     }
 }

@@ -46,21 +46,22 @@ pub async fn check_tls(cfg: &TlsConfig, timeout: Duration, egress: Egress) -> Si
     };
 
     let tls_start = Instant::now();
-    let tls_stream = match tokio::time::timeout(timeout, connector.connect(server_name, stream)).await {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => {
-            return SingleCheckOutcome::down(
-                start.elapsed().as_secs_f32() * 1000.0,
-                format!("TLS handshake/verification failed: {e}"),
-            );
-        }
-        Err(_) => {
-            return SingleCheckOutcome::down(
-                start.elapsed().as_secs_f32() * 1000.0,
-                "TLS handshake timed out",
-            );
-        }
-    };
+    let tls_stream =
+        match tokio::time::timeout(timeout, connector.connect(server_name, stream)).await {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => {
+                return SingleCheckOutcome::down(
+                    start.elapsed().as_secs_f32() * 1000.0,
+                    format!("TLS handshake/verification failed: {e}"),
+                );
+            }
+            Err(_) => {
+                return SingleCheckOutcome::down(
+                    start.elapsed().as_secs_f32() * 1000.0,
+                    "TLS handshake timed out",
+                );
+            }
+        };
     let tls_ms = tls_start.elapsed().as_secs_f32() * 1000.0;
     let total_ms = start.elapsed().as_secs_f32() * 1000.0;
 

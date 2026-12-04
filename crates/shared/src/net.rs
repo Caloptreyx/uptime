@@ -69,7 +69,12 @@ fn embedded_ipv4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
         return Some(tail);
     }
     if s[0] == 0x2002 {
-        return Some(Ipv4Addr::new((s[1] >> 8) as u8, s[1] as u8, (s[2] >> 8) as u8, s[2] as u8));
+        return Some(Ipv4Addr::new(
+            (s[1] >> 8) as u8,
+            s[1] as u8,
+            (s[2] >> 8) as u8,
+            s[2] as u8,
+        ));
     }
     None
 }
@@ -97,9 +102,22 @@ mod tests {
     #[test]
     fn rejects_internal_ipv4() {
         for ip in [
-            "127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1",
-            "169.254.169.254", "100.64.0.1", "100.127.255.255", "0.0.0.0", "0.1.2.3",
-            "255.255.255.255", "224.0.0.1", "198.18.0.1", "192.0.0.8", "192.0.2.1", "240.0.0.1",
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "100.127.255.255",
+            "0.0.0.0",
+            "0.1.2.3",
+            "255.255.255.255",
+            "224.0.0.1",
+            "198.18.0.1",
+            "192.0.0.8",
+            "192.0.2.1",
+            "240.0.0.1",
         ] {
             assert!(!public(ip), "{ip} must not be public");
         }
@@ -107,7 +125,14 @@ mod tests {
 
     #[test]
     fn accepts_public_ipv4() {
-        for ip in ["1.1.1.1", "8.8.8.8", "172.32.0.1", "100.128.0.1", "198.20.0.1", "93.184.216.34"] {
+        for ip in [
+            "1.1.1.1",
+            "8.8.8.8",
+            "172.32.0.1",
+            "100.128.0.1",
+            "198.20.0.1",
+            "93.184.216.34",
+        ] {
             assert!(public(ip), "{ip} must be public");
         }
     }
@@ -115,20 +140,44 @@ mod tests {
     #[test]
     fn ipv6_judges_embedded_ipv4_and_internal_ranges() {
         for ip in [
-            "::1", "::", "fe80::1", "fc00::1", "fd12:3456::1", "fec0::1", "ff02::1",
-            "::ffff:127.0.0.1", "::ffff:169.254.169.254", "::10.0.0.1", "64:ff9b::a9fe:a9fe",
-            "2002:0a00:0001::1", "2001:db8::1", "100::1",
+            "::1",
+            "::",
+            "fe80::1",
+            "fc00::1",
+            "fd12:3456::1",
+            "fec0::1",
+            "ff02::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "::10.0.0.1",
+            "64:ff9b::a9fe:a9fe",
+            "2002:0a00:0001::1",
+            "2001:db8::1",
+            "100::1",
         ] {
             assert!(!public(ip), "{ip} must not be public");
         }
-        for ip in ["2606:4700:4700::1111", "::ffff:1.1.1.1", "64:ff9b::808:808", "2a00:1450::1"] {
+        for ip in [
+            "2606:4700:4700::1111",
+            "::ffff:1.1.1.1",
+            "64:ff9b::808:808",
+            "2a00:1450::1",
+        ] {
             assert!(public(ip), "{ip} must be public");
         }
     }
 
     #[test]
     fn internal_hostnames() {
-        for h in ["localhost", "api.localhost", "printer.local", "db.internal", "nas.home.arpa", "postgres", "LOCALHOST."] {
+        for h in [
+            "localhost",
+            "api.localhost",
+            "printer.local",
+            "db.internal",
+            "nas.home.arpa",
+            "postgres",
+            "LOCALHOST.",
+        ] {
             assert!(is_internal_hostname(h), "{h}");
         }
         for h in ["example.com", "status.example.org."] {

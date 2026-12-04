@@ -85,7 +85,9 @@ pub async fn resolve_public(host: &str, port: u16) -> Result<Vec<SocketAddr>, St
         .filter(|a| is_public_ip(a.ip()))
         .collect();
     if addrs.is_empty() {
-        return Err(format!("{host} resolves only to private or internal addresses"));
+        return Err(format!(
+            "{host} resolves only to private or internal addresses"
+        ));
     }
     Ok(addrs)
 }
@@ -97,7 +99,9 @@ pub fn check_target_url(url: &str, restrict: bool) -> Result<(), String> {
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("URL must start with http:// or https://".into());
     }
-    let host = parsed.host_str().ok_or_else(|| "URL has no host".to_string())?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "URL has no host".to_string())?;
     if !restrict {
         return Ok(());
     }

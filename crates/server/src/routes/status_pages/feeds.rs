@@ -1,7 +1,7 @@
 //! Embeddable badge and RSS feed.
 
-use super::*;
 use super::public::{load_published_page_by_slug, public_status};
+use super::*;
 
 pub async fn get_status_badge_svg(
     State(state): State<AppState>,
@@ -47,10 +47,7 @@ pub async fn get_status_badge_svg(
         .into_response()
 }
 
-pub async fn get_status_rss(
-    State(state): State<AppState>,
-    Path(slug): Path<String>,
-) -> Response {
+pub async fn get_status_rss(State(state): State<AppState>, Path(slug): Path<String>) -> Response {
     let page = match load_published_page_by_slug(&state, &slug).await {
         Ok(p) if p.password_hash.is_none() => p,
         _ => return (StatusCode::NOT_FOUND, "not found").into_response(),
@@ -110,7 +107,12 @@ pub async fn get_status_rss(
 <rss version="2.0"><channel><title>{}</title><link>{}</link><description>{}</description><lastBuildDate>{}</lastBuildDate>{}</channel></rss>"#,
         xml_escape(&payload.title),
         xml_escape(&link),
-        xml_escape(payload.description.as_deref().unwrap_or("Service status feed")),
+        xml_escape(
+            payload
+                .description
+                .as_deref()
+                .unwrap_or("Service status feed")
+        ),
         Utc::now().to_rfc2822(),
         items
     );
@@ -123,5 +125,3 @@ pub async fn get_status_rss(
     )
         .into_response()
 }
-
-

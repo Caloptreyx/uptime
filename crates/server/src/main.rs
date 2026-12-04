@@ -43,9 +43,7 @@ async fn main() -> anyhow::Result<()> {
     // Optional dev/single-node bootstrap global probe worker (BOOTSTRAP_WORKER_*)
     services::probe_hub::ensure_bootstrap_worker(&pool, &config).await;
 
-    let http = Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()?;
+    let http = Client::builder().timeout(Duration::from_secs(15)).build()?;
     let (events_tx, _) = broadcast::channel::<DashboardEvent>(2048);
 
     let state = AppState {

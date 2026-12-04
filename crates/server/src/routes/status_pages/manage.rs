@@ -1,7 +1,7 @@
 //! Status page management: CRUD, monitor structure and subscriber admin.
 
-use super::*;
 use super::public::invalidate_public_status_cache;
+use super::*;
 use crate::repositories::ownership::{Owned, require_owned};
 use std::collections::HashSet;
 
@@ -50,7 +50,12 @@ pub async fn create_status_page(
     let layout_theme = normalize_layout_theme(&req.layout_theme);
     let bar_style = normalize_bar_style(&req.bar_style);
     let bar_days = normalize_bar_days(req.bar_days);
-    let password_hash = match req.password.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let password_hash = match req
+        .password
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(pw) => Some(hash_status_page_password(pw).await?),
         None => None,
     };
@@ -137,7 +142,11 @@ pub async fn update_status_page(
     let description = match req.description {
         Some(d) => {
             let trimmed = d.trim().to_string();
-            if trimmed.is_empty() { None } else { Some(trimmed) }
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
         }
         None => existing.description,
     };
@@ -187,27 +196,43 @@ pub async fn update_status_page(
     let logo_url = match req.logo_url {
         Some(u) => {
             let trimmed = u.trim().to_string();
-            if trimmed.is_empty() { None } else { Some(trimmed) }
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
         }
         None => existing.logo_url,
     };
     let favicon_url = match req.favicon_url {
         Some(u) => {
             let trimmed = u.trim().to_string();
-            if trimmed.is_empty() { None } else { Some(trimmed) }
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
         }
         None => existing.favicon_url,
     };
     let custom_css = match req.custom_css {
         Some(c) => {
-            if c.trim().is_empty() { None } else { Some(c) }
+            if c.trim().is_empty() {
+                None
+            } else {
+                Some(c)
+            }
         }
         None => existing.custom_css,
     };
     let footer_text = match req.footer_text {
         Some(f) => {
             let trimmed = f.trim().to_string();
-            if trimmed.is_empty() { None } else { Some(trimmed) }
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
         }
         None => existing.footer_text,
     };
@@ -220,7 +245,12 @@ pub async fn update_status_page(
 
     let password_hash = if req.clear_password {
         None
-    } else if let Some(pw) = req.password.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    } else if let Some(pw) = req
+        .password
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(hash_status_page_password(pw).await?)
     } else {
         existing.password_hash
@@ -465,7 +495,12 @@ pub async fn get_status_page_structure(
             display_name: m.display_name,
             sort_order: m.sort_order,
         };
-        match find_section(&sections, |s| (s.id, s.name.as_str()), m.section_id, &m.group_name) {
+        match find_section(
+            &sections,
+            |s| (s.id, s.name.as_str()),
+            m.section_id,
+            &m.group_name,
+        ) {
             Some(idx) => sections[idx].monitors.push(dto),
             None => {
                 let next_order = sections.len() as i32;
@@ -534,7 +569,14 @@ pub async fn list_subscribers(
     auth: AuthContext,
     Path(page_id): Path<Uuid>,
 ) -> ApiResult<Json<Vec<SubscriberDto>>> {
-    require_owned(&state.pool, &auth, Owned::StatusPage, page_id, OrgRole::Admin).await?;
+    require_owned(
+        &state.pool,
+        &auth,
+        Owned::StatusPage,
+        page_id,
+        OrgRole::Admin,
+    )
+    .await?;
 
     let subs: Vec<SubscriberDto> = sqlx::query_as(
         r#"
@@ -556,7 +598,14 @@ pub async fn delete_subscriber(
     auth: AuthContext,
     Path((page_id, sub_id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_owned(&state.pool, &auth, Owned::StatusPage, page_id, OrgRole::Admin).await?;
+    require_owned(
+        &state.pool,
+        &auth,
+        Owned::StatusPage,
+        page_id,
+        OrgRole::Admin,
+    )
+    .await?;
 
     sqlx::query("DELETE FROM status_page_subscribers WHERE id = $1 AND status_page_id = $2")
         .bind(sub_id)
@@ -591,7 +640,14 @@ mod tests {
             .iter()
             .map(|s| (s.name.as_str(), s.sort_order, s.monitors.len()))
             .collect();
-        assert_eq!(shape, vec![("API", 0, 2), ("Services", 1, 1), ("Web", 2, 1)]);
-        assert!(sections.iter().all(|s| !s.collapsible && s.collapsed_by_default));
+        assert_eq!(
+            shape,
+            vec![("API", 0, 2), ("Services", 1, 1), ("Web", 2, 1)]
+        );
+        assert!(
+            sections
+                .iter()
+                .all(|s| !s.collapsible && s.collapsed_by_default)
+        );
     }
 }

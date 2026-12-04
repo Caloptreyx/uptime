@@ -1,6 +1,6 @@
-use crate::state::AppState;
 use crate::auth::AuthContext;
 use crate::error::{ApiError, ApiResult};
+use crate::state::AppState;
 use axum::Json;
 use axum::extract::{Path, State};
 use chrono::{DateTime, Utc};
@@ -187,7 +187,9 @@ pub async fn admin_set_user_banned(
             .await;
     }
 
-    Ok(Json(serde_json::json!({ "ok": true, "banned": req.banned })))
+    Ok(Json(
+        serde_json::json!({ "ok": true, "banned": req.banned }),
+    ))
 }
 
 /// Lists all organizations on the server with member & monitor counts (Server Admin only).

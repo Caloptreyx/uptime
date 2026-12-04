@@ -1,7 +1,7 @@
 //! Scheduled maintenance windows (organization-wide or per status page).
 
-use super::*;
 use super::public::invalidate_public_status_cache;
+use super::*;
 use crate::repositories::ownership::{Owned, require_owned};
 
 pub async fn list_maintenance(
@@ -54,7 +54,14 @@ pub async fn create_maintenance(
     Path(page_id): Path<Uuid>,
     Json(req): Json<CreateMaintenanceRequest>,
 ) -> ApiResult<Json<MaintenanceDto>> {
-    let org_id = require_owned(&state.pool, &auth, Owned::StatusPage, page_id, OrgRole::Admin).await?;
+    let org_id = require_owned(
+        &state.pool,
+        &auth,
+        Owned::StatusPage,
+        page_id,
+        OrgRole::Admin,
+    )
+    .await?;
     insert_maintenance(&state, &org_id, Some(page_id), req).await
 }
 
@@ -81,13 +88,12 @@ async fn insert_maintenance(
     monitor_ids.sort();
     monitor_ids.dedup();
     if !monitor_ids.is_empty() {
-        let owned: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM monitors WHERE org_id = $1 AND id = ANY($2)",
-        )
-        .bind(org_id)
-        .bind(&monitor_ids)
-        .fetch_one(&state.pool)
-        .await?;
+        let owned: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM monitors WHERE org_id = $1 AND id = ANY($2)")
+                .bind(org_id)
+                .bind(&monitor_ids)
+                .fetch_one(&state.pool)
+                .await?;
         if owned != monitor_ids.len() as i64 {
             return Err(ApiError::BadRequest(
                 "One or more selected monitors no longer exist. Reload and try again.".into(),
@@ -162,7 +168,14 @@ pub async fn delete_maintenance(
     auth: AuthContext,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_owned(&state.pool, &auth, Owned::MaintenanceWindow, id, OrgRole::Admin).await?;
+    require_owned(
+        &state.pool,
+        &auth,
+        Owned::MaintenanceWindow,
+        id,
+        OrgRole::Admin,
+    )
+    .await?;
 
     sqlx::query("DELETE FROM maintenance_windows WHERE id = $1")
         .bind(id)

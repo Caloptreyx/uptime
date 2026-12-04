@@ -58,7 +58,9 @@ pub async fn ingest_heartbeat(
     .await?;
 
     let Some(monitor_id) = monitor_id else {
-        return Err(ApiError::NotFound("unknown or paused heartbeat token".into()));
+        return Err(ApiError::NotFound(
+            "unknown or paused heartbeat token".into(),
+        ));
     };
 
     let status = match q.status.as_deref().map(str::to_lowercase).as_deref() {
@@ -144,7 +146,10 @@ mod tests {
         assert_eq!(meta["payload"]["days_remaining"], serde_json::json!(0));
         assert_eq!(meta["msg"], serde_json::json!("nightly backup"));
         // Without a body the shape stays `{ "msg": ... }`.
-        assert_eq!(heartbeat_metadata(None, None), serde_json::json!({ "msg": null }));
+        assert_eq!(
+            heartbeat_metadata(None, None),
+            serde_json::json!({ "msg": null })
+        );
     }
 
     #[test]

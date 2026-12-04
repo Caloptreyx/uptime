@@ -21,7 +21,12 @@ pub async fn check_rdap(cfg: &RdapConfig, timeout: Duration, egress: Egress) -> 
         Err(e) => return SingleCheckOutcome::down(0.0, format!("http client error: {e}")),
     };
 
-    let resp = match client.get(&url).header("Accept", "application/rdap+json").send().await {
+    let resp = match client
+        .get(&url)
+        .header("Accept", "application/rdap+json")
+        .send()
+        .await
+    {
         Ok(r) => r,
         Err(e) => {
             return SingleCheckOutcome::down(

@@ -2,10 +2,7 @@
 //! status page subscribers when a window starts and ends.
 
 use crate::services::checks::{
-    RegionStateRow,
-    compute_quorum_status_refs,
-    filter_fresh_regions,
-    region_freshness_window_secs,
+    RegionStateRow, compute_quorum_status_refs, filter_fresh_regions, region_freshness_window_secs,
 };
 use crate::services::notify::{SubscriberNotice, notify_status_page_subscribers};
 use crate::state::AppState;
@@ -55,9 +52,7 @@ struct LeavingMonitorRow {
     confirm_failures: i16,
 }
 
-pub async fn sync_maintenance_windows(
-    state: &AppState,
-) -> anyhow::Result<()> {
+pub async fn sync_maintenance_windows(state: &AppState) -> anyhow::Result<()> {
     let (pool, events_tx) = (&state.pool, &state.events_tx);
     let now = Utc::now();
 

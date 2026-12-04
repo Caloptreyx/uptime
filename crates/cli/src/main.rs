@@ -85,10 +85,9 @@ enum Commands {
 }
 
 fn read_json_file(path: &PathBuf) -> Result<Value> {
-    let raw = fs::read_to_string(path)
-        .with_context(|| format!("failed to read {}", path.display()))?;
-    serde_json::from_str(&raw)
-        .with_context(|| format!("invalid JSON in {}", path.display()))
+    let raw =
+        fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?;
+    serde_json::from_str(&raw).with_context(|| format!("invalid JSON in {}", path.display()))
 }
 
 /// Extracts the monitor list from an exported config (`{"monitors": [...]}`) or a bare array,
@@ -98,9 +97,12 @@ fn config_monitors(doc: Value, path: &PathBuf) -> Result<Value> {
         Value::Object(mut obj) => obj.remove("monitors").unwrap_or(Value::Null),
         other => other,
     };
-    if !monitors.is_array() || monitors.as_array().is_some_and(|list| {
-        list.iter().any(|m| m.get("config").and_then(|c| c.get("type")).is_none())
-    }) {
+    if !monitors.is_array()
+        || monitors.as_array().is_some_and(|list| {
+            list.iter()
+                .any(|m| m.get("config").and_then(|c| c.get("type")).is_none())
+        })
+    {
         bail!(
             "{} is not an Uptime config file (expected a \"monitors\" list like `uptime export` writes). \
              To bring in an Uptime Kuma or UptimeKit backup, run `uptime import --file {}`.",
@@ -126,7 +128,10 @@ async fn ensure_success(resp: Response, action: &str) -> Result<Response> {
 }
 
 fn print_apply_report(report: &Value) {
-    let dry = report.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
+    let dry = report
+        .get("dry_run")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let header = if dry { "Plan (dry-run)" } else { "Applied" };
     println!("{header}:");
     for (key, sym) in [
@@ -162,7 +167,9 @@ async fn main() -> Result<()> {
     let raw_token = cli
         .token
         .or_else(|| env_opt("PULSEGRID_TOKEN"))
-        .ok_or_else(|| anyhow::anyhow!("API token is required (--token, UPTIME_TOKEN, or PULSEGRID_TOKEN)"))?;
+        .ok_or_else(|| {
+            anyhow::anyhow!("API token is required (--token, UPTIME_TOKEN, or PULSEGRID_TOKEN)")
+        })?;
     let base = raw_url.trim_end_matches('/');
     let client = Client::new();
     let auth_header = format!("Bearer {}", raw_token.trim());
@@ -240,7 +247,10 @@ async fn main() -> Result<()> {
                 .and_then(|v| v.as_str())
                 .unwrap_or("unknown");
             let count = if dry_run {
-                report.get("monitors").and_then(|v| v.as_array()).map(|a| a.len())
+                report
+                    .get("monitors")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.len())
             } else {
                 report
                     .get("imported_count")

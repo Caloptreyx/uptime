@@ -185,7 +185,9 @@ impl ProbeHub {
             .collect();
         // Shared probes too old to enforce private-target restrictions do not run monitors that
         // need them (see `load_assignments_for_worker`).
-        if targets.iter().any(|c| c.org_id.is_none() && !c.egress_guard)
+        if targets
+            .iter()
+            .any(|c| c.org_id.is_none() && !c.egress_guard)
             && !org_may_reach_private(state, &org_id).await
         {
             targets.retain(|c| c.org_id.is_some() || c.egress_guard);
@@ -195,7 +197,10 @@ impl ProbeHub {
         }
 
         let claimed = {
-            let mut last = self.last_triggered.lock().unwrap_or_else(|e| e.into_inner());
+            let mut last = self
+                .last_triggered
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             claim_trigger(&mut last, monitor_id, Instant::now())
         };
         if !claimed {
@@ -419,15 +424,17 @@ async fn upsert_bootstrap_worker(
     .fetch_optional(&mut *tx)
     .await?;
     if adopted.is_some() {
-        let revoked = sqlx::query(
-            "DELETE FROM workers WHERE org_id IS NULL AND name = $1 AND NOT bootstrap",
-        )
-        .bind(name)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
+        let revoked =
+            sqlx::query("DELETE FROM workers WHERE org_id IS NULL AND name = $1 AND NOT bootstrap")
+                .bind(name)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
         if revoked > 0 {
-            warn!(revoked, "revoked bootstrap probe workers holding earlier BOOTSTRAP_WORKER_TOKEN values");
+            warn!(
+                revoked,
+                "revoked bootstrap probe workers holding earlier BOOTSTRAP_WORKER_TOKEN values"
+            );
         }
     }
 
@@ -480,7 +487,10 @@ async fn revoke_placeholder_workers(
         .await?
         .rows_affected();
     if revoked > 0 {
-        warn!(revoked, "revoked probe workers using the published placeholder token");
+        warn!(
+            revoked,
+            "revoked probe workers using the published placeholder token"
+        );
     }
     Ok(())
 }

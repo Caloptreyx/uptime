@@ -93,10 +93,7 @@ pub async fn check(
     let json: serde_json::Value = match serde_json::from_slice(&raw_json) {
         Ok(v) => v,
         Err(e) => {
-            return SingleCheckOutcome::down(
-                total_ms,
-                format!("MC Java invalid status JSON: {e}"),
-            );
+            return SingleCheckOutcome::down(total_ms, format!("MC Java invalid status JSON: {e}"));
         }
     };
 

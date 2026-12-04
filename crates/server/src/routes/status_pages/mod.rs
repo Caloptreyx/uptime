@@ -7,27 +7,22 @@ pub mod manage;
 pub mod public;
 pub mod subscribers;
 
-use crate::state::AppState;
-use crate::crypto::{constant_time_eq, generate_token};
-use crate::routes::monitors::DailyUptimeBar;
 use crate::auth::{AuthContext, OrgRole};
 use crate::client_ip::{ClientIp, peer_ip};
-use crate::services::maintenance::sync_maintenance_windows;
+use crate::crypto::{constant_time_eq, generate_token};
 use crate::error::{ApiError, ApiResult};
+use crate::routes::monitors::DailyUptimeBar;
+use crate::services::maintenance::sync_maintenance_windows;
 use crate::services::notify::{SubscriberNotice, notify_status_page_subscribers};
-use argon2::password_hash::rand_core::OsRng;
+use crate::state::AppState;
 use argon2::password_hash::SaltString;
+use argon2::password_hash::rand_core::OsRng;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::header::{
-    ACCESS_CONTROL_ALLOW_ORIGIN,
-    CACHE_CONTROL,
-    CONTENT_TYPE,
-    COOKIE,
-    HOST,
-    SET_COOKIE,
+    ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_TYPE, COOKIE, HOST, SET_COOKIE,
 };
 use axum::http::{Extensions, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
@@ -416,7 +411,9 @@ async fn argon2_permit(queue: bool) -> ApiResult<SemaphorePermit<'static>> {
             .map_err(|e| ApiError::Internal(format!("password semaphore closed: {e}")))
     } else {
         permits.try_acquire().map_err(|_| {
-            ApiError::TooManyRequests("Too many password checks right now. Try again in a moment.".into())
+            ApiError::TooManyRequests(
+                "Too many password checks right now. Try again in a moment.".into(),
+            )
         })
     }
 }
@@ -470,7 +467,13 @@ fn access_cookie_name(slug: &str) -> String {
 
 /// Hex HMAC over the page, the expiry and the whole stored password hash (its salt and
 /// digest change with every new password, so setting one revokes every issued cookie).
-fn access_signature(secret: &str, page_id: Uuid, slug: &str, pw_hash: &str, exp_unix: i64) -> String {
+fn access_signature(
+    secret: &str,
+    page_id: Uuid,
+    slug: &str,
+    pw_hash: &str,
+    exp_unix: i64,
+) -> String {
     let msg = format!("{page_id}:{slug}:{exp_unix}:{pw_hash}");
     let mut mac =
         HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC can take key of any size");
@@ -582,7 +585,8 @@ fn is_valid_hostname(host: &str) -> bool {
                 && l.len() <= 63
                 && !l.starts_with('-')
                 && !l.ends_with('-')
-                && l.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                && l.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
         })
         && labels
             .last()
@@ -632,7 +636,9 @@ fn validate_slug(raw: &str) -> ApiResult<String> {
         && slug.len() <= 64
         && !slug.starts_with('-')
         && !slug.ends_with('-')
-        && slug.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        && slug
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     if !valid {
         return Err(ApiError::BadRequest(
             "Slug must be 1 to 64 lowercase letters, numbers or hyphens, and cannot start or end with a hyphen".into(),
@@ -731,9 +737,27 @@ mod tests {
         let exp = Utc::now().timestamp() + 3600;
         let token = sign_access_token("signing-key", page_id, "demo", &hash, exp);
         let headers = cookie_headers(&format!("pg_sp_access_demo={token}"));
-        assert!(verify_access_cookie(&headers, "signing-key", page_id, "demo", &hash));
-        assert!(!verify_access_cookie(&headers, "other-key", page_id, "demo", &hash));
-        assert!(!verify_access_cookie(&headers, "signing-key", Uuid::new_v4(), "demo", &hash));
+        assert!(verify_access_cookie(
+            &headers,
+            "signing-key",
+            page_id,
+            "demo",
+            &hash
+        ));
+        assert!(!verify_access_cookie(
+            &headers,
+            "other-key",
+            page_id,
+            "demo",
+            &hash
+        ));
+        assert!(!verify_access_cookie(
+            &headers,
+            "signing-key",
+            Uuid::new_v4(),
+            "demo",
+            &hash
+        ));
     }
 
     #[test]
@@ -747,8 +771,20 @@ mod tests {
         let exp = Utc::now().timestamp() + 3600;
         let token = sign_access_token("signing-key", page_id, "demo", &old_hash, exp);
         let headers = cookie_headers(&format!("pg_sp_access_demo={token}"));
-        assert!(verify_access_cookie(&headers, "signing-key", page_id, "demo", &old_hash));
-        assert!(!verify_access_cookie(&headers, "signing-key", page_id, "demo", &new_hash));
+        assert!(verify_access_cookie(
+            &headers,
+            "signing-key",
+            page_id,
+            "demo",
+            &old_hash
+        ));
+        assert!(!verify_access_cookie(
+            &headers,
+            "signing-key",
+            page_id,
+            "demo",
+            &new_hash
+        ));
     }
 
     #[test]
@@ -763,7 +799,13 @@ mod tests {
         ));
         assert!(verify_access_cookie(&headers, "k", page_id, "demo", hash));
         let only_expired = cookie_headers(&format!("pg_sp_access_demo={expired}"));
-        assert!(!verify_access_cookie(&only_expired, "k", page_id, "demo", hash));
+        assert!(!verify_access_cookie(
+            &only_expired,
+            "k",
+            page_id,
+            "demo",
+            hash
+        ));
     }
 
     #[test]
@@ -776,7 +818,12 @@ mod tests {
         assert!(!is_valid_hostname("-bad.example.com"));
         assert!(!is_valid_hostname("localhost"));
         assert!(!is_valid_hostname("status.example.com:8080"));
-        assert_eq!(normalize_domain(Some("https://Status.Example.com/")).unwrap().as_deref(), Some("status.example.com"));
+        assert_eq!(
+            normalize_domain(Some("https://Status.Example.com/"))
+                .unwrap()
+                .as_deref(),
+            Some("status.example.com")
+        );
         assert!(normalize_domain(Some("status.example.com/path")).is_err());
 
         assert_eq!(validate_slug(" Acme-Status ").unwrap(), "acme-status");
@@ -785,7 +832,10 @@ mod tests {
         assert!(validate_slug("acme_status").is_err());
         assert!(validate_slug("").is_err());
         assert!(validate_slug(&"a".repeat(65)).is_err());
-        assert_eq!(public_url_host("https://Uptime.Example.com:8443/app").as_deref(), Some("uptime.example.com"));
+        assert_eq!(
+            public_url_host("https://Uptime.Example.com:8443/app").as_deref(),
+            Some("uptime.example.com")
+        );
     }
 
     #[test]
@@ -804,7 +854,10 @@ mod tests {
     fn sections_match_by_id_before_name() {
         let first = Uuid::new_v4();
         let second = Uuid::new_v4();
-        let sections = vec![(Some(first), "API".to_string()), (Some(second), "API".to_string())];
+        let sections = vec![
+            (Some(first), "API".to_string()),
+            (Some(second), "API".to_string()),
+        ];
         fn key(s: &(Option<Uuid>, String)) -> (Option<Uuid>, &str) {
             (s.0, s.1.as_str())
         }
@@ -812,7 +865,10 @@ mod tests {
         assert_eq!(find_section(&sections, key, Some(first), "API"), Some(0));
         // Legacy rows without a section id still land in the first section of that name.
         assert_eq!(find_section(&sections, key, None, "API"), Some(0));
-        assert_eq!(find_section(&sections, key, Some(Uuid::new_v4()), "API"), None);
+        assert_eq!(
+            find_section(&sections, key, Some(Uuid::new_v4()), "API"),
+            None
+        );
         assert_eq!(find_section(&sections, key, None, "Web"), None);
     }
 }

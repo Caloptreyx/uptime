@@ -163,7 +163,12 @@ pub async fn check_synthetic(
             return fail_synthetic(
                 total_start,
                 step_reports,
-                format!("step {} ('{}') missing keyword '{}'", idx + 1, step.name, kw),
+                format!(
+                    "step {} ('{}') missing keyword '{}'",
+                    idx + 1,
+                    step.name,
+                    kw
+                ),
             );
         }
 

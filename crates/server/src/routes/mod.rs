@@ -72,9 +72,7 @@ pub fn app(state: AppState) -> Router {
     if let Some(dist_dir) = &config.web_dist_dir {
         let index_path = format!("{dist_dir}/index.html");
         info!(dir = %dist_dir, "serving static frontend SPA");
-        app = app.fallback_service(
-            ServeDir::new(dist_dir).fallback(ServeFile::new(index_path)),
-        );
+        app = app.fallback_service(ServeDir::new(dist_dir).fallback(ServeFile::new(index_path)));
     }
 
     app
@@ -136,10 +134,7 @@ fn api_router(state: AppState) -> Router {
             "/api/v1/tokens",
             get(tokens::list_api_tokens).post(tokens::create_api_token),
         )
-        .route(
-            "/api/v1/tokens/{id}",
-            delete(tokens::delete_api_token),
-        )
+        .route("/api/v1/tokens/{id}", delete(tokens::delete_api_token))
         // Public Heartbeat / Cron Push ingest
         .route(
             "/api/v1/heartbeat/{token}",
@@ -193,7 +188,8 @@ fn api_router(state: AppState) -> Router {
         // Scheduled Maintenance Windows
         .route(
             "/api/v1/maintenance",
-            get(status_pages::maintenance::list_maintenance).post(status_pages::maintenance::create_org_maintenance),
+            get(status_pages::maintenance::list_maintenance)
+                .post(status_pages::maintenance::create_org_maintenance),
         )
         .route(
             "/api/v1/maintenance/{id}",
@@ -202,11 +198,13 @@ fn api_router(state: AppState) -> Router {
         // Status Pages (Authenticated management)
         .route(
             "/api/v1/status-pages",
-            get(status_pages::manage::list_status_pages).post(status_pages::manage::create_status_page),
+            get(status_pages::manage::list_status_pages)
+                .post(status_pages::manage::create_status_page),
         )
         .route(
             "/api/v1/status-pages/{id}",
-            patch(status_pages::manage::update_status_page).delete(status_pages::manage::delete_status_page),
+            patch(status_pages::manage::update_status_page)
+                .delete(status_pages::manage::delete_status_page),
         )
         .route(
             "/api/v1/status-pages/preview/{slug}",
