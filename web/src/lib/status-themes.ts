@@ -26,94 +26,94 @@ export const COLOR_THEMES: ColorThemeOption[] = [
     id: "forest",
     label: "Forest",
     mode: "dark",
-    bg: "#0f1f10",
-    surface: "#162a17",
-    ink: "#ffffff",
-    accent: "#c6f19d",
-    description: "Deep green ground with a pale lime accent",
+    bg: "#0a130e",
+    surface: "#101d16",
+    ink: "#e7f0e9",
+    accent: "#56d48f",
+    description: "Deep green ground with a green accent",
   },
   {
     id: "dark",
     label: "Obsidian",
     mode: "dark",
-    bg: "#0b0e10",
-    surface: "#13181c",
-    ink: "#f4f7f9",
-    accent: "#34d399",
-    description: "Neutral charcoal with emerald status colors",
+    bg: "#0b0d10",
+    surface: "#14171c",
+    ink: "#eceff3",
+    accent: "#3ecf8e",
+    description: "Neutral charcoal with emerald status colours",
   },
   {
     id: "slate",
     label: "Midnight slate",
     mode: "dark",
-    bg: "#0d1520",
-    surface: "#142030",
-    ink: "#f0f6fc",
-    accent: "#38bdf8",
+    bg: "#0a1320",
+    surface: "#111c2c",
+    ink: "#eaf1f8",
+    accent: "#5ab9fc",
     description: "Navy slate with a sky blue accent",
   },
   {
     id: "terminal",
     label: "Amber terminal",
     mode: "dark",
-    bg: "#0e0d0a",
-    surface: "#171510",
-    ink: "#f7f3e8",
-    accent: "#f3c969",
+    bg: "#0d0c09",
+    surface: "#161510",
+    ink: "#f3eee0",
+    accent: "#f0c35a",
     description: "Warm near-black with an amber accent",
   },
   {
     id: "light",
     label: "Paper light",
     mode: "light",
-    bg: "#f6f8f5",
+    bg: "#f6f6f2",
     surface: "#ffffff",
-    ink: "#0f1f10",
-    accent: "#1f5c2e",
-    description: "Soft off-white with deep forest ink",
+    ink: "#14181a",
+    accent: "#146b3a",
+    description: "Warm off-white with a deep green accent",
   },
   {
     id: "minimal-light",
     label: "Pure white",
     mode: "light",
     bg: "#ffffff",
-    surface: "#f7f9f8",
-    ink: "#11181c",
-    accent: "#0f766e",
-    description: "Crisp white with teal status colors",
+    surface: "#f4f4f4",
+    ink: "#111111",
+    accent: "#1a4be0",
+    description: "Crisp white with a blue accent",
   },
   {
     id: "system",
     label: "Match system",
     mode: "system",
-    bg: "#0f1f10",
-    surface: "#f6f8f5",
-    ink: "#ffffff",
-    accent: "#c6f19d",
-    description: "Follows each visitor's light or dark preference",
+    bg: "#0a130e",
+    surface: "#f6f6f2",
+    ink: "#e7f0e9",
+    accent: "#56d48f",
+    description: "Forest or Paper light, following each visitor's setting",
   },
 ];
 
 export const LAYOUT_THEMES: LayoutThemeOption[] = [
   {
     id: "classic",
-    label: "Classic",
-    summary: "A card per section with full uptime history under every component",
+    label: "Board",
+    summary: "State band on top, components with daily bars, incident timeline at the side",
   },
   {
     id: "signal",
-    label: "Signal",
-    summary: "Dense rows with section rollups; sections collapse to their status",
+    label: "Rows",
+    summary: "One dense row per component, for pages with many services",
   },
   {
     id: "flat",
-    label: "Flat",
-    summary: "No cards: sections separated by thin rules and plenty of space",
+    label: "Newspaper",
+    summary: "A large headline in plain words, incidents as dated articles",
   },
   {
     id: "spark",
-    label: "Spark",
-    summary: "Key numbers up top, then components in a two-column grid",
+    label: "Calendar",
+    summary: "Friendly cards, each component's history as a grid of days",
   },
 ];
 
@@ -126,7 +126,7 @@ export const BAR_STYLES: BarStyleOption[] = [
   {
     id: "signal",
     label: "Ribbon",
-    summary: "One continuous strip; days with the same status merge",
+    summary: "A slim strip with one segment per day",
   },
   {
     id: "blocks",
@@ -142,13 +142,8 @@ export function isLightColorTheme(theme: string): boolean {
 export function resolveDataThemeAttr(
   theme: string | undefined,
   systemPrefersLight: boolean,
-): string | undefined {
+): string {
   const t = (theme || "forest").toLowerCase();
-  if (t === "system") {
-    return systemPrefersLight ? "light" : undefined;
-  }
-  if (t === "forest") {
-    return undefined; // :root is forest
-  }
+  if (t === "system") return systemPrefersLight ? "light" : "forest";
   return t;
 }

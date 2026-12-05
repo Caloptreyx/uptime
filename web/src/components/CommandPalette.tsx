@@ -22,7 +22,7 @@ interface CommandPaletteProps {
 }
 
 const STATUS_HINT: Record<string, string> = {
-  up: "Operational",
+  up: "Up",
   degraded: "Degraded",
   down: "Down",
   maintenance: "Maintenance",
@@ -78,7 +78,7 @@ export function CommandPalette({ open, onClose, isServerAdmin, onSignOut }: Comm
         label: "Schedule maintenance",
         keywords: "window downtime planned",
         icon: CalendarClock,
-        run: go("/status-pages#maintenance"),
+        run: go("/maintenance"),
       },
     ];
     for (const g of NAV_GROUPS) {

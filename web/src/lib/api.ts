@@ -111,9 +111,26 @@ export interface DailyUptimeBar {
   avg_latency_ms: number;
 }
 
+/** One slot of `GET /api/v1/monitors/history`: check counts by state and the mean latency. */
+export interface HistorySlot {
+  total: number;
+  up: number;
+  degraded: number;
+  down: number;
+  maintenance: number;
+  avg_ms: number | null;
+}
+
+export interface MonitorHistoryResponse {
+  window: "24h" | "90d";
+  bucket_secs: number;
+  start: string;
+  monitors: Array<{ monitor_id: string; slots: Array<HistorySlot | null> }>;
+}
+
 export interface RegionPercentileRow {
   region: string;
-  total_checks: number;
+  checks_24h: number;
   uptime_24h: number | null;
   avg_ms: number | null;
   p50_ms: number | null;
@@ -227,6 +244,24 @@ export interface ChannelItem {
   created_at: string;
 }
 
+/** A monitor as `GET /api/v1/channels/{id}/monitors` lists it. */
+export interface ChannelMonitorRef {
+  id: string;
+  name: string;
+  monitor_type: string;
+  status: string;
+  paused: boolean;
+}
+
+/** Monitors that alert through a channel: attached ones, and (while enabled) the monitors
+ * without a channel of their own, which alert every enabled channel. */
+export interface ChannelUsage {
+  channel_id: string;
+  enabled: boolean;
+  attached: ChannelMonitorRef[];
+  fallback: ChannelMonitorRef[];
+}
+
 export interface AlertManagerIntegrationItem {
   id: string;
   org_id: string;
@@ -311,6 +346,8 @@ export interface MaintenanceItem {
   ends_at: string;
   monitor_ids: string[];
   created_at: string;
+  /** Subscribers get the scheduled, started and completed notices (1.0.7 and later). */
+  notify_subscribers: boolean;
 }
 
 export interface SubscriberItem {

@@ -3,7 +3,6 @@ import {
   Download,
   ExternalLink,
   FolderPlus,
-  Globe,
   MoreHorizontal,
   Pause,
   Pencil,
@@ -18,14 +17,23 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { ArrowGlyph } from "../components/BrandMark";
 import { Dialog } from "../components/Dialog";
 import { EmptyState } from "../components/EmptyState";
 import { Menu, type MenuEntry } from "../components/Menu";
+import { groupMonitors } from "../components/MonitorListPane";
 import { PageHeader } from "../components/PageHeader";
-import { StatusBadge } from "../components/StatusBadge";
+import {
+  STATE_RANK,
+  StatusGlyph,
+  StatusText,
+  type UiState,
+  stateLabel,
+  uiState,
+} from "../components/StatusBadge";
+import { TickStrip } from "../components/TickStrip";
 import {
   type ImportMonitorsResponse,
   type MonitorGroupItem,
@@ -33,16 +41,31 @@ import {
   type MonitorTagItem,
   api,
 } from "../lib/api";
+import { formatPct } from "../lib/format";
+import { useMonitorData } from "../lib/monitor-data";
 import { getMonitorTypeMeta } from "../lib/monitor-types";
+import { relativeTime } from "../lib/time";
+import "../styles/overview.css";
 
 /** Category value (matches MonitorTypeMeta.category) and its sentence-case label. */
 const CATEGORIES = [
-  ["All", "All"],
+  ["All", "All kinds"],
   ["Web & Synthetic", "Web & synthetic"],
   ["Network & Protocol", "Network"],
   ["Game Servers", "Game servers"],
   ["Security & Push", "Security & push"],
 ] as const;
+
+/** State filter chips; states without monitors are hidden (except All). */
+const STATE_FILTERS: Array<UiState | "all"> = [
+  "all",
+  "down",
+  "degraded",
+  "maintenance",
+  "pending",
+  "up",
+  "paused",
+];
 
 /** Friendly names for the importer's `format_detected` ids. */
 const IMPORT_FORMAT_NAMES: Record<string, string> = {
@@ -60,16 +83,15 @@ const TAG_SWATCHES = [
   ["#9aa39a", "Gray"],
 ] as const;
 
-const ROW_GRID = "md:grid-cols-[minmax(0,1fr)_92px_92px_128px_44px]";
-
 export function MonitorsPage({ liveTick }: { liveTick: number }) {
-  const [monitors, setMonitors] = useState<MonitorItem[]>([]);
-  const [loaded, setLoaded] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [groups, setGroups] = useState<MonitorGroupItem[]>([]);
+  const { monitors: shared, groups, history, error: loadError, reload } = useMonitorData();
+  const monitors = shared ?? [];
+  const loaded = shared !== null;
+  const navigate = useNavigate();
   const [tags, setTags] = useState<MonitorTagItem[]>([]);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState<string>("All");
+  const [stateFilter, setStateFilter] = useState<UiState | "all">("all");
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState<string | null>(null);
@@ -92,23 +114,19 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
   const [importErr, setImportErr] = useState<string | null>(null);
   const [importBusy, setImportBusy] = useState(false);
 
-  const load = () => {
-    api<MonitorItem[]>("/api/v1/monitors")
-      .then((m) => {
-        setMonitors(m);
-        setLoadError(null);
-      })
-      .catch((err: unknown) =>
-        setLoadError(err instanceof Error ? err.message : "Could not load monitors"),
-      )
-      .finally(() => setLoaded(true));
-    api<MonitorGroupItem[]>("/api/v1/groups").then(setGroups).catch(() => {});
+  const loadTags = () => {
     api<MonitorTagItem[]>("/api/v1/tags").then(setTags).catch(() => {});
   };
 
-  useEffect(load, [liveTick]);
-  useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
+  /** Monitors and groups come from the shared store; tags are this page's own. */
+  const load = () => {
+    reload();
+    loadTags();
+  };
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: liveTick drives refreshes
+  useEffect(loadTags, [liveTick]);
+  useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
   const announce = (msg: string) => {
     setNotice(msg);
     window.clearTimeout(noticeTimer.current);
@@ -263,10 +281,28 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
     ]),
   ).sort();
 
+  const stateCounts = useMemo(() => {
+    const c: Record<UiState | "all", number> = {
+      all: 0,
+      down: 0,
+      degraded: 0,
+      maintenance: 0,
+      pending: 0,
+      up: 0,
+      paused: 0,
+    };
+    for (const m of shared ?? []) {
+      c.all += 1;
+      c[uiState(m.status, m.paused)] += 1;
+    }
+    return c;
+  }, [shared]);
+
   const query = search.trim().toLowerCase();
   const filtered = monitors.filter((m) => {
     const meta = getMonitorTypeMeta(m.monitor_type);
     if (category !== "All" && meta.category !== category) return false;
+    if (stateFilter !== "all" && uiState(m.status, m.paused) !== stateFilter) return false;
     if (activeTag && !m.tags.some((t) => t.toLowerCase() === activeTag.toLowerCase())) {
       return false;
     }
@@ -274,15 +310,18 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
       query &&
       !m.name.toLowerCase().includes(query) &&
       !meta.label.toLowerCase().includes(query) &&
+      !meta.shortCode.toLowerCase().includes(query) &&
       !m.tags.some((t) => t.toLowerCase().includes(query))
     ) {
       return false;
     }
     return true;
   });
-  const filtersActive = category !== "All" || activeTag !== null || query !== "";
+  const filtersActive =
+    category !== "All" || stateFilter !== "all" || activeTag !== null || query !== "";
   const clearFilters = () => {
     setCategory("All");
+    setStateFilter("all");
     setActiveTag(null);
     setSearch("");
   };
@@ -325,7 +364,17 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
     return items;
   };
 
+  /** The whole row opens the monitor; links, buttons and the row menu keep their own clicks. */
+  const openRow = (e: React.MouseEvent<HTMLTableRowElement>, id: string) => {
+    const target = e.target as HTMLElement;
+    if (!e.currentTarget.contains(target)) return; // clicks inside the portalled menu
+    if (target.closest("a, button, input, select, textarea, [role='menu']")) return;
+    if (window.getSelection()?.toString()) return;
+    navigate(`/monitors/${id}`);
+  };
+
   const renderMonitorRow = (m: MonitorItem) => {
+    const state = uiState(m.status, m.paused);
     const meta = getMonitorTypeMeta(m.monitor_type);
     const sslTone =
       m.ssl_days_remaining == null
@@ -336,75 +385,113 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
             ? "var(--st-warn)"
             : "var(--p-muted)";
     const pages = m.status_page_count ?? 0;
+    const lastAt = m.monitor_type === "heartbeat" ? (m.last_heartbeat_at ?? m.last_checked_at) : m.last_checked_at;
+    const uptime = m.uptime_24h != null ? formatPct(m.uptime_24h) : "n/a";
+    const latency = m.avg_latency_24h != null ? `${Math.round(m.avg_latency_24h)}` : null;
+    const tls =
+      m.ssl_days_remaining != null && sslTone ? (
+        <span
+          className="mt-figure inline-flex items-center gap-1"
+          style={{ color: sslTone }}
+          title={
+            m.ssl_expires_at
+              ? `TLS certificate expires ${new Date(m.ssl_expires_at).toLocaleDateString()}`
+              : undefined
+          }
+        >
+          <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+          {m.ssl_days_remaining}d
+          <span className="sr-only"> until the TLS certificate expires</span>
+        </span>
+      ) : null;
 
     return (
-      <li
+      <tr
         key={m.id}
-        className={`pg-row-link relative grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-3 px-5 py-4 md:items-center md:gap-4 ${ROW_GRID}`}
-        style={{ borderColor: "var(--p-line)" }}
+        className="mt-row"
+        data-link=""
+        data-paused={m.paused ? "" : undefined}
+        onClick={(e) => openRow(e, m.id)}
       >
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <Link
-              to={`/monitors/${m.id}`}
-              className="min-w-0 truncate text-[15px] font-medium no-underline after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:rounded-[var(--r-sm)] focus-visible:after:outline-2 focus-visible:after:outline-offset-[-2px] focus-visible:after:outline-[var(--p-action)]"
-              style={{ color: "var(--p-ink)" }}
-            >
+        <td className="mt-cell-state">
+          <StatusText state={state} />
+        </td>
+        <td className="mt-cell-name">
+          <span className="mt-name">
+            <Link to={`/monitors/${m.id}`} title={m.name}>
               {m.name}
             </Link>
-            <span className="pg-chip" title={meta.label}>
-              {meta.shortCode}
+            {m.tags.length > 0 && (
+              <span className="mt-tags" title={`Tags: ${m.tags.join(", ")}`}>
+                {m.tags.map((t) => (
+                  <span key={t} className="pg-chip">
+                    <span
+                      className="mt-tag-dot"
+                      style={{
+                        backgroundColor: tagColorMap.get(t.toLowerCase()) ?? "var(--p-accent)",
+                      }}
+                      aria-hidden="true"
+                    />
+                    {t}
+                  </span>
+                ))}
+              </span>
+            )}
+          </span>
+        </td>
+        <td className="mt-cell-kind">
+          <span className="mt-kind" title={meta.label}>
+            {meta.shortCode}
+          </span>
+        </td>
+        <td className="mt-cell-hist">
+          <TickStrip slots={history.get(m.id)} latency height={16} />
+        </td>
+        <td className="mt-cell-up mt-r mt-figure">
+          {uptime}
+          <span className="sr-only"> uptime in 24 hours</span>
+        </td>
+        <td className="mt-cell-lat mt-r mt-figure">
+          {latency ? (
+            <>
+              {latency}
+              <span className="pg-unit">ms</span>
+            </>
+          ) : (
+            <span className="pg-muted">n/a</span>
+          )}
+          <span className="sr-only"> average latency</span>
+        </td>
+        <td className="mt-cell-tls mt-r">{tls}</td>
+        <td className="mt-cell-pages mt-r text-[12.5px]">
+          {pages > 0 ? (
+            <span title={`Shown on ${pages} status page${pages === 1 ? "" : "s"}`}>
+              On {pages} page{pages === 1 ? "" : "s"}
             </span>
-          </div>
-          <div
-            className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 font-mono text-[12px]"
-            style={{ color: "var(--p-muted)" }}
-          >
-            <span>Every {m.interval_secs}s</span>
+          ) : (
+            <span className="pg-muted">None</span>
+          )}
+        </td>
+        <td className="mt-cell-last mt-r mt-figure pg-muted" title={lastAt ? new Date(lastAt).toLocaleString() : undefined}>
+          {lastAt ? relativeTime(lastAt) : "never"}
+        </td>
+        <td className="mt-cell-figs mt-figure">
+          <span>
+            {uptime}
+            <span className="sr-only"> uptime in 24 hours</span>
+            <span aria-hidden="true"> 24h</span>
+          </span>
+          {latency && (
             <span>
-              {m.assigned_regions.length > 0 ? m.assigned_regions.join(", ") : "All regions"}
+              {latency}
+              <span className="pg-unit">ms</span>
             </span>
-            {m.ssl_days_remaining != null && sslTone && (
-              <span
-                className="inline-flex items-center gap-1"
-                style={{ color: sslTone }}
-                title={
-                  m.ssl_expires_at
-                    ? `TLS certificate expires ${new Date(m.ssl_expires_at).toLocaleDateString()}`
-                    : undefined
-                }
-              >
-                <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-                TLS {m.ssl_days_remaining}d left
-              </span>
-            )}
-            {pages > 0 && (
-              <span
-                className="inline-flex items-center gap-1"
-                title={`Shown on ${pages} status page${pages === 1 ? "" : "s"}`}
-              >
-                <Globe className="h-3 w-3" aria-hidden="true" />
-                On {pages} status page{pages === 1 ? "" : "s"}
-              </span>
-            )}
-            {m.tags.map((t) => (
-              <span
-                key={t}
-                className="inline-flex items-center gap-1.5 rounded-[var(--r-sm)] border px-1.5 py-0.5"
-                style={{ borderColor: "var(--p-line)", color: "var(--p-ink)" }}
-              >
-                <span
-                  className="h-1.5 w-1.5 rounded-full"
-                  style={{ backgroundColor: tagColorMap.get(t.toLowerCase()) ?? "var(--p-accent)" }}
-                  aria-hidden="true"
-                />
-                {t}
-              </span>
-            ))}
-          </div>
-        </div>
-
-        <div className="relative z-10 row-span-1 md:order-last md:flex md:justify-end">
+          )}
+          <span title={meta.label}>{meta.shortCode}</span>
+          {tls}
+          <span>{lastAt ? relativeTime(lastAt) : "never checked"}</span>
+        </td>
+        <td className="mt-cell-act mt-r">
           <Menu
             label={`Actions for ${m.name}`}
             triggerLabel={`Actions for ${m.name}`}
@@ -414,51 +501,69 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
           >
             <MoreHorizontal className="h-4 w-4" />
           </Menu>
-        </div>
-
-        <div className="col-span-2 flex flex-wrap items-center gap-x-5 gap-y-2 md:contents">
-          <div className="font-mono text-[14px] tabular-nums md:text-right">
-            <span className="mr-1.5 text-[12px] md:hidden" style={{ color: "var(--p-muted)" }}>
-              24h
-            </span>
-            {m.uptime_24h != null ? `${m.uptime_24h.toFixed(2)}%` : "n/a"}
-            <span className="sr-only"> uptime</span>
-          </div>
-          <div className="font-mono text-[14px] tabular-nums md:text-right">
-            <span className="mr-1.5 text-[12px] md:hidden" style={{ color: "var(--p-muted)" }}>
-              avg
-            </span>
-            {m.avg_latency_24h != null ? `${Math.round(m.avg_latency_24h)} ms` : "n/a"}
-            <span className="sr-only"> average latency</span>
-          </div>
-          <div className="ml-auto md:ml-0 md:flex md:justify-end">
-            <StatusBadge status={m.status} paused={m.paused} />
-          </div>
-        </div>
-      </li>
+        </td>
+      </tr>
     );
   };
 
-  // Group monitors when groups exist
-  const groupedSections: Array<{ key: string; label: string; items: MonitorItem[] }> = [];
-  if (groups.length > 0) {
-    for (const g of groups) {
-      const items = filtered.filter((m) => m.group_id === g.id);
-      if (items.length > 0) groupedSections.push({ key: g.id, label: groupPath(g), items });
+  // Group monitors when groups exist (loudest state first inside each group)
+  const groupedSections = groups.length > 0
+    ? groupMonitors(filtered, groups).map((sec) => {
+        const g = groups.find((x) => x.id === sec.id);
+        return { key: sec.id || "ungrouped", label: g ? groupPath(g) : "Ungrouped", items: sec.monitors };
+      })
+    : [];
+  const flatRows = groups.length > 0
+    ? []
+    : [...filtered].sort(
+        (a, b) =>
+          STATE_RANK[uiState(a.status, a.paused)] - STATE_RANK[uiState(b.status, b.paused)] ||
+          a.name.localeCompare(b.name),
+      );
+
+  const groupSummary = (items: MonitorItem[]) => {
+    const tally = new Map<UiState, number>();
+    const ups: number[] = [];
+    for (const m of items) {
+      const s = uiState(m.status, m.paused);
+      tally.set(s, (tally.get(s) ?? 0) + 1);
+      if (!m.paused && m.uptime_24h != null) ups.push(m.uptime_24h);
     }
-    const ungrouped = filtered.filter(
-      (m) => !m.group_id || !groups.some((g) => g.id === m.group_id),
-    );
-    if (ungrouped.length > 0) {
-      groupedSections.push({ key: "ungrouped", label: "Ungrouped", items: ungrouped });
-    }
-  }
+    return {
+      tally: (["down", "degraded", "maintenance", "pending", "up", "paused"] as UiState[])
+        .filter((s) => tally.get(s))
+        .map((s) => [s, tally.get(s) ?? 0] as const),
+      uptime: ups.length ? ups.reduce((a, b) => a + b, 0) / ups.length : null,
+    };
+  };
+
+  const tableHead = (
+    <thead>
+      <tr>
+        <th scope="col" className="mt-col-state">State</th>
+        <th scope="col">Name</th>
+        <th scope="col" className="mt-col-kind">Kind</th>
+        <th scope="col" className="mt-col-hist">Last 24 hours</th>
+        <th scope="col" className="mt-col-up mt-r">Uptime</th>
+        <th scope="col" className="mt-col-lat mt-r">Avg latency</th>
+        <th scope="col" className="mt-col-tls mt-r">TLS left</th>
+        <th scope="col" className="mt-col-pages mt-r">Status pages</th>
+        <th scope="col" className="mt-col-last mt-r">Last check</th>
+        <th scope="col" className="mt-col-act">
+          <span className="sr-only">Actions</span>
+        </th>
+      </tr>
+    </thead>
+  );
+
+  const toggleGroup = (key: string) =>
+    setCollapsedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
 
   return (
-    <div className="pg-enter space-y-6">
+    <div className="pg-enter mt-root space-y-4">
       <PageHeader
         title="Monitors"
-        description="Every check in this workspace with its 24h uptime, average latency and current state."
+        description="Every check in this workspace with its last 24 hours. Filter, group, pause or import them here."
         actions={
           <>
             <Menu
@@ -496,11 +601,11 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
       <div
         role="status"
         aria-live="polite"
-        className="pointer-events-none fixed inset-x-4 bottom-4 z-[var(--z-menu)] flex justify-center"
+        className="pointer-events-none fixed inset-x-4 bottom-[calc(var(--tabbar-h)+16px)] z-[var(--z-menu)] flex justify-center md:bottom-4"
       >
         {notice && (
           <div
-            className="pg-panel pointer-events-auto flex items-center gap-3 py-1.5 pl-4 pr-2 text-[14px]"
+            className="pg-panel pointer-events-auto flex items-center gap-3 py-1.5 pl-4 pr-2 text-[13.5px]"
             style={{ backgroundColor: "var(--p-surface-2)", borderColor: "var(--p-line-strong)" }}
           >
             <span>{notice}</span>
@@ -830,10 +935,48 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
 
       {/* Filters */}
       {(monitors.length > 0 || !loaded) && (
-        <div className="space-y-3">
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className="space-y-2.5">
+          <div className="mt-toolbar">
+            <div className="mt-search">
+              <label htmlFor="monitor-search" className="sr-only">
+                Search monitors
+              </label>
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2"
+                style={{ color: "var(--p-muted)" }}
+                aria-hidden="true"
+              />
+              <input
+                ref={searchRef}
+                id="monitor-search"
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") setSearch("");
+                }}
+                placeholder="Search name, kind or tag"
+                className="pg-input pl-8 pr-9 text-[13.5px]"
+                style={{ minHeight: 34 }}
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch("");
+                    searchRef.current?.focus();
+                  }}
+                  aria-label="Clear search"
+                  title="Clear search"
+                  className="pg-icon-btn absolute right-0.5 top-1/2 h-8 w-8 -translate-y-1/2"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+
             <div
-              className="pg-segmented max-w-full flex-nowrap overflow-x-auto"
+              className="pg-segmented max-w-full"
               role="group"
               aria-label="Filter by category"
             >
@@ -847,10 +990,7 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
                 >
                   {label}
                   {loaded && (
-                    <span
-                      className="font-mono text-[12px] tabular-nums"
-                      style={{ color: "var(--p-muted)" }}
-                    >
+                    <span className="pg-num text-[11.5px]" style={{ color: "var(--p-muted)" }}>
                       {value === "All"
                         ? monitors.length
                         : monitors.filter(
@@ -861,48 +1001,39 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
                 </button>
               ))}
             </div>
-
-            <div className="relative w-full lg:w-72">
-              <label htmlFor="monitor-search" className="sr-only">
-                Search monitors
-              </label>
-              <Search
-                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2"
-                style={{ color: "var(--p-muted)" }}
-                aria-hidden="true"
-              />
-              <input
-                ref={searchRef}
-                id="monitor-search"
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") setSearch("");
-                }}
-                placeholder="Search name, type or tag"
-                className="pg-input pl-9 pr-10 text-[14px]"
-              />
-              {search && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearch("");
-                    searchRef.current?.focus();
-                  }}
-                  aria-label="Clear search"
-                  title="Clear search"
-                  className="pg-icon-btn absolute right-1 top-1/2 h-9 w-9 -translate-y-1/2"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              )}
-            </div>
           </div>
 
+          <div className="mt-toolbar">
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by state">
+              {STATE_FILTERS.filter((s) => s === "all" || stateCounts[s] > 0 || stateFilter === s).map(
+                (s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    className="pg-filter"
+                    aria-pressed={stateFilter === s}
+                    onClick={() => setStateFilter(stateFilter === s && s !== "all" ? "all" : s)}
+                  >
+                    {s !== "all" && <StatusGlyph state={s} size={8} />}
+                    {s === "all" ? "All" : stateLabel(s)}
+                    {loaded && (
+                      <span className="pg-num" style={{ opacity: 0.8 }}>
+                        {stateCounts[s]}
+                      </span>
+                    )}
+                  </button>
+                ),
+              )}
+            </div>
+
           {allTagNames.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter by tag">
-              <span className="text-[13px] font-medium" style={{ color: "var(--p-muted)" }}>
+            <div
+              className="flex flex-wrap items-center gap-1.5 md:border-l md:pl-3"
+              style={{ borderColor: "var(--p-line)" }}
+              role="group"
+              aria-label="Filter by tag"
+            >
+              <span className="mr-1 text-[12.5px] font-medium" style={{ color: "var(--p-muted)" }}>
                 Tags
               </span>
               {allTagNames.map((t) => {
@@ -913,15 +1044,10 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
                     type="button"
                     aria-pressed={active}
                     onClick={() => setActiveTag(active ? null : t)}
-                    className="inline-flex min-h-[32px] items-center gap-1.5 rounded-[var(--r-sm)] border px-2.5 font-mono text-[13px] transition-colors"
-                    style={{
-                      borderColor: active ? "var(--p-line-strong)" : "var(--p-line)",
-                      backgroundColor: active ? "var(--p-surface-2)" : "transparent",
-                      color: active ? "var(--p-ink)" : "var(--p-muted)",
-                    }}
+                    className="pg-filter font-mono"
                   >
                     <span
-                      className="h-2 w-2 rounded-full"
+                      className="mt-tag-dot"
                       style={{ backgroundColor: tagColorMap.get(t) ?? "var(--p-accent)" }}
                       aria-hidden="true"
                     />
@@ -932,16 +1058,13 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
               })}
             </div>
           )}
+          </div>
 
           {loaded && filtersActive && filtered.length > 0 && (
             <p className="text-[13px]" style={{ color: "var(--p-muted)" }} aria-live="polite">
-              Showing {filtered.length} of {monitors.length} monitors.{" "}
-              <button
-                type="button"
-                onClick={clearFilters}
-                className="font-medium underline underline-offset-2"
-                style={{ color: "var(--p-accent)" }}
-              >
+              Showing <span className="pg-num">{filtered.length}</span> of{" "}
+              <span className="pg-num">{monitors.length}</span> monitors.{" "}
+              <button type="button" onClick={clearFilters} className="pg-link font-medium">
                 Clear filters
               </button>
             </p>
@@ -949,25 +1072,45 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
         </div>
       )}
 
-      {/* Monitor list */}
+      {/* Monitor table */}
       {!loaded ? (
         <section className="pg-panel overflow-hidden" aria-busy="true" aria-label="Loading monitors">
-          <ul className="divide-y" style={{ borderColor: "var(--p-line)" }}>
-            {Array.from({ length: 6 }, (_, i) => (
-              <li
+          <table className="pg-table mt-table">
+            {tableHead}
+            <tbody>
+              {Array.from({ length: 8 }, (_, i) => (
                 // biome-ignore lint/suspicious/noArrayIndexKey: static skeleton rows
-                key={i}
-                className="flex items-center justify-between gap-4 px-5 py-5"
-                style={{ borderColor: "var(--p-line)" }}
-              >
-                <div className="space-y-2">
-                  <div className="pg-skeleton h-4 w-44" />
-                  <div className="pg-skeleton h-3 w-64 max-w-[60vw]" />
-                </div>
-                <div className="pg-skeleton h-6 w-24" />
-              </li>
-            ))}
-          </ul>
+                <tr key={i} className="mt-row">
+                  <td className="mt-cell-state">
+                    <span className="pg-skeleton block h-3.5 w-14" />
+                  </td>
+                  <td className="mt-cell-name">
+                    <span className="pg-skeleton block h-3.5 w-40 max-w-full" />
+                  </td>
+                  <td className="mt-cell-kind">
+                    <span className="pg-skeleton block h-4 w-12" />
+                  </td>
+                  <td className="mt-cell-hist">
+                    <span className="pg-skeleton block h-4 w-full" />
+                  </td>
+                  <td className="mt-cell-up">
+                    <span className="pg-skeleton ml-auto block h-3.5 w-12" />
+                  </td>
+                  <td className="mt-cell-lat">
+                    <span className="pg-skeleton ml-auto block h-3.5 w-10" />
+                  </td>
+                  <td className="mt-cell-tls" />
+                  <td className="mt-cell-pages">
+                    <span className="pg-skeleton ml-auto block h-3.5 w-14" />
+                  </td>
+                  <td className="mt-cell-last">
+                    <span className="pg-skeleton ml-auto block h-3.5 w-12" />
+                  </td>
+                  <td className="mt-cell-act" />
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </section>
       ) : loadError && monitors.length === 0 ? (
         <section role="alert" className="pg-panel">
@@ -1011,82 +1154,37 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
               </button>
             }
           >
-            Try another category, tag or search term.
+            Try another state, kind, tag or search term.
           </EmptyState>
         </section>
       ) : (
         <section className="pg-panel overflow-hidden" aria-label="Monitor list">
-          <div
-            className={`hidden items-center gap-4 border-b px-5 py-2.5 text-[13px] font-medium md:grid ${ROW_GRID}`}
-            style={{ borderColor: "var(--p-line)", color: "var(--p-muted)" }}
-            aria-hidden="true"
-          >
-            <span>Monitor</span>
-            <span className="text-right">24h uptime</span>
-            <span className="text-right">Avg latency</span>
-            <span className="text-right">Status</span>
-            <span />
-          </div>
-
-          {groupedSections.length > 0 ? (
-            <div className="divide-y" style={{ borderColor: "var(--p-line)" }}>
-              {groupedSections.map((sec) => {
+          <table className="pg-table mt-table">
+            {tableHead}
+            {groupedSections.length > 0 ? (
+              groupedSections.map((sec) => {
                 const collapsed = !!collapsedGroups[sec.key];
                 const listId = `group-${sec.key}`;
+                const summary = groupSummary(sec.items);
                 return (
-                  <section
+                  <GroupBody
                     key={sec.key}
-                    aria-label={sec.label}
-                    style={{ borderColor: "var(--p-line)" }}
+                    label={sec.label}
+                    count={sec.items.length}
+                    tally={summary.tally}
+                    uptime={summary.uptime}
+                    collapsed={collapsed}
+                    listId={listId}
+                    onToggle={() => toggleGroup(sec.key)}
                   >
-                    <h2>
-                      <button
-                        type="button"
-                        aria-expanded={!collapsed}
-                        aria-controls={listId}
-                        onClick={() =>
-                          setCollapsedGroups((prev) => ({ ...prev, [sec.key]: !prev[sec.key] }))
-                        }
-                        className="flex min-h-[44px] w-full items-center justify-between gap-3 border-b px-5 text-left text-[14px] font-medium"
-                        style={{
-                          backgroundColor: "var(--p-bg)",
-                          borderColor: "var(--p-line)",
-                          color: "var(--p-ink)",
-                        }}
-                      >
-                        <span className="flex items-center gap-2">
-                          <ChevronDown
-                            className="h-4 w-4 transition-transform"
-                            style={{
-                              transform: collapsed ? "rotate(-90deg)" : undefined,
-                              color: "var(--p-muted)",
-                            }}
-                            aria-hidden="true"
-                          />
-                          {sec.label}
-                        </span>
-                        <span
-                          className="font-mono text-[12px] tabular-nums"
-                          style={{ color: "var(--p-muted)" }}
-                        >
-                          {sec.items.length}
-                        </span>
-                      </button>
-                    </h2>
-                    {!collapsed && (
-                      <ul id={listId} className="divide-y" style={{ borderColor: "var(--p-line)" }}>
-                        {sec.items.map(renderMonitorRow)}
-                      </ul>
-                    )}
-                  </section>
+                    {sec.items.map(renderMonitorRow)}
+                  </GroupBody>
                 );
-              })}
-            </div>
-          ) : (
-            <ul className="divide-y" style={{ borderColor: "var(--p-line)" }}>
-              {filtered.map(renderMonitorRow)}
-            </ul>
-          )}
+              })
+            ) : (
+              <tbody>{flatRows.map(renderMonitorRow)}</tbody>
+            )}
+          </table>
         </section>
       )}
 
@@ -1111,5 +1209,70 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
         </div>
       </Dialog>
     </div>
+  );
+}
+
+/** One group: a header row with a toggle and its summary, then its rows (when open). */
+function GroupBody({
+  label,
+  count,
+  tally,
+  uptime,
+  collapsed,
+  listId,
+  onToggle,
+  children,
+}: {
+  label: string;
+  count: number;
+  tally: ReadonlyArray<readonly [UiState, number]>;
+  uptime: number | null;
+  collapsed: boolean;
+  listId: string;
+  onToggle: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <>
+      <tbody>
+        <tr className="mt-group-row">
+          <th colSpan={10} scope="rowgroup">
+            <button
+              type="button"
+              aria-expanded={!collapsed}
+              aria-controls={listId}
+              onClick={onToggle}
+              className="mt-group-btn"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <ChevronDown
+                  className="h-4 w-4 shrink-0 transition-transform"
+                  style={{
+                    transform: collapsed ? "rotate(-90deg)" : undefined,
+                    color: "var(--p-muted)",
+                  }}
+                  aria-hidden="true"
+                />
+                <span className="truncate text-[13.5px] font-medium">{label}</span>
+                <span className="pg-num text-[12px]" style={{ color: "var(--p-muted)" }}>
+                  {count}
+                </span>
+              </span>
+              <span className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                {tally.map(([s, n]) => (
+                  <StatusText key={s} state={s} label={`${n} ${s === "maintenance" ? "in maintenance" : s}`} />
+                ))}
+              </span>
+              {uptime != null && (
+                <span className="pg-num ml-auto text-[12.5px] font-normal" style={{ color: "var(--p-muted)" }}>
+                  {formatPct(uptime)} 24h
+                </span>
+              )}
+            </button>
+          </th>
+        </tr>
+      </tbody>
+      {!collapsed && <tbody id={listId}>{children}</tbody>}
+    </>
   );
 }

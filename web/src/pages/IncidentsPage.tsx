@@ -1,32 +1,31 @@
-import { AlertTriangle, CheckCircle2, Pencil, Siren } from "lucide-react";
-import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeft, CheckCircle2, Hand, Pencil, RotateCw, Siren } from "lucide-react";
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowGlyph } from "../components/BrandMark";
 import { Dialog } from "../components/Dialog";
 import { EmptyState } from "../components/EmptyState";
 import { PageHeader } from "../components/PageHeader";
-import {
-  type IncidentDetail,
-  type IncidentItem,
-  type MonitorItem,
-  api,
-} from "../lib/api";
+import { StatusGlyph, type UiState } from "../components/StatusBadge";
+import { type IncidentDetail, type IncidentItem, api } from "../lib/api";
+import { formatDateTime } from "../lib/format";
+import { useMonitorData } from "../lib/monitor-data";
 import { formatDuration, relativeTime } from "../lib/time";
+import "../styles/ops.css";
 
-type Tone = "up" | "warn" | "down" | "info" | "muted";
 type Filter = "open" | "resolved" | "all";
 
-const SEVERITY_TONE: Record<string, Tone> = {
+/** Severity drawn with the state shapes: critical a diamond, major a triangle, minor a ring. */
+const SEVERITY_STATE: Record<string, UiState> = {
   critical: "down",
-  major: "warn",
-  minor: "info",
+  major: "degraded",
+  minor: "maintenance",
 };
 
-const STATUS_TONE: Record<string, Tone> = {
+const STATUS_STATE: Record<string, UiState> = {
   investigating: "down",
-  acknowledged: "warn",
-  identified: "warn",
-  monitoring: "info",
+  acknowledged: "degraded",
+  identified: "degraded",
+  monitoring: "maintenance",
   resolved: "up",
 };
 
@@ -38,40 +37,39 @@ const UPDATE_STATUSES = [
   "resolved",
 ] as const;
 
-function toneStyle(tone: Tone) {
-  if (tone === "muted") {
-    return { color: "var(--p-muted)", backgroundColor: "var(--p-hover)", borderColor: "var(--p-line)" };
-  }
-  return {
-    color: `var(--st-${tone})`,
-    backgroundColor: `var(--st-${tone}-bg)`,
-    borderColor: `var(--st-${tone}-line)`,
-  };
+const WIDE = "(min-width: 1024px)";
+
+function capitalize(s: string) {
+  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
-function Pill({ tone, children }: { tone: Tone; children: string }) {
+/** A glyph and a word, inline. */
+function Mark({ state, label }: { state: UiState; label: string }) {
   return (
-    <span
-      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-[4px] border px-2 py-[3px] text-[13px] font-medium capitalize leading-none"
-      style={toneStyle(tone)}
-    >
-      <span
-        aria-hidden="true"
-        className="h-1.5 w-1.5 rounded-full"
-        style={{ backgroundColor: "currentColor" }}
-      />
-      {children}
+    <span className="pg-state" data-state={state}>
+      <StatusGlyph state={state} size={9} />
+      {label}
     </span>
   );
 }
 
-function fullDate(iso: string) {
-  return new Date(iso).toLocaleString();
+/** A glyph and a word in a box, for the detail header. */
+function Badge({ state, label }: { state: UiState; label: string }) {
+  return (
+    <span className="pg-badge" data-state={state}>
+      <StatusGlyph state={state} size={9} />
+      {label}
+    </span>
+  );
+}
+
+function statusState(s: string): UiState {
+  return STATUS_STATE[s] ?? "pending";
 }
 
 function ErrorLine({ children }: { children: string }) {
   return (
-    <p role="alert" className="text-[14px]" style={{ color: "var(--st-down)" }}>
+    <p role="alert" className="text-[13.5px]" style={{ color: "var(--st-down)" }}>
       {children}
     </p>
   );
@@ -81,13 +79,92 @@ function errText(err: unknown, fallback: string) {
   return err instanceof Error ? err.message : fallback;
 }
 
+function elapsed(inc: IncidentItem, now: number) {
+  const end = inc.resolved_at ? new Date(inc.resolved_at).getTime() : now;
+  return formatDuration(end - new Date(inc.started_at).getTime());
+}
+
+function ListSkeleton() {
+  return (
+    <ul aria-busy="true" aria-label="Loading incidents">
+      {[0, 1, 2, 3].map((i) => (
+        <li
+          key={i}
+          className="grid gap-2 border-b px-3.5 py-3 last:border-b-0"
+          style={{ borderColor: "var(--p-line)" }}
+        >
+          <div className="flex justify-between gap-6">
+            <div className="pg-skeleton h-4 w-3/5" />
+            <div className="pg-skeleton h-3.5 w-10" />
+          </div>
+          <div className="pg-skeleton h-3 w-4/5" />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function DetailSkeleton() {
+  return (
+    <div aria-busy="true" aria-label="Loading incident" className="space-y-4 p-4 sm:p-5">
+      <div className="flex gap-2">
+        <div className="pg-skeleton h-[22px] w-20" />
+        <div className="pg-skeleton h-[22px] w-28" />
+      </div>
+      <div className="pg-skeleton h-6 w-2/3" />
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="space-y-1.5">
+            <div className="pg-skeleton h-3 w-16" />
+            <div className="pg-skeleton h-4 w-24" />
+          </div>
+        ))}
+      </div>
+      <div className="pg-skeleton h-16 w-full" />
+      <div className="space-y-3 pt-2">
+        <div className="pg-skeleton h-3.5 w-1/3" />
+        <div className="pg-skeleton h-3.5 w-3/4" />
+        <div className="pg-skeleton h-3.5 w-1/2" />
+      </div>
+    </div>
+  );
+}
+
+type QuickStatus = "acknowledged" | "resolved";
+
+const QUICK: Record<
+  QuickStatus,
+  { title: string; description: string; label: string; busy: string; message: string; fail: string }
+> = {
+  acknowledged: {
+    title: "Acknowledge incident",
+    description: "Posts an acknowledged update so subscribers know someone is on it.",
+    label: "Acknowledge",
+    busy: "Acknowledging...",
+    message: "We are aware of the problem and are looking into it.",
+    fail: "Could not acknowledge the incident",
+  },
+  resolved: {
+    title: "Resolve incident",
+    description: "Posts a final resolved update and closes the incident on every status page.",
+    label: "Resolve incident",
+    busy: "Resolving...",
+    message: "This incident has been resolved.",
+    fail: "Could not resolve the incident",
+  },
+};
+
 export function IncidentsPage({ liveTick }: { liveTick: number }) {
+  const { monitors: monitorList } = useMonitorData();
+  const monitors = monitorList ?? [];
   const [incidents, setIncidents] = useState<IncidentItem[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
-  const [monitors, setMonitors] = useState<MonitorItem[]>([]);
   const [filter, setFilter] = useState<Filter>("open");
   const [selected, setSelected] = useState<IncidentDetail | null>(null);
-  const [detailError, setDetailError] = useState<string | null>(null);
+  const [loadingId, setLoadingId] = useState<string | null>(null);
+  const [detailError, setDetailError] = useState<{ id: string; text: string } | null>(null);
+  /** Below 1024px the list and the timeline are two views; this one shows the timeline. */
+  const [narrowDetail, setNarrowDetail] = useState(false);
 
   const [showNew, setShowNew] = useState(false);
   const [title, setTitle] = useState("");
@@ -107,15 +184,16 @@ export function IncidentsPage({ liveTick }: { liveTick: number }) {
   const [editSeverity, setEditSeverity] = useState("major");
   const [editError, setEditError] = useState<string | null>(null);
 
-  const [resolveOpen, setResolveOpen] = useState(false);
-  const [resolveMsg, setResolveMsg] = useState("");
-  const [resolveError, setResolveError] = useState<string | null>(null);
-  const [resolving, setResolving] = useState(false);
+  const [quick, setQuick] = useState<QuickStatus | null>(null);
+  const [quickMsg, setQuickMsg] = useState("");
+  const [quickError, setQuickError] = useState<string | null>(null);
+  const [quickBusy, setQuickBusy] = useState(false);
 
   const detailRef = useRef<HTMLElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const selectedId = selected?.id;
 
-  const load = () => {
+  const load = useCallback(() => {
     api<IncidentItem[]>("/api/v1/incidents")
       .then((rows) => {
         setIncidents(rows);
@@ -125,7 +203,7 @@ export function IncidentsPage({ liveTick }: { liveTick: number }) {
         setIncidents((prev) => prev ?? []);
         setListError(errText(err, "Could not load incidents"));
       });
-  };
+  }, []);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: reload on live ticks
   useEffect(() => {
@@ -136,10 +214,6 @@ export function IncidentsPage({ liveTick }: { liveTick: number }) {
         .catch(() => {});
     }
   }, [liveTick]);
-
-  useEffect(() => {
-    api<MonitorItem[]>("/api/v1/monitors").then(setMonitors).catch(() => {});
-  }, []);
 
   const monitorNames = useMemo(
     () => new Map(monitors.map((m) => [m.id, m.name])),
@@ -159,7 +233,8 @@ export function IncidentsPage({ liveTick }: { liveTick: number }) {
     return list;
   }, [incidents, filter]);
 
-  const openDetail = async (id: string, reveal = false) => {
+  const openDetail = useCallback(async (id: string) => {
+    setLoadingId(id);
     try {
       const d = await api<IncidentDetail>(`/api/v1/incidents/${id}`);
       setSelected(d);
@@ -169,12 +244,37 @@ export function IncidentsPage({ liveTick }: { liveTick: number }) {
       setUpdateError(null);
       setEditTitle(d.title);
       setEditSeverity(d.severity);
-      if (reveal && window.matchMedia("(max-width: 1023px)").matches) {
-        requestAnimationFrame(() => detailRef.current?.scrollIntoView({ block: "start" }));
-      }
     } catch (err) {
-      setDetailError(errText(err, "Could not load the incident"));
+      setDetailError({ id, text: errText(err, "Could not load the incident") });
+    } finally {
+      setLoadingId((cur) => (cur === id ? null : cur));
     }
+  }, []);
+
+  // On wide screens the timeline pane is never blank: open the first incident in the list.
+  useEffect(() => {
+    if (selectedId || loadingId || detailError || visible.length === 0) return;
+    if (!window.matchMedia(WIDE).matches) return;
+    void openDetail(visible[0].id);
+  }, [visible, selectedId, loadingId, detailError, openDetail]);
+
+  const pickIncident = (id: string) => {
+    void openDetail(id);
+    if (!window.matchMedia(WIDE).matches) {
+      setNarrowDetail(true);
+      requestAnimationFrame(() => {
+        detailRef.current?.scrollIntoView({ block: "start" });
+        headingRef.current?.focus({ preventScroll: true });
+      });
+    }
+  };
+
+  const backToList = () => {
+    const id = selectedId;
+    setNarrowDetail(false);
+    requestAnimationFrame(() => {
+      if (id) document.getElementById(`inc-row-${id}`)?.focus();
+    });
   };
 
   const handleSaveEdit = async (e: FormEvent) => {
@@ -214,9 +314,12 @@ export function IncidentsPage({ liveTick }: { liveTick: number }) {
       setMessage("");
       setIncMonitor("");
       setSelected(created);
+      setDetailError(null);
+      setEditing(false);
       setEditTitle(created.title);
       setEditSeverity(created.severity);
       setFilter((f) => (f === "resolved" ? "open" : f));
+      if (!window.matchMedia(WIDE).matches) setNarrowDetail(true);
       load();
     } catch (err) {
       setCreateError(errText(err, "Could not declare the incident"));
@@ -249,18 +352,25 @@ export function IncidentsPage({ liveTick }: { liveTick: number }) {
     }
   };
 
-  const handleResolve = async (e: FormEvent) => {
+  const openQuick = (kind: QuickStatus) => {
+    setQuickError(null);
+    setQuickMsg(QUICK[kind].message);
+    setQuick(kind);
+  };
+
+  const handleQuick = async (e: FormEvent) => {
     e.preventDefault();
-    setResolveError(null);
-    setResolving(true);
+    if (!quick) return;
+    setQuickError(null);
+    setQuickBusy(true);
     try {
-      await postUpdate("resolved", resolveMsg);
-      setResolveOpen(false);
-      setResolveMsg("");
+      await postUpdate(quick, quickMsg);
+      setQuick(null);
+      setQuickMsg("");
     } catch (err) {
-      setResolveError(errText(err, "Could not resolve the incident"));
+      setQuickError(errText(err, QUICK[quick].fail));
     } finally {
-      setResolving(false);
+      setQuickBusy(false);
     }
   };
 
@@ -271,25 +381,464 @@ export function IncidentsPage({ liveTick }: { liveTick: number }) {
     { id: "all", label: "All", count: counts.all },
   ];
 
+  const openNew = () => {
+    setCreateError(null);
+    setShowNew(true);
+  };
+
+  const nothingYet = incidents !== null && counts.all === 0 && !listError;
+  const detailBusy = loadingId !== null && loadingId !== selectedId;
+
   return (
-    <div className="pg-enter space-y-6">
+    <div className="pg-enter space-y-5">
       <PageHeader
         title="Incidents"
         description="Opened automatically when a multi-region quorum fails or AlertManager fires. Declare one by hand to post updates on your status pages."
         actions={
-          <button
-            type="button"
-            onClick={() => {
-              setCreateError(null);
-              setShowNew(true);
-            }}
-            className="pg-btn pg-btn--primary"
-          >
-            <span>Declare incident</span>
-            <ArrowGlyph />
-          </button>
+          nothingYet ? undefined : (
+            <button type="button" onClick={openNew} className="pg-btn pg-btn--primary">
+              <span>Declare incident</span>
+              <ArrowGlyph />
+            </button>
+          )
         }
       />
+
+      {incidents !== null && counts.all === 0 ? (
+        <section aria-label="Incident list" className="pg-panel">
+          {listError ? (
+            <div className="pg-empty">
+              <ErrorLine>{listError}</ErrorLine>
+              <button type="button" onClick={load} className="pg-btn pg-btn--secondary">
+                <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Retry</span>
+              </button>
+            </div>
+          ) : (
+            <EmptyState
+              icon={CheckCircle2}
+              title="No incidents"
+              action={
+                <button type="button" onClick={openNew} className="pg-btn pg-btn--primary">
+                  <span>Declare incident</span>
+                  <ArrowGlyph />
+                </button>
+              }
+            >
+              Uptime opens one automatically when a monitor goes down. Declare one by hand to tell
+              status page visitors about a problem it cannot see.
+            </EmptyState>
+          )}
+        </section>
+      ) : (
+        <div className="ops-split">
+          {/* Incident list */}
+          <section
+            aria-label="Incident list"
+            className={`ops-split__list pg-panel overflow-hidden ${narrowDetail ? "hidden lg:block" : ""}`}
+          >
+            <div className="pg-panel__head">
+              <div className="pg-segmented" role="group" aria-label="Filter incidents by status">
+                {filters.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className="pg-segmented__item"
+                    aria-pressed={filter === f.id}
+                    onClick={() => setFilter(f.id)}
+                  >
+                    {f.label}
+                    <span className="pg-num" style={{ color: "var(--p-muted)" }}>
+                      {incidents ? f.count : ""}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {listError && (
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2.5"
+                style={{ borderColor: "var(--p-line)" }}
+              >
+                <ErrorLine>{listError}</ErrorLine>
+                <button type="button" onClick={load} className="pg-btn pg-btn--secondary pg-btn--compact">
+                  <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Retry</span>
+                </button>
+              </div>
+            )}
+
+            {incidents === null ? (
+              <ListSkeleton />
+            ) : visible.length === 0 ? (
+              <EmptyState
+                icon={filter === "open" ? CheckCircle2 : Siren}
+                title={filter === "open" ? "No open incidents" : "No resolved incidents"}
+                action={
+                  <button
+                    type="button"
+                    onClick={() => setFilter("all")}
+                    className="pg-btn pg-btn--secondary pg-btn--compact"
+                  >
+                    Show all incidents
+                  </button>
+                }
+              >
+                {filter === "open"
+                  ? "Everything is running. Uptime opens an incident automatically when a monitor goes down."
+                  : "Resolved incidents appear here with their full timeline."}
+              </EmptyState>
+            ) : (
+              <ul>
+                {visible.map((inc) => {
+                  const isSelected = selectedId === inc.id;
+                  const monitorName = inc.monitor_id ? monitorNames.get(inc.monitor_id) : null;
+                  return (
+                    <li key={inc.id}>
+                      <button
+                        id={`inc-row-${inc.id}`}
+                        type="button"
+                        onClick={() => pickIncident(inc.id)}
+                        aria-current={isSelected ? "true" : undefined}
+                        className="ops-inc-row"
+                      >
+                        <span className="flex items-baseline justify-between gap-3">
+                          <span className="min-w-0 text-[14px] font-medium leading-snug">
+                            {inc.title}
+                          </span>
+                          <span
+                            className="pg-num shrink-0 text-[12.5px]"
+                            style={{ color: "var(--p-muted)" }}
+                            title={inc.resolved_at ? "Lasted" : "Open for"}
+                          >
+                            {elapsed(inc, now)}
+                          </span>
+                        </span>
+                        <span className="flex items-start justify-between gap-3">
+                          <span className="ops-meta">
+                            <Mark
+                              state={SEVERITY_STATE[inc.severity] ?? "pending"}
+                              label={capitalize(inc.severity)}
+                            />
+                            {monitorName && <span className="truncate">{monitorName}</span>}
+                            <span title={formatDateTime(inc.started_at)}>
+                              Started {relativeTime(inc.started_at)}
+                            </span>
+                          </span>
+                          <span className="ops-meta shrink-0">
+                            <Mark state={statusState(inc.status)} label={capitalize(inc.status)} />
+                          </span>
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+
+          {/* Timeline detail */}
+          <section
+            ref={detailRef}
+            aria-label="Incident timeline"
+            className={`pg-panel scroll-mt-20 overflow-hidden ${narrowDetail ? "" : "hidden lg:block"}`}
+          >
+            <div className="pg-panel__head lg:hidden">
+              <button type="button" onClick={backToList} className="pg-btn pg-btn--secondary pg-btn--compact">
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>All incidents</span>
+              </button>
+            </div>
+
+            {detailError && (
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-5"
+                style={{ borderColor: "var(--p-line)" }}
+              >
+                <ErrorLine>{detailError.text}</ErrorLine>
+                <button
+                  type="button"
+                  onClick={() => openDetail(detailError.id)}
+                  className="pg-btn pg-btn--secondary pg-btn--compact"
+                >
+                  <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Retry</span>
+                </button>
+              </div>
+            )}
+
+            {detailBusy || (!selected && incidents === null) ? (
+              <DetailSkeleton />
+            ) : !selected ? (
+              <EmptyState icon={Siren} title="No incident selected">
+                Pick an incident to read its timeline, post an update or resolve it.
+              </EmptyState>
+            ) : (
+              <div>
+                {editing ? (
+                  <form onSubmit={handleSaveEdit} className="space-y-4 p-4 sm:p-5">
+                    <h2 className="pg-section-title" ref={headingRef} tabIndex={-1}>
+                      Edit incident
+                    </h2>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_180px]">
+                      <div>
+                        <label htmlFor="edit-inc-title" className="pg-label">
+                          Incident title
+                        </label>
+                        <input
+                          id="edit-inc-title"
+                          type="text"
+                          required
+                          value={editTitle}
+                          onChange={(e) => setEditTitle(e.target.value)}
+                          className="pg-input"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="edit-inc-sev" className="pg-label">
+                          Severity
+                        </label>
+                        <select
+                          id="edit-inc-sev"
+                          value={editSeverity}
+                          onChange={(e) => setEditSeverity(e.target.value)}
+                          className="pg-select"
+                        >
+                          <option value="minor">Minor</option>
+                          <option value="major">Major</option>
+                          <option value="critical">Critical</option>
+                        </select>
+                      </div>
+                    </div>
+                    {editError && <ErrorLine>{editError}</ErrorLine>}
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditing(false)}
+                        className="pg-btn pg-btn--secondary pg-btn--compact"
+                      >
+                        Cancel
+                      </button>
+                      <button type="submit" className="pg-btn pg-btn--primary pg-btn--compact">
+                        Save changes
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <header>
+                    <div className="space-y-3 px-4 pb-4 pt-4 sm:px-5">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge
+                            state={SEVERITY_STATE[selected.severity] ?? "pending"}
+                            label={capitalize(selected.severity)}
+                          />
+                          <Badge
+                            state={statusState(selected.status)}
+                            label={capitalize(selected.status)}
+                          />
+                          <span className="text-[12.5px]" style={{ color: "var(--p-muted)" }}>
+                            {selected.auto_created ? "Opened automatically" : "Declared manually"}
+                            {selected.created_by ? ` by ${selected.created_by}` : ""}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {!selected.resolved_at && !selected.acknowledged_at && (
+                            <button
+                              type="button"
+                              onClick={() => openQuick("acknowledged")}
+                              className="pg-btn pg-btn--secondary pg-btn--compact"
+                            >
+                              <Hand className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Acknowledge</span>
+                            </button>
+                          )}
+                          {!selected.resolved_at && (
+                            <button
+                              type="button"
+                              onClick={() => openQuick("resolved")}
+                              className="pg-btn pg-btn--secondary pg-btn--compact"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Resolve</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditTitle(selected.title);
+                              setEditSeverity(selected.severity);
+                              setEditError(null);
+                              setEditing(true);
+                            }}
+                            className="pg-btn pg-btn--secondary pg-btn--compact"
+                          >
+                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Edit</span>
+                          </button>
+                        </div>
+                      </div>
+                      <h2
+                        ref={headingRef}
+                        tabIndex={-1}
+                        className="text-[20px] font-medium leading-snug tracking-[-0.02em] outline-none"
+                      >
+                        {selected.title}
+                      </h2>
+                    </div>
+
+                    <dl className="ops-facts">
+                      <div>
+                        <dt>Affected monitor</dt>
+                        <dd>
+                          {selected.monitor_id ? (
+                            <Link to={`/monitors/${selected.monitor_id}`} className="pg-link">
+                              {monitorNames.get(selected.monitor_id) ?? "Open monitor"}
+                            </Link>
+                          ) : (
+                            <span style={{ color: "var(--p-muted)" }}>Workspace wide</span>
+                          )}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Started</dt>
+                        <dd title={relativeTime(selected.started_at)}>
+                          <span className="tabular-nums">{formatDateTime(selected.started_at)}</span>
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>{selected.resolved_at ? "Lasted" : "Open for"}</dt>
+                        <dd className="pg-num">{elapsed(selected, now)}</dd>
+                      </div>
+                      <div>
+                        <dt>{selected.resolved_at ? "Resolved" : "Acknowledged"}</dt>
+                        <dd>
+                          {selected.resolved_at ? (
+                            <span className="tabular-nums" title={relativeTime(selected.resolved_at)}>
+                              {formatDateTime(selected.resolved_at)}
+                            </span>
+                          ) : selected.acknowledged_at ? (
+                            <span className="tabular-nums" title={relativeTime(selected.acknowledged_at)}>
+                              {formatDateTime(selected.acknowledged_at)}
+                            </span>
+                          ) : (
+                            <span style={{ color: "var(--st-warn)" }}>Not yet</span>
+                          )}
+                        </dd>
+                      </div>
+                    </dl>
+
+                    <div className="space-y-1.5 px-4 py-4 sm:px-5">
+                      <h3 className="text-[12px]" style={{ color: "var(--p-muted)" }}>
+                        Cause
+                      </h3>
+                      {selected.cause ? (
+                        <p className="whitespace-pre-wrap text-[14px] leading-[1.55] [overflow-wrap:anywhere]">
+                          {selected.cause}
+                        </p>
+                      ) : (
+                        <p className="text-[13.5px]" style={{ color: "var(--p-muted)" }}>
+                          No cause recorded. The updates below say what is known.
+                        </p>
+                      )}
+                    </div>
+                  </header>
+                )}
+
+                <div className="border-t" style={{ borderColor: "var(--p-line)" }}>
+                  <div className="flex items-baseline justify-between gap-3 px-4 pt-4 sm:px-5">
+                    <h3 className="pg-section-title">Updates</h3>
+                    <span className="pg-num text-[12.5px]" style={{ color: "var(--p-muted)" }}>
+                      {selected.updates.length}
+                    </span>
+                  </div>
+                  <div className="px-4 pb-5 pt-3 sm:px-5">
+                    {selected.updates.length === 0 ? (
+                      <p className="text-[13.5px]" style={{ color: "var(--p-muted)" }}>
+                        No updates posted yet.
+                      </p>
+                    ) : (
+                      <ol className="ops-timeline">
+                        {[...selected.updates].reverse().map((u) => {
+                          const st = statusState(u.status);
+                          return (
+                            <li key={u.id}>
+                              <span className="ops-timeline__mark" aria-hidden="true">
+                                <StatusGlyph state={st} size={10} />
+                              </span>
+                              <div className="min-w-0">
+                                <div className="ops-meta">
+                                  <span className="pg-state" data-state={st}>
+                                    {capitalize(u.status)}
+                                  </span>
+                                  <span className="pg-num" title={relativeTime(u.created_at)}>
+                                    {formatDateTime(u.created_at)}
+                                  </span>
+                                  {u.created_by && <span>by {u.created_by}</span>}
+                                </div>
+                                <p className="mt-1 whitespace-pre-wrap text-[14px] leading-[1.55] [overflow-wrap:anywhere]">
+                                  {u.message}
+                                </p>
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    )}
+                  </div>
+                </div>
+
+                <form
+                  onSubmit={handlePostUpdate}
+                  className="ops-inset space-y-3 px-4 py-4 sm:px-5"
+                >
+                  <h3 className="pg-section-title">Post update</h3>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-[170px_minmax(0,1fr)]">
+                    <div>
+                      <label htmlFor="upd-status" className="pg-label">
+                        New status
+                      </label>
+                      <select
+                        id="upd-status"
+                        value={updateStatus}
+                        onChange={(e) => setUpdateStatus(e.target.value)}
+                        className="pg-select"
+                      >
+                        {UPDATE_STATUSES.map((s) => (
+                          <option key={s} value={s}>
+                            {capitalize(s)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="upd-msg" className="pg-label">
+                        Message
+                      </label>
+                      <input
+                        id="upd-msg"
+                        type="text"
+                        required
+                        value={updateMsg}
+                        onChange={(e) => setUpdateMsg(e.target.value)}
+                        placeholder="Root cause isolated to ingress pool."
+                        className="pg-input"
+                      />
+                    </div>
+                  </div>
+                  {updateError && <ErrorLine>{updateError}</ErrorLine>}
+                  <div className="flex justify-end">
+                    <button type="submit" disabled={posting} className="pg-btn pg-btn--primary">
+                      {posting ? "Posting..." : "Post update"}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
 
       <Dialog
         open={showNew}
@@ -346,7 +895,7 @@ export function IncidentsPage({ liveTick }: { liveTick: number }) {
                   </option>
                 ))}
               </select>
-              <p id="inc-monitor-hint" className="mt-1.5 text-[13px]" style={{ color: "var(--p-muted)" }}>
+              <p id="inc-monitor-hint" className="pg-hint">
                 Subscribers of status pages that show this monitor get the update. With none, every
                 status page in the workspace is notified.
               </p>
@@ -382,396 +931,33 @@ export function IncidentsPage({ liveTick }: { liveTick: number }) {
         </form>
       </Dialog>
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="pg-segmented" role="group" aria-label="Filter incidents by status">
-          {filters.map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              className="pg-segmented__item"
-              aria-pressed={filter === f.id}
-              onClick={() => setFilter(f.id)}
-            >
-              {f.label}
-              <span className="ml-1.5 font-mono tabular-nums" style={{ color: "var(--p-muted)" }}>
-                {incidents ? f.count : ""}
-              </span>
-            </button>
-          ))}
-        </div>
-        {listError && <ErrorLine>{listError}</ErrorLine>}
-      </div>
-
-      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
-        {/* Incident list */}
-        <section aria-label="Incident list" className="pg-panel overflow-hidden">
-          {incidents === null ? (
-            <ul aria-busy="true" aria-label="Loading incidents">
-              {[0, 1, 2].map((i) => (
-                <li
-                  key={i}
-                  className="space-y-2.5 border-b px-5 py-4 last:border-b-0"
-                  style={{ borderColor: "var(--p-line)" }}
-                >
-                  <div className="pg-skeleton h-4 w-3/4" />
-                  <div className="pg-skeleton h-3.5 w-1/2" />
-                </li>
-              ))}
-            </ul>
-          ) : visible.length === 0 ? (
-            <div className="p-4">
-              {counts.all === 0 ? (
-                <EmptyState icon={CheckCircle2} title="No incidents">
-                  Uptime opens one automatically when a monitor goes down.
-                </EmptyState>
-              ) : (
-                <EmptyState
-                  icon={filter === "open" ? CheckCircle2 : AlertTriangle}
-                  title={filter === "open" ? "No open incidents" : "No resolved incidents"}
-                >
-                  {filter === "open"
-                    ? "Everything is running. Uptime opens an incident automatically when a monitor goes down."
-                    : "Resolved incidents appear here with their full timeline."}
-                </EmptyState>
-              )}
-            </div>
-          ) : (
-            <ul className="divide-y" style={{ borderColor: "var(--p-line)" }}>
-              {visible.map((inc) => {
-                const isSelected = selected?.id === inc.id;
-                const monitorName = inc.monitor_id ? monitorNames.get(inc.monitor_id) : null;
-                const end = inc.resolved_at ? new Date(inc.resolved_at).getTime() : now;
-                const duration = formatDuration(end - new Date(inc.started_at).getTime());
-                return (
-                  <li key={inc.id} style={{ borderColor: "var(--p-line)" }}>
-                    <button
-                      type="button"
-                      onClick={() => openDetail(inc.id, true)}
-                      aria-current={isSelected ? "true" : undefined}
-                      className="pg-row-link relative w-full flex-col gap-2 px-5 py-4 text-left"
-                      style={{
-                        backgroundColor: isSelected ? "var(--p-active)" : undefined,
-                        boxShadow: isSelected ? "inset 3px 0 0 var(--p-accent)" : undefined,
-                      }}
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <span className="min-w-0 text-[15px] font-medium leading-snug">
-                          {inc.title}
-                        </span>
-                        <Pill tone={STATUS_TONE[inc.status] ?? "muted"}>{inc.status}</Pill>
-                      </div>
-                      <div
-                        className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[13px]"
-                        style={{ color: "var(--p-muted)" }}
-                      >
-                        <Pill tone={SEVERITY_TONE[inc.severity] ?? "muted"}>{inc.severity}</Pill>
-                        {monitorName && <span className="truncate">{monitorName}</span>}
-                        <span title={fullDate(inc.started_at)}>
-                          Started {relativeTime(inc.started_at)}
-                        </span>
-                        <span>
-                          {inc.resolved_at ? "Lasted " : "Open for "}
-                          <span className="font-mono tabular-nums">{duration}</span>
-                        </span>
-                      </div>
-                      {inc.cause && (
-                        <p
-                          className="line-clamp-1 text-[13px]"
-                          style={{ color: "var(--p-muted)" }}
-                        >
-                          {inc.cause}
-                        </p>
-                      )}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
-
-        {/* Timeline detail */}
-        <section
-          ref={detailRef}
-          aria-label="Incident timeline"
-          className={`pg-panel scroll-mt-4 p-5 sm:p-6 ${selected || detailError ? "" : "hidden lg:block"}`}
-        >
-          {detailError && (
-            <div className="mb-4">
-              <ErrorLine>{detailError}</ErrorLine>
-            </div>
-          )}
-          {!selected ? (
-            <EmptyState icon={Siren} title="No incident selected">
-              Pick an incident to read its timeline, post an update or resolve it.
-            </EmptyState>
-          ) : (
-            <div className="space-y-6">
-              {editing ? (
-                <form onSubmit={handleSaveEdit} className="space-y-4">
-                  <h2 className="pg-section-title">Edit incident</h2>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_180px]">
-                    <div>
-                      <label htmlFor="edit-inc-title" className="pg-label">
-                        Incident title
-                      </label>
-                      <input
-                        id="edit-inc-title"
-                        type="text"
-                        required
-                        value={editTitle}
-                        onChange={(e) => setEditTitle(e.target.value)}
-                        className="pg-input"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="edit-inc-sev" className="pg-label">
-                        Severity
-                      </label>
-                      <select
-                        id="edit-inc-sev"
-                        value={editSeverity}
-                        onChange={(e) => setEditSeverity(e.target.value)}
-                        className="pg-select"
-                      >
-                        <option value="minor">Minor</option>
-                        <option value="major">Major</option>
-                        <option value="critical">Critical</option>
-                      </select>
-                    </div>
-                  </div>
-                  {editError && <ErrorLine>{editError}</ErrorLine>}
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setEditing(false)}
-                      className="pg-btn pg-btn--secondary pg-btn--compact"
-                    >
-                      Cancel
-                    </button>
-                    <button type="submit" className="pg-btn pg-btn--primary pg-btn--compact">
-                      Save changes
-                    </button>
-                  </div>
-                </form>
-              ) : (
-                <header className="space-y-3">
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                    <h2 className="min-w-0 text-[20px] font-medium leading-snug tracking-[-0.02em]">
-                      {selected.title}
-                    </h2>
-                    <div className="flex shrink-0 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditTitle(selected.title);
-                          setEditSeverity(selected.severity);
-                          setEditError(null);
-                          setEditing(true);
-                        }}
-                        className="pg-btn pg-btn--secondary pg-btn--compact"
-                      >
-                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Edit</span>
-                      </button>
-                      {!selected.resolved_at && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setResolveError(null);
-                            setResolveMsg("This incident has been resolved.");
-                            setResolveOpen(true);
-                          }}
-                          className="pg-btn pg-btn--secondary pg-btn--compact"
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Resolve</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <dl
-                    className="grid grid-cols-2 gap-x-6 gap-y-3 text-[13px] sm:grid-cols-4"
-                    style={{ color: "var(--p-muted)" }}
-                  >
-                    <div>
-                      <dt>Status</dt>
-                      <dd className="mt-1">
-                        <Pill tone={STATUS_TONE[selected.status] ?? "muted"}>{selected.status}</Pill>
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>Severity</dt>
-                      <dd className="mt-1">
-                        <Pill tone={SEVERITY_TONE[selected.severity] ?? "muted"}>
-                          {selected.severity}
-                        </Pill>
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>Started</dt>
-                      <dd
-                        className="mt-1 text-[14px]"
-                        style={{ color: "var(--p-ink)" }}
-                        title={fullDate(selected.started_at)}
-                      >
-                        {relativeTime(selected.started_at)}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>{selected.resolved_at ? "Lasted" : "Open for"}</dt>
-                      <dd
-                        className="mt-1 font-mono text-[14px] tabular-nums"
-                        style={{ color: "var(--p-ink)" }}
-                      >
-                        {formatDuration(
-                          (selected.resolved_at ? new Date(selected.resolved_at).getTime() : now) -
-                            new Date(selected.started_at).getTime(),
-                        )}
-                      </dd>
-                    </div>
-                  </dl>
-                  {(selected.monitor_id || selected.auto_created) && (
-                    <p className="text-[14px]" style={{ color: "var(--p-muted)" }}>
-                      {selected.auto_created ? "Opened automatically" : "Declared manually"}
-                      {selected.monitor_id && (
-                        <>
-                          {" for "}
-                          <Link to={`/monitors/${selected.monitor_id}`} className="pg-link">
-                            {monitorNames.get(selected.monitor_id) ?? "the monitor"}
-                          </Link>
-                        </>
-                      )}
-                      {selected.cause ? `: ${selected.cause}` : "."}
-                    </p>
-                  )}
-                </header>
-              )}
-
-              <div className="border-t pt-5" style={{ borderColor: "var(--p-line)" }}>
-                <h3 className="pg-section-title mb-4">Timeline</h3>
-                {selected.updates.length === 0 ? (
-                  <p className="text-[14px]" style={{ color: "var(--p-muted)" }}>
-                    No updates posted yet.
-                  </p>
-                ) : (
-                  <ol className="relative space-y-5">
-                    {[...selected.updates].reverse().map((u, idx, arr) => (
-                      <li key={u.id} className="relative pl-6">
-                        {idx < arr.length - 1 && (
-                          <span
-                            aria-hidden="true"
-                            className="absolute bottom-[-20px] left-[4px] top-[14px] w-px"
-                            style={{ backgroundColor: "var(--p-line-strong)" }}
-                          />
-                        )}
-                        <span
-                          aria-hidden="true"
-                          className="absolute left-0 top-[5px] h-[9px] w-[9px] rounded-full border-2"
-                          style={{
-                            borderColor: toneStyle(STATUS_TONE[u.status] ?? "muted").color,
-                            backgroundColor: idx === 0 ? toneStyle(STATUS_TONE[u.status] ?? "muted").color : "var(--p-surface)",
-                          }}
-                        />
-                        <div
-                          className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px]"
-                          style={{ color: "var(--p-muted)" }}
-                        >
-                          <span className="font-medium capitalize" style={{ color: "var(--p-ink)" }}>
-                            {u.status}
-                          </span>
-                          <span title={fullDate(u.created_at)}>{relativeTime(u.created_at)}</span>
-                          {u.created_by && <span>by {u.created_by}</span>}
-                        </div>
-                        <p className="mt-1 text-[15px] leading-[1.55]">{u.message}</p>
-                      </li>
-                    ))}
-                  </ol>
-                )}
-              </div>
-
-              <form
-                onSubmit={handlePostUpdate}
-                className="space-y-3 border-t pt-5"
-                style={{ borderColor: "var(--p-line)" }}
-              >
-                <h3 className="pg-section-title">Post an update</h3>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-[180px_1fr]">
-                  <div>
-                    <label htmlFor="upd-status" className="pg-label">
-                      New status
-                    </label>
-                    <select
-                      id="upd-status"
-                      value={updateStatus}
-                      onChange={(e) => setUpdateStatus(e.target.value)}
-                      className="pg-select"
-                    >
-                      {UPDATE_STATUSES.map((s) => (
-                        <option key={s} value={s}>
-                          {s.charAt(0).toUpperCase() + s.slice(1)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label htmlFor="upd-msg" className="pg-label">
-                      Message
-                    </label>
-                    <input
-                      id="upd-msg"
-                      type="text"
-                      required
-                      value={updateMsg}
-                      onChange={(e) => setUpdateMsg(e.target.value)}
-                      placeholder="Root cause isolated to ingress pool."
-                      className="pg-input"
-                    />
-                  </div>
-                </div>
-                {updateError && <ErrorLine>{updateError}</ErrorLine>}
-                <div className="flex justify-end">
-                  <button type="submit" disabled={posting} className="pg-btn pg-btn--primary">
-                    {posting ? "Posting..." : "Post update"}
-                  </button>
-                </div>
-              </form>
-            </div>
-          )}
-        </section>
-      </div>
-
       <Dialog
-        open={resolveOpen}
-        onClose={() => setResolveOpen(false)}
-        title="Resolve incident"
-        description="Posts a final resolved update and closes the incident on every status page."
+        open={quick !== null}
+        onClose={() => setQuick(null)}
+        title={quick ? QUICK[quick].title : ""}
+        description={quick ? QUICK[quick].description : undefined}
       >
-        <form onSubmit={handleResolve} className="space-y-4">
+        <form onSubmit={handleQuick} className="space-y-4">
           <div>
             <label htmlFor="resolve-msg" className="pg-label">
-              Resolution message
+              {quick === "resolved" ? "Resolution message" : "Update message"}
             </label>
             <textarea
               id="resolve-msg"
               required
               rows={3}
-              value={resolveMsg}
-              onChange={(e) => setResolveMsg(e.target.value)}
+              value={quickMsg}
+              onChange={(e) => setQuickMsg(e.target.value)}
               className="pg-textarea"
             />
           </div>
-          {resolveError && <ErrorLine>{resolveError}</ErrorLine>}
+          {quickError && <ErrorLine>{quickError}</ErrorLine>}
           <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-            <button
-              type="button"
-              onClick={() => setResolveOpen(false)}
-              className="pg-btn pg-btn--secondary"
-            >
+            <button type="button" onClick={() => setQuick(null)} className="pg-btn pg-btn--secondary">
               Cancel
             </button>
-            <button type="submit" disabled={resolving} className="pg-btn pg-btn--primary">
-              {resolving ? "Resolving..." : "Resolve incident"}
+            <button type="submit" disabled={quickBusy} className="pg-btn pg-btn--primary">
+              {quick && (quickBusy ? QUICK[quick].busy : QUICK[quick].label)}
             </button>
           </div>
         </form>

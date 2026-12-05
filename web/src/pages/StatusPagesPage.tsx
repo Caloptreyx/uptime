@@ -2,7 +2,7 @@ import {
   ArrowDown,
   ArrowUp,
   Braces,
-  CalendarClock,
+  ChartNoAxesColumn,
   Code2,
   ExternalLink,
   Eye,
@@ -13,6 +13,7 @@ import {
   Mail,
   MoreHorizontal,
   Palette,
+  Pencil,
   Plus,
   RotateCw,
   Rss,
@@ -20,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   useEffect,
@@ -28,34 +30,48 @@ import {
 } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ArrowGlyph } from "../components/BrandMark";
-import { CopyButton } from "../components/CopyButton";
 import { Dialog } from "../components/Dialog";
 import { EmptyState } from "../components/EmptyState";
 import { Menu } from "../components/Menu";
 import { PageHeader } from "../components/PageHeader";
+import { StatusGlyph, uiState } from "../components/StatusBadge";
 import {
   type MaintenanceItem,
-  type MonitorGroupItem,
   type MonitorItem,
   type StatusPageItem,
   type StatusPageStructureResponse,
   type SubscriberItem,
   api,
 } from "../lib/api";
+import { formatCount, formatDateTime } from "../lib/format";
+import { useMonitorData } from "../lib/monitor-data";
+import { getMonitorTypeMeta } from "../lib/monitor-types";
+import "../styles/status-editor.css";
 import {
-  BAR_STYLES,
-  COLOR_THEMES,
-  LAYOUT_THEMES,
-} from "../lib/status-themes";
+  CheckboxRow,
+  type ConfirmRequest,
+  InlineError,
+  Notice,
+  SettingsSection,
+  SnippetField,
+  errText,
+  htmlAttr,
+} from "./status-pages/fields";
+import { MaintenanceView } from "./status-pages/MaintenanceView";
+import {
+  type BarStyleId,
+  BarStylePicker,
+  type LayoutId,
+  LayoutPicker,
+  PageThumb,
+  PalettePicker,
+  barMeta,
+  layoutMeta,
+  paletteMeta,
+} from "./status-pages/previews";
 
-type LayoutId = "classic" | "signal" | "flat" | "spark";
-type BarStyleId = "bars" | "signal" | "blocks";
 type Tab = "pages" | "maintenance";
-
-function toLocalDatetimeInput(date: Date): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
+type EditTab = "structure" | "theme";
 
 /** URL slug from a page title: lowercase ASCII words joined by single hyphens. */
 function slugify(title: string): string {
@@ -67,19 +83,6 @@ function slugify(title: string): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, 64)
     .replace(/-+$/, "");
-}
-
-const LOCAL_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
-
-function formatWhen(iso: string): string {
-  return new Date(iso).toLocaleString(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
-}
-
-function errText(err: unknown, fallback: string): string {
-  return err instanceof Error ? err.message : fallback;
 }
 
 interface DraftMonitorEntry {
@@ -95,11 +98,47 @@ interface DraftSection {
   monitors: DraftMonitorEntry[];
 }
 
-interface ConfirmRequest {
+/** The theme and settings fields, named as the PATCH body names them. */
+interface ThemeDraft {
   title: string;
-  body: ReactNode;
-  actionLabel: string;
-  run: () => Promise<void>;
+  description: string;
+  custom_domain: string;
+  theme: string;
+  layout_theme: LayoutId;
+  bar_style: BarStyleId;
+  bar_days: number;
+  sections_collapsible_default: boolean;
+  sections_collapsed_default: boolean;
+  accent_color: string;
+  logo_url: string;
+  favicon_url: string;
+  footer_text: string;
+  custom_css: string;
+  hide_powered_by: boolean;
+  published: boolean;
+  uptime_precision: number;
+}
+
+function themeDraftFrom(p: StatusPageItem): ThemeDraft {
+  return {
+    title: p.title,
+    description: p.description ?? "",
+    custom_domain: p.custom_domain ?? "",
+    theme: p.theme || "forest",
+    layout_theme: (p.layout_theme as LayoutId) || "classic",
+    bar_style: (p.bar_style as BarStyleId) || "bars",
+    bar_days: p.bar_days ?? 90,
+    sections_collapsible_default: p.sections_collapsible_default ?? true,
+    sections_collapsed_default: p.sections_collapsed_default ?? false,
+    accent_color: p.accent_color ?? "",
+    logo_url: p.logo_url ?? "",
+    favicon_url: p.favicon_url ?? "",
+    footer_text: p.footer_text ?? "",
+    custom_css: p.custom_css ?? "",
+    hide_powered_by: p.hide_powered_by,
+    published: p.published,
+    uptime_precision: p.uptime_precision ?? 2,
+  };
 }
 
 const PRECISION_OPTIONS = [0, 1, 2, 3, 4, 5, 6];
@@ -107,416 +146,6 @@ const BAR_DAY_OPTIONS = [30, 60, 90];
 
 const muted = { color: "var(--p-muted)" } as const;
 const lineBorder = { borderColor: "var(--p-line)" } as const;
-const checkboxStyle = { accentColor: "var(--p-action)" } as const;
-
-function statusDotColor(status: string | undefined): string {
-  if (status === "up") return "var(--st-up)";
-  if (status === "down") return "var(--st-down)";
-  if (status === "degraded") return "var(--st-warn)";
-  return "var(--p-muted)";
-}
-
-/* ------------------------------------------------------------------ */
-/* Previews for the appearance radio cards                             */
-/* ------------------------------------------------------------------ */
-
-const SAMPLE_BARS = [
-  "up",
-  "up",
-  "up",
-  "warn",
-  "up",
-  "up",
-  "up",
-  "down",
-  "up",
-  "up",
-  "up",
-  "up",
-] as const;
-
-function barColor(s: (typeof SAMPLE_BARS)[number]): string {
-  if (s === "up") return "var(--st-up)";
-  if (s === "warn") return "var(--st-warn)";
-  return "var(--st-down)";
-}
-
-function BarStylePreview({ style }: { style: BarStyleId }) {
-  if (style === "signal") {
-    return (
-      <div
-        aria-hidden="true"
-        className="flex h-4 w-full overflow-hidden rounded-[3px]"
-      >
-        {SAMPLE_BARS.map((s, idx) => (
-          <span
-            key={idx}
-            className="h-full flex-1"
-            style={{
-              backgroundColor: barColor(s),
-              borderLeft:
-                idx > 0 && SAMPLE_BARS[idx - 1] !== s
-                  ? "1px solid var(--p-bg)"
-                  : undefined,
-            }}
-          />
-        ))}
-      </div>
-    );
-  }
-  if (style === "blocks") {
-    return (
-      <div aria-hidden="true" className="flex h-4 w-full gap-[2px]">
-        {SAMPLE_BARS.map((s, idx) => (
-          <span
-            key={idx}
-            className="h-full flex-1 rounded-[1px]"
-            style={{ backgroundColor: barColor(s) }}
-          />
-        ))}
-      </div>
-    );
-  }
-  return (
-    <div aria-hidden="true" className="flex h-4 w-full gap-[3px]">
-      {SAMPLE_BARS.map((s, idx) => (
-        <span
-          key={idx}
-          className="h-full flex-1 rounded-[2px]"
-          style={{ backgroundColor: barColor(s) }}
-        />
-      ))}
-    </div>
-  );
-}
-
-function MiniBars({ count = 10 }: { count?: number }) {
-  return (
-    <span className="flex h-1.5 gap-[1px]">
-      {Array.from({ length: count }, (_, i) => (
-        <span
-          key={i}
-          className="flex-1 rounded-[1px]"
-          style={{
-            backgroundColor: "var(--st-up)",
-            opacity: i === count - 3 ? 0.35 : 0.75,
-          }}
-        />
-      ))}
-    </span>
-  );
-}
-
-const schematicInk = {
-  backgroundColor: "color-mix(in srgb, var(--p-ink) 28%, transparent)",
-};
-const schematicBox = {
-  borderColor: "var(--p-line-strong)",
-  backgroundColor: "var(--p-surface-2)",
-};
-
-/** Tiny drawn schematic of a public page layout. */
-function LayoutSchematic({ id }: { id: LayoutId }) {
-  let body: ReactNode;
-  if (id === "signal") {
-    body = (
-      <>
-        <span
-          className="flex items-center gap-1 rounded-[2px] border px-1 py-0.5"
-          style={schematicBox}
-        >
-          <span
-            className="h-1.5 w-1.5 rounded-full"
-            style={{ backgroundColor: "var(--st-up)" }}
-          />
-          <span className="h-1 w-1/2 rounded-[1px]" style={schematicInk} />
-        </span>
-        {[0, 1, 2].map((i) => (
-          <span key={i} className="flex items-center gap-1 px-1">
-            <span
-              className="h-1 w-1 rounded-full"
-              style={{ backgroundColor: "var(--st-up)" }}
-            />
-            <span className="h-1 w-1/3 rounded-[1px]" style={schematicInk} />
-            <span className="ml-auto w-1/3">
-              <MiniBars count={6} />
-            </span>
-          </span>
-        ))}
-      </>
-    );
-  } else if (id === "flat") {
-    body = [0, 1, 2].map((i) => (
-      <span
-        key={i}
-        className="flex flex-col gap-1 border-t pt-1"
-        style={{ borderColor: "var(--p-line-strong)" }}
-      >
-        <span className="h-1 w-1/3 rounded-[1px]" style={schematicInk} />
-        <MiniBars count={14} />
-      </span>
-    ));
-  } else if (id === "spark") {
-    body = (
-      <>
-        <span className="grid grid-cols-3 gap-1">
-          {[0, 1, 2].map((i) => (
-            <span
-              key={i}
-              className="h-3 rounded-[2px] border"
-              style={schematicBox}
-            />
-          ))}
-        </span>
-        <span className="grid grid-cols-2 gap-1">
-          {[0, 1, 2, 3].map((i) => (
-            <span
-              key={i}
-              className="flex flex-col gap-0.5 rounded-[2px] border p-0.5"
-              style={schematicBox}
-            >
-              <span className="h-1 w-1/2 rounded-[1px]" style={schematicInk} />
-              <MiniBars count={6} />
-            </span>
-          ))}
-        </span>
-      </>
-    );
-  } else {
-    body = [0, 1].map((i) => (
-      <span
-        key={i}
-        className="flex flex-col gap-1 rounded-[2px] border p-1"
-        style={schematicBox}
-      >
-        <span className="h-1 w-1/3 rounded-[1px]" style={schematicInk} />
-        <MiniBars count={14} />
-      </span>
-    ));
-  }
-  return (
-    <span
-      aria-hidden="true"
-      className="flex h-[76px] flex-col gap-1 overflow-hidden rounded-[4px] border p-1.5"
-      style={{ ...lineBorder, backgroundColor: "var(--p-surface)" }}
-    >
-      <span className="h-1.5 w-2/5 shrink-0 rounded-[1px]" style={schematicInk} />
-      {body}
-    </span>
-  );
-}
-
-/** Miniature page painted in the palette's own background, surface and accent. */
-function PalettePreview({ id }: { id: string }) {
-  const ct = COLOR_THEMES.find((c) => c.id === id) ?? COLOR_THEMES[0];
-  return (
-    <span
-      aria-hidden="true"
-      className="flex h-[76px] flex-col gap-1.5 overflow-hidden rounded-[4px] border p-2"
-      style={{ ...lineBorder, backgroundColor: ct.bg }}
-    >
-      <span
-        className="h-1.5 w-2/5 rounded-[1px]"
-        style={{ backgroundColor: ct.ink, opacity: 0.85 }}
-      />
-      <span
-        className="flex flex-1 flex-col justify-center gap-1.5 rounded-[3px] px-1.5"
-        style={{ backgroundColor: ct.surface }}
-      >
-        <span
-          className="h-1 w-1/3 rounded-[1px]"
-          style={{ backgroundColor: ct.ink, opacity: 0.45 }}
-        />
-        <span className="flex h-2 gap-[2px]">
-          {Array.from({ length: 12 }, (_, i) => (
-            <span
-              key={i}
-              className="flex-1 rounded-[1px]"
-              style={{ backgroundColor: ct.accent }}
-            />
-          ))}
-        </span>
-      </span>
-    </span>
-  );
-}
-
-function RadioCard({
-  name,
-  value,
-  checked,
-  onSelect,
-  label,
-  description,
-  preview,
-}: {
-  name: string;
-  value: string;
-  checked: boolean;
-  onSelect: () => void;
-  label: string;
-  description: string;
-  preview: ReactNode;
-}) {
-  return (
-    <label
-      className={`flex cursor-pointer flex-col gap-2.5 rounded-[6px] border p-2.5 transition-colors has-[:focus-visible]:[outline:2px_solid_var(--p-action)] has-[:focus-visible]:[outline-offset:2px] ${
-        checked
-          ? "border-[color:var(--p-accent)] bg-[var(--p-active)]"
-          : "border-[color:var(--p-line)] bg-[var(--p-bg)] hover:border-[color:var(--p-line-strong)]"
-      }`}
-    >
-      <input
-        type="radio"
-        name={name}
-        value={value}
-        checked={checked}
-        onChange={onSelect}
-        className="sr-only"
-      />
-      {preview}
-      <span className="flex items-start justify-between gap-2 px-0.5">
-        <span className="min-w-0">
-          <span className="block text-[14px] font-medium leading-snug">
-            {label}
-          </span>
-          <span
-            className="mt-0.5 block text-[13px] leading-snug"
-            style={muted}
-          >
-            {description}
-          </span>
-        </span>
-        <span
-          aria-hidden="true"
-          className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border"
-          style={{
-            borderColor: checked ? "var(--p-accent)" : "var(--p-line-strong)",
-          }}
-        >
-          {checked && (
-            <span
-              className="h-2 w-2 rounded-full"
-              style={{ backgroundColor: "var(--p-accent)" }}
-            />
-          )}
-        </span>
-      </span>
-    </label>
-  );
-}
-
-function RadioCardGroup({
-  id,
-  label,
-  className,
-  children,
-}: {
-  id: string;
-  label: string;
-  className: string;
-  children: ReactNode;
-}) {
-  return (
-    <div>
-      <div id={`${id}-label`} className="pg-label">
-        {label}
-      </div>
-      <div
-        role="radiogroup"
-        aria-labelledby={`${id}-label`}
-        className={`grid gap-2.5 ${className}`}
-      >
-        {children}
-      </div>
-    </div>
-  );
-}
-
-/** Layout, palette and bar style pickers, shared by the create form and the editor. */
-function AppearancePickers({
-  idPrefix,
-  layout,
-  onLayout,
-  palette,
-  onPalette,
-  barStyle,
-  onBarStyle,
-}: {
-  idPrefix: string;
-  layout: LayoutId;
-  onLayout: (v: LayoutId) => void;
-  palette: string;
-  onPalette: (v: string) => void;
-  barStyle: BarStyleId;
-  onBarStyle: (v: BarStyleId) => void;
-}) {
-  return (
-    <div className="space-y-5">
-      <RadioCardGroup
-        id={`${idPrefix}-layout`}
-        label="Page layout"
-        className="grid-cols-2 lg:grid-cols-4"
-      >
-        {LAYOUT_THEMES.map((lt) => (
-          <RadioCard
-            key={lt.id}
-            name={`${idPrefix}-layout`}
-            value={lt.id}
-            checked={layout === lt.id}
-            onSelect={() => onLayout(lt.id)}
-            label={lt.label}
-            description={lt.summary}
-            preview={<LayoutSchematic id={lt.id} />}
-          />
-        ))}
-      </RadioCardGroup>
-      <RadioCardGroup
-        id={`${idPrefix}-palette`}
-        label="Color palette"
-        className="grid-cols-2 lg:grid-cols-4"
-      >
-        {COLOR_THEMES.map((ct) => (
-          <RadioCard
-            key={ct.id}
-            name={`${idPrefix}-palette`}
-            value={ct.id}
-            checked={palette === ct.id}
-            onSelect={() => onPalette(ct.id)}
-            label={ct.label}
-            description={ct.description}
-            preview={<PalettePreview id={ct.id} />}
-          />
-        ))}
-      </RadioCardGroup>
-      <RadioCardGroup
-        id={`${idPrefix}-bars`}
-        label="Uptime bar style"
-        className="grid-cols-1 sm:grid-cols-3"
-      >
-        {BAR_STYLES.map((bs) => (
-          <RadioCard
-            key={bs.id}
-            name={`${idPrefix}-bars`}
-            value={bs.id}
-            checked={barStyle === bs.id}
-            onSelect={() => onBarStyle(bs.id)}
-            label={bs.label}
-            description={bs.summary}
-            preview={
-              <span
-                className="flex h-[44px] items-center rounded-[4px] border px-2.5"
-                style={{ ...lineBorder, backgroundColor: "var(--p-surface)" }}
-              >
-                <BarStylePreview style={bs.id} />
-              </span>
-            }
-          />
-        ))}
-      </RadioCardGroup>
-    </div>
-  );
-}
 
 function RangeAndPrecisionFields({
   idPrefix,
@@ -532,7 +161,7 @@ function RangeAndPrecisionFields({
   onPrecision: (v: number) => void;
 }) {
   return (
-    <>
+    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
       <div>
         <label htmlFor={`${idPrefix}-bar-days`} className="pg-label">
           History range
@@ -567,128 +196,57 @@ function RangeAndPrecisionFields({
           ))}
         </select>
       </div>
-    </>
-  );
-}
-
-function FormSection({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description?: string;
-  children: ReactNode;
-}) {
-  return (
-    <section
-      className="space-y-4 border-t pt-5 first:border-t-0 first:pt-0"
-      style={lineBorder}
-    >
-      <div>
-        <h3 className="text-[15px] font-medium">{title}</h3>
-        {description && (
-          <p className="mt-0.5 text-[14px]" style={muted}>
-            {description}
-          </p>
-        )}
-      </div>
-      {children}
-    </section>
-  );
-}
-
-function InlineError({ children }: { children: ReactNode }) {
-  return (
-    <p role="alert" className="text-[14px]" style={{ color: "var(--st-down)" }}>
-      {children}
-    </p>
-  );
-}
-
-/** A read-only snippet (code or URL) with a copy button. */
-function SnippetField({ id, label, value }: { id: string; label: string; value: string }) {
-  return (
-    <div>
-      <div id={id} className="pg-label">
-        {label}
-      </div>
-      <div
-        className="flex items-start gap-1 rounded-[4px] border pl-3"
-        style={{ ...lineBorder, backgroundColor: "var(--p-bg)" }}
-      >
-        <code
-          aria-labelledby={id}
-          className="min-w-0 flex-1 whitespace-pre-wrap break-all py-2.5 font-mono text-[13px] leading-relaxed"
-        >
-          {value}
-        </code>
-        <CopyButton value={value} label={`Copy ${label.toLowerCase()}`} />
-      </div>
     </div>
   );
 }
 
-/** Escapes text for a double-quoted HTML attribute. */
-function htmlAttr(s: string) {
-  return s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+/** Glyph and kind for a monitor in pickers: shape per state, readable kind code. */
+function MonitorLabel({ m, name }: { m: MonitorItem | undefined; name: string }) {
+  return (
+    <span className="flex min-w-0 items-center gap-2">
+      <StatusGlyph state={uiState(m?.status, m?.paused)} size={9} />
+      <span className="min-w-0 truncate text-[13.5px] font-medium" title={name}>
+        {name}
+      </span>
+      {m && <span className="pg-chip hidden sm:inline-flex">{getMonitorTypeMeta(m.monitor_type).shortCode}</span>}
+    </span>
+  );
 }
 
-function CheckboxRow({
-  checked,
-  onChange,
-  disabled,
-  children,
-  tone,
-}: {
-  checked: boolean;
-  onChange: (v: boolean) => void;
-  disabled?: boolean;
-  children: ReactNode;
-  tone?: string;
-}) {
+function UnsavedText() {
   return (
-    <label
-      className={`flex min-h-[32px] items-center gap-2.5 text-[14px] ${disabled ? "cursor-not-allowed" : "cursor-pointer"}`}
-      style={{
-        color: disabled ? "var(--p-muted)" : (tone ?? "var(--p-ink)"),
-      }}
-    >
-      <input
-        type="checkbox"
-        checked={checked}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.checked)}
-        className="h-4 w-4 shrink-0"
-        style={checkboxStyle}
-      />
-      <span>{children}</span>
-    </label>
+    <span className="pg-state" data-state="degraded">
+      <StatusGlyph state="degraded" />
+      Unsaved changes
+    </span>
   );
 }
 
 function ListSkeleton() {
   return (
     <div className="pg-panel" aria-busy="true" aria-label="Loading status pages">
+      <div className="pg-panel__head">
+        <div className="pg-skeleton h-3.5 w-20" />
+        <div className="pg-skeleton h-3 w-32" />
+      </div>
       {[0, 1, 2].map((i) => (
-        <div
-          key={i}
-          className="flex flex-col gap-3 border-t p-5 first:border-t-0 lg:flex-row lg:items-center lg:justify-between"
-          style={lineBorder}
-        >
-          <div className="space-y-2.5">
-            <div className="pg-skeleton h-4 w-48" />
-            <div className="pg-skeleton h-3.5 w-64" />
-            <div className="flex gap-2">
-              <div className="pg-skeleton h-5 w-24" />
-              <div className="pg-skeleton h-5 w-28" />
-              <div className="pg-skeleton h-5 w-20" />
-            </div>
+        <div key={i} className="sp-row" style={i > 0 ? { borderTop: "1px solid var(--p-line)" } : undefined}>
+          <div className="sp-row__thumb">
+            <div className="pg-skeleton aspect-[16/10] w-full" />
           </div>
-          <div className="flex gap-2">
-            <div className="pg-skeleton h-9 w-24" />
-            <div className="pg-skeleton h-9 w-24" />
-            <div className="pg-skeleton h-9 w-32" />
+          <div className="sp-row__main space-y-2.5">
+            <div className="flex gap-2">
+              <div className="pg-skeleton h-4 w-44" />
+              <div className="pg-skeleton h-4 w-20" />
+            </div>
+            <div className="pg-skeleton h-3 w-40" />
+            <div className="pg-skeleton h-3 w-72 max-w-full" />
+            <div className="pg-skeleton h-3 w-56 max-w-full" />
+          </div>
+          <div className="sp-row__actions">
+            <div className="pg-skeleton h-8 w-24" />
+            <div className="pg-skeleton h-8 w-16" />
+            <div className="pg-skeleton h-8 w-9" />
           </div>
         </div>
       ))}
@@ -696,65 +254,28 @@ function ListSkeleton() {
   );
 }
 
-type WindowState = "active" | "scheduled" | "finished";
-
-function windowState(mw: MaintenanceItem, nowMs: number): WindowState {
-  const startMs = new Date(mw.starts_at).getTime();
-  const endMs = new Date(mw.ends_at).getTime();
-  if (nowMs >= startMs && nowMs <= endMs) return "active";
-  if (nowMs < startMs) return "scheduled";
-  return "finished";
-}
-
-function WindowStatePill({ state }: { state: WindowState }) {
-  const style =
-    state === "active"
-      ? {
-          color: "var(--st-info)",
-          borderColor: "var(--st-info-line)",
-          backgroundColor: "var(--st-info-bg)",
-        }
-      : state === "scheduled"
-        ? { color: "var(--p-ink)", borderColor: "var(--p-line-strong)" }
-        : { color: "var(--p-muted)", borderColor: "var(--p-line)" };
-  return (
-    <span className="pg-chip" style={style}>
-      {state === "active" && (
-        <span
-          aria-hidden="true"
-          className="h-1.5 w-1.5 rounded-full"
-          style={{ backgroundColor: "var(--st-info)" }}
-        />
-      )}
-      {state === "active"
-        ? "Active"
-        : state === "scheduled"
-          ? "Scheduled"
-          : "Finished"}
-    </span>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* Page                                                                */
-/* ------------------------------------------------------------------ */
-
-export function StatusPagesPage() {
+/** Status pages and maintenance windows: `/status-pages` and `/maintenance` (the old
+ * `/status-pages#maintenance` link redirects to maintenance). */
+export function StatusPagesPage({ view }: { view?: Tab }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const tab: Tab = location.hash === "#maintenance" ? "maintenance" : "pages";
-  const tabRefs = useRef<Record<Tab, HTMLButtonElement | null>>({
-    pages: null,
-    maintenance: null,
-  });
+  const { monitors: monitorList, groups: monitorGroups } = useMonitorData();
+  const monitors = monitorList ?? [];
+  const tab: Tab = view ?? (location.hash === "#maintenance" ? "maintenance" : "pages");
+  const tabRefs = useRef<Record<Tab, HTMLButtonElement | null>>({ pages: null, maintenance: null });
+  const editTabRefs = useRef<Record<EditTab, HTMLButtonElement | null>>({ structure: null, theme: null });
+
+  useEffect(() => {
+    if (!view && location.hash === "#maintenance") navigate("/maintenance", { replace: true });
+  }, [view, location.hash, navigate]);
 
   const [pages, setPages] = useState<StatusPageItem[]>([]);
   const [pagesLoaded, setPagesLoaded] = useState(false);
   const [pagesErr, setPagesErr] = useState<string | null>(null);
-  const [monitors, setMonitors] = useState<MonitorItem[]>([]);
-  const [monitorGroups, setMonitorGroups] = useState<MonitorGroupItem[]>([]);
+  const [subCounts, setSubCounts] = useState<Record<string, number>>({});
   const [maintenances, setMaintenances] = useState<MaintenanceItem[]>([]);
   const [mwLoaded, setMwLoaded] = useState(false);
+  const [mwLoadErr, setMwLoadErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   // Create status page state
@@ -773,16 +294,13 @@ export function StatusPagesPage() {
   const [createPassword, setCreatePassword] = useState("");
   const [createPrecision, setCreatePrecision] = useState(2);
   // Map of monitor_id -> category name on create
-  const [createMonitors, setCreateMonitors] = useState<Record<string, string>>(
-    {},
-  );
+  const [createMonitors, setCreateMonitors] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
-  // Active panel state (only one open at a time for clarity)
-  const [structurePage, setStructurePage] = useState<StatusPageItem | null>(
-    null,
-  );
+  // Editor: structure and theme drafts for one page, switched by tabs
+  const [editTab, setEditTab] = useState<EditTab>("structure");
+  const [structurePage, setStructurePage] = useState<StatusPageItem | null>(null);
   const [sections, setSections] = useState<DraftSection[]>([]);
   const [structureBaseline, setStructureBaseline] = useState("");
   const [structureLoading, setStructureLoading] = useState(false);
@@ -792,81 +310,57 @@ export function StatusPagesPage() {
 
   // Custom domain ownership check (DNS TXT record)
   const [verifyingDomainId, setVerifyingDomainId] = useState<string | null>(null);
-  const [verifyDomainErr, setVerifyDomainErr] = useState<{ id: string; message: string } | null>(
-    null,
-  );
+  const [verifyDomainErr, setVerifyDomainErr] = useState<{ id: string; message: string } | null>(null);
 
-  // Design / theme / domain customization panel state
   const [editingPage, setEditingPage] = useState<StatusPageItem | null>(null);
-  const [editTitle, setEditTitle] = useState("");
-  const [editDesc, setEditDesc] = useState("");
-  const [editDomain, setEditDomain] = useState("");
-  const [editTheme, setEditTheme] = useState("forest");
-  const [editLayoutTheme, setEditLayoutTheme] = useState<LayoutId>("classic");
-  const [editBarStyle, setEditBarStyle] = useState<BarStyleId>("bars");
-  const [editBarDays, setEditBarDays] = useState(90);
-  const [editSecCollapsible, setEditSecCollapsible] = useState(true);
-  const [editSecCollapsed, setEditSecCollapsed] = useState(false);
-  const [editAccent, setEditAccent] = useState("");
-  const [editLogo, setEditLogo] = useState("");
-  const [editFavicon, setEditFavicon] = useState("");
-  const [editFooter, setEditFooter] = useState("");
-  const [editCss, setEditCss] = useState("");
-  const [editHidePowered, setEditHidePowered] = useState(false);
-  const [editPublished, setEditPublished] = useState(true);
+  const [draft, setDraft] = useState<ThemeDraft | null>(null);
   const [editPassword, setEditPassword] = useState("");
   const [editClearPassword, setEditClearPassword] = useState(false);
-  const [editPrecision, setEditPrecision] = useState(2);
   const [editErr, setEditErr] = useState<string | null>(null);
   const [editSaved, setEditSaved] = useState(false);
   const [editSaving, setEditSaving] = useState(false);
 
-  // Subscribers panel state
+  // Subscribers and embed panels
   const [subsPage, setSubsPage] = useState<StatusPageItem | null>(null);
   const [embedPage, setEmbedPage] = useState<StatusPageItem | null>(null);
   const [subs, setSubs] = useState<SubscriberItem[]>([]);
   const [subsLoading, setSubsLoading] = useState(false);
   const [subsErr, setSubsErr] = useState<string | null>(null);
 
-  // Maintenance window form state
-  const [mwTitle, setMwTitle] = useState("");
-  const [mwDesc, setMwDesc] = useState("");
-  const [mwPageId, setMwPageId] = useState("");
-  const [mwStart, setMwStart] = useState(() =>
-    toLocalDatetimeInput(new Date(Date.now() + 15 * 60 * 1000)),
-  );
-  const [mwEnd, setMwEnd] = useState(() =>
-    toLocalDatetimeInput(new Date(Date.now() + 75 * 60 * 1000)),
-  );
-  const [mwMonitors, setMwMonitors] = useState<string[]>([]);
-  const [mwNotify, setMwNotify] = useState(true);
-  const [mwErr, setMwErr] = useState<string | null>(null);
-  const [mwSaving, setMwSaving] = useState(false);
-  const [mwNotice, setMwNotice] = useState<string | null>(null);
-
   // Confirmation dialog for destructive actions
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [confirmErr, setConfirmErr] = useState<string | null>(null);
+
+  const loadMaintenance = () => {
+    api<MaintenanceItem[]>("/api/v1/maintenance")
+      .then((list) => {
+        setMaintenances(list);
+        setMwLoadErr(null);
+      })
+      .catch((err) => setMwLoadErr(errText(err, "Could not load maintenance windows")))
+      .finally(() => setMwLoaded(true));
+  };
 
   const load = () => {
     api<StatusPageItem[]>("/api/v1/status-pages")
       .then((list) => {
         setPages(list);
         setPagesErr(null);
+        // Subscriber counts per page; a page whose list fails just shows no count.
+        Promise.allSettled(
+          list.map((p) => api<SubscriberItem[]>(`/api/v1/status-pages/${p.id}/subscribers`)),
+        ).then((results) => {
+          const counts: Record<string, number> = {};
+          results.forEach((r, i) => {
+            if (r.status === "fulfilled") counts[list[i].id] = r.value.length;
+          });
+          setSubCounts(counts);
+        });
       })
-      .catch((err) =>
-        setPagesErr(errText(err, "Could not load status pages")),
-      )
+      .catch((err) => setPagesErr(errText(err, "Could not load status pages")))
       .finally(() => setPagesLoaded(true));
-    api<MonitorItem[]>("/api/v1/monitors").then(setMonitors).catch(() => {});
-    api<MonitorGroupItem[]>("/api/v1/groups")
-      .then(setMonitorGroups)
-      .catch(() => {});
-    api<MaintenanceItem[]>("/api/v1/maintenance")
-      .then(setMaintenances)
-      .catch(() => {})
-      .finally(() => setMwLoaded(true));
+    loadMaintenance();
   };
   useEffect(load, []);
 
@@ -875,14 +369,7 @@ export function StatusPagesPage() {
   }, [createOpen]);
 
   const selectTab = (t: Tab, focus = false) => {
-    navigate(
-      {
-        pathname: location.pathname,
-        search: location.search,
-        hash: t === "maintenance" ? "#maintenance" : "",
-      },
-      { replace: true },
-    );
+    navigate(t === "maintenance" ? "/maintenance" : "/status-pages", { replace: true });
     if (focus) tabRefs.current[t]?.focus();
   };
 
@@ -899,11 +386,26 @@ export function StatusPagesPage() {
     }
   };
 
-  const groupNameById = Object.fromEntries(
-    monitorGroups.map((g) => [g.id, g.name]),
-  );
+  const selectEditTab = (t: EditTab, focus = false) => {
+    setEditTab(t);
+    if (focus) editTabRefs.current[t]?.focus();
+  };
+
+  const onEditTabKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      selectEditTab(editTab === "structure" ? "theme" : "structure", true);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      selectEditTab("structure", true);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      selectEditTab("theme", true);
+    }
+  };
+
+  const groupNameById = Object.fromEntries(monitorGroups.map((g) => [g.id, g.name]));
   const monitorById = Object.fromEntries(monitors.map((m) => [m.id, m]));
-  const pageById = Object.fromEntries(pages.map((p) => [p.id, p]));
 
   const toggleCreateMonitor = (m: MonitorItem) => {
     setCreateMonitors((prev) => {
@@ -912,16 +414,9 @@ export function StatusPagesPage() {
         delete next[m.id];
         return next;
       }
-      const defaultCat =
-        (m.group_id && groupNameById[m.group_id]) || "Core Services";
+      const defaultCat = (m.group_id && groupNameById[m.group_id]) || "Core Services";
       return { ...prev, [m.id]: defaultCat };
     });
-  };
-
-  const toggleMwMonitor = (id: string) => {
-    setMwMonitors((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-    );
   };
 
   const closeCreate = () => {
@@ -930,7 +425,7 @@ export function StatusPagesPage() {
     newPageBtnRef.current?.focus();
   };
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
     setCreating(true);
@@ -974,7 +469,7 @@ export function StatusPagesPage() {
     }
   };
 
-  // --- Structure & Monitors Editor ---
+  // --- Editor (structure and theme) ---
   const closePanels = () => {
     setStructurePage(null);
     setEditingPage(null);
@@ -982,22 +477,13 @@ export function StatusPagesPage() {
     setEmbedPage(null);
   };
 
-  const openStructure = async (p: StatusPageItem) => {
-    if (structurePage?.id === p.id) {
-      setStructurePage(null);
-      return;
-    }
-    setEditingPage(null);
-    setSubsPage(null);
-    setEmbedPage(null);
+  const loadStructure = async (p: StatusPageItem) => {
     setStructurePage(p);
     setStructureErr(null);
     setStructureSaved(false);
     setStructureLoading(true);
     try {
-      const res = await api<StatusPageStructureResponse>(
-        `/api/v1/status-pages/${p.id}/structure`,
-      );
+      const res = await api<StatusPageStructureResponse>(`/api/v1/status-pages/${p.id}/structure`);
       const loaded: DraftSection[] =
         res.sections.length === 0
           ? [
@@ -1031,10 +517,50 @@ export function StatusPagesPage() {
   };
 
   const structureDirty = JSON.stringify(sections) !== structureBaseline;
+  const themeDirty =
+    !!editingPage &&
+    !!draft &&
+    (JSON.stringify(draft) !== JSON.stringify(themeDraftFrom(editingPage)) ||
+      editPassword !== "" ||
+      editClearPassword);
+  const editorDirty = (structurePage ? structureDirty : false) || themeDirty;
 
-  const placedMonitorIds = new Set(
-    sections.flatMap((s) => s.monitors.map((m) => m.monitor_id)),
-  );
+  /** Opens the editor for a page on a tab; a second click on Edit closes it (asking first when there are unsaved changes). */
+  const openEdit = (p: StatusPageItem, to: EditTab) => {
+    if (editingPage?.id === p.id) {
+      setEditTab(to);
+      return;
+    }
+    setSubsPage(null);
+    setEmbedPage(null);
+    setEditingPage(p);
+    setDraft(themeDraftFrom(p));
+    setEditPassword("");
+    setEditClearPassword(false);
+    setEditErr(null);
+    setEditSaved(false);
+    setEditTab(to);
+    loadStructure(p);
+  };
+
+  const closeEdit = () => {
+    if (!editorDirty) {
+      setEditingPage(null);
+      setStructurePage(null);
+      return;
+    }
+    askConfirm({
+      title: "Discard unsaved changes?",
+      body: "The changes you made in this editor are not saved yet.",
+      actionLabel: "Discard changes",
+      run: async () => {
+        setEditingPage(null);
+        setStructurePage(null);
+      },
+    });
+  };
+
+  const placedMonitorIds = new Set(sections.flatMap((s) => s.monitors.map((m) => m.monitor_id)));
   const unplacedMonitors = monitors.filter((m) => !placedMonitorIds.has(m.id));
 
   const addSection = () => {
@@ -1045,8 +571,7 @@ export function StatusPagesPage() {
         key: `sec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         name: `Category ${prev.length + 1}`,
         collapsible: structurePage?.sections_collapsible_default ?? true,
-        collapsed_by_default:
-          structurePage?.sections_collapsed_default ?? false,
+        collapsed_by_default: structurePage?.sections_collapsed_default ?? false,
         monitors: [],
       },
     ]);
@@ -1054,9 +579,7 @@ export function StatusPagesPage() {
 
   const updateSection = (idx: number, patch: Partial<DraftSection>) => {
     setStructureSaved(false);
-    setSections((prev) =>
-      prev.map((s, i) => (i === idx ? { ...s, ...patch } : s)),
-    );
+    setSections((prev) => prev.map((s, i) => (i === idx ? { ...s, ...patch } : s)));
   };
 
   const moveSection = (idx: number, dir: -1 | 1) => {
@@ -1081,15 +604,7 @@ export function StatusPagesPage() {
     setStructureSaved(false);
     setSections((prev) =>
       prev.map((s, i) =>
-        i === secIdx
-          ? {
-              ...s,
-              monitors: [
-                ...s.monitors,
-                { monitor_id: monitorId, display_name: "" },
-              ],
-            }
-          : s,
+        i === secIdx ? { ...s, monitors: [...s.monitors, { monitor_id: monitorId, display_name: "" }] } : s,
       ),
     );
   };
@@ -1104,10 +619,7 @@ export function StatusPagesPage() {
               ...s,
               monitors: [
                 ...s.monitors,
-                ...unplacedMonitors.map((m) => ({
-                  monitor_id: m.id,
-                  display_name: "",
-                })),
+                ...unplacedMonitors.map((m) => ({ monitor_id: m.id, display_name: "" })),
               ],
             }
           : s,
@@ -1115,31 +627,18 @@ export function StatusPagesPage() {
     );
   };
 
-  const updateMonitorDisplayName = (
-    secIdx: number,
-    monIdx: number,
-    display_name: string,
-  ) => {
+  const updateMonitorDisplayName = (secIdx: number, monIdx: number, display_name: string) => {
     setStructureSaved(false);
     setSections((prev) =>
       prev.map((s, i) =>
         i === secIdx
-          ? {
-              ...s,
-              monitors: s.monitors.map((m, j) =>
-                j === monIdx ? { ...m, display_name } : m,
-              ),
-            }
+          ? { ...s, monitors: s.monitors.map((m, j) => (j === monIdx ? { ...m, display_name } : m)) }
           : s,
       ),
     );
   };
 
-  const moveMonitorInSection = (
-    secIdx: number,
-    monIdx: number,
-    dir: -1 | 1,
-  ) => {
+  const moveMonitorInSection = (secIdx: number, monIdx: number, dir: -1 | 1) => {
     setStructureSaved(false);
     setSections((prev) =>
       prev.map((s, i) => {
@@ -1154,26 +653,15 @@ export function StatusPagesPage() {
     );
   };
 
-  const moveMonitorToSection = (
-    fromSecIdx: number,
-    monIdx: number,
-    toSecIdx: number,
-  ) => {
+  const moveMonitorToSection = (fromSecIdx: number, monIdx: number, toSecIdx: number) => {
     if (fromSecIdx === toSecIdx) return;
     setStructureSaved(false);
     setSections((prev) => {
       const moved = prev[fromSecIdx]?.monitors[monIdx];
       if (!moved) return prev;
       return prev.map((s, i) => {
-        if (i === fromSecIdx) {
-          return {
-            ...s,
-            monitors: s.monitors.filter((_, j) => j !== monIdx),
-          };
-        }
-        if (i === toSecIdx) {
-          return { ...s, monitors: [...s.monitors, moved] };
-        }
+        if (i === fromSecIdx) return { ...s, monitors: s.monitors.filter((_, j) => j !== monIdx) };
+        if (i === toSecIdx) return { ...s, monitors: [...s.monitors, moved] };
         return s;
       });
     });
@@ -1182,40 +670,33 @@ export function StatusPagesPage() {
   const removeMonitorFromSection = (secIdx: number, monIdx: number) => {
     setStructureSaved(false);
     setSections((prev) =>
-      prev.map((s, i) =>
-        i === secIdx
-          ? { ...s, monitors: s.monitors.filter((_, j) => j !== monIdx) }
-          : s,
-      ),
+      prev.map((s, i) => (i === secIdx ? { ...s, monitors: s.monitors.filter((_, j) => j !== monIdx) } : s)),
     );
   };
 
-  const handleSaveStructure = async (e: React.FormEvent) => {
+  const handleSaveStructure = async (e: FormEvent) => {
     e.preventDefault();
     if (!structurePage) return;
     setStructureErr(null);
     setStructureSaved(false);
     setStructureSaving(true);
     try {
-      await api<StatusPageStructureResponse>(
-        `/api/v1/status-pages/${structurePage.id}/structure`,
-        {
-          method: "PUT",
-          body: JSON.stringify({
-            sections: sections.map((s, secIdx) => ({
-              name: s.name.trim() || "Services",
-              sort_order: secIdx,
-              collapsible: s.collapsible,
-              collapsed_by_default: s.collapsed_by_default,
-              monitors: s.monitors.map((m, monIdx) => ({
-                monitor_id: m.monitor_id,
-                display_name: m.display_name.trim() || null,
-                sort_order: monIdx,
-              })),
+      await api<StatusPageStructureResponse>(`/api/v1/status-pages/${structurePage.id}/structure`, {
+        method: "PUT",
+        body: JSON.stringify({
+          sections: sections.map((s, secIdx) => ({
+            name: s.name.trim() || "Services",
+            sort_order: secIdx,
+            collapsible: s.collapsible,
+            collapsed_by_default: s.collapsed_by_default,
+            monitors: s.monitors.map((m, monIdx) => ({
+              monitor_id: m.monitor_id,
+              display_name: m.display_name.trim() || null,
+              sort_order: monIdx,
             })),
-          }),
-        },
-      );
+          })),
+        }),
+      });
       setStructureBaseline(JSON.stringify(sections));
       setStructureSaved(true);
       load();
@@ -1226,74 +707,28 @@ export function StatusPagesPage() {
     }
   };
 
-  // --- Design, Themes & Domain Editor ---
-  const openEditor = (p: StatusPageItem) => {
-    if (editingPage?.id === p.id) {
-      setEditingPage(null);
-      return;
-    }
-    setStructurePage(null);
-    setSubsPage(null);
-    setEmbedPage(null);
-    setEditingPage(p);
-    setEditTitle(p.title);
-    setEditDesc(p.description ?? "");
-    setEditDomain(p.custom_domain ?? "");
-    setEditTheme(p.theme || "forest");
-    setEditLayoutTheme((p.layout_theme as LayoutId) || "classic");
-    setEditBarStyle((p.bar_style as BarStyleId) || "bars");
-    setEditBarDays(p.bar_days ?? 90);
-    setEditSecCollapsible(p.sections_collapsible_default ?? true);
-    setEditSecCollapsed(p.sections_collapsed_default ?? false);
-    setEditAccent(p.accent_color ?? "");
-    setEditLogo(p.logo_url ?? "");
-    setEditFavicon(p.favicon_url ?? "");
-    setEditFooter(p.footer_text ?? "");
-    setEditCss(p.custom_css ?? "");
-    setEditHidePowered(p.hide_powered_by);
-    setEditPublished(p.published);
-    setEditPassword("");
-    setEditClearPassword(false);
-    setEditPrecision(p.uptime_precision ?? 2);
-    setEditErr(null);
+  const setField = (patch: Partial<ThemeDraft>) => {
     setEditSaved(false);
+    setDraft((d) => (d ? { ...d, ...patch } : d));
   };
 
-  const handleSaveEdit = async (e: React.FormEvent) => {
+  const handleSaveEdit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!editingPage) return;
+    if (!editingPage || !draft) return;
     setEditErr(null);
     setEditSaved(false);
     setEditSaving(true);
     try {
-      const updated = await api<StatusPageItem>(
-        `/api/v1/status-pages/${editingPage.id}`,
-        {
-          method: "PATCH",
-          body: JSON.stringify({
-            title: editTitle,
-            description: editDesc,
-            custom_domain: editDomain,
-            theme: editTheme,
-            layout_theme: editLayoutTheme,
-            bar_style: editBarStyle,
-            bar_days: editBarDays,
-            sections_collapsible_default: editSecCollapsible,
-            sections_collapsed_default: editSecCollapsed,
-            accent_color: editAccent,
-            logo_url: editLogo,
-            favicon_url: editFavicon,
-            footer_text: editFooter,
-            custom_css: editCss,
-            hide_powered_by: editHidePowered,
-            published: editPublished,
-            password: editPassword.trim() || null,
-            clear_password: editClearPassword,
-            uptime_precision: editPrecision,
-          }),
-        },
-      );
+      const updated = await api<StatusPageItem>(`/api/v1/status-pages/${editingPage.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          ...draft,
+          password: editPassword.trim() || null,
+          clear_password: editClearPassword,
+        }),
+      });
       setEditingPage(updated);
+      setDraft(themeDraftFrom(updated));
       setEditPassword("");
       setEditClearPassword(false);
       setEditSaved(true);
@@ -1314,10 +749,9 @@ export function StatusPagesPage() {
     setSubsErr(null);
     setSubsLoading(true);
     try {
-      const list = await api<SubscriberItem[]>(
-        `/api/v1/status-pages/${p.id}/subscribers`,
-      );
+      const list = await api<SubscriberItem[]>(`/api/v1/status-pages/${p.id}/subscribers`);
       setSubs(list);
+      setSubCounts((prev) => ({ ...prev, [p.id]: list.length }));
     } catch (err) {
       setSubs([]);
       setSubsErr(errText(err, "Could not load subscribers"));
@@ -1328,27 +762,21 @@ export function StatusPagesPage() {
 
   const handleDeleteSubscriber = async (subId: string) => {
     if (!subsPage) return;
-    await api(`/api/v1/status-pages/${subsPage.id}/subscribers/${subId}`, {
-      method: "DELETE",
-    });
+    const pageId = subsPage.id;
+    await api(`/api/v1/status-pages/${pageId}/subscribers/${subId}`, { method: "DELETE" });
     setSubs((prev) => prev.filter((s) => s.id !== subId));
+    setSubCounts((prev) => ({ ...prev, [pageId]: Math.max(0, (prev[pageId] ?? 1) - 1) }));
   };
 
   const handleVerifyDomain = async (p: StatusPageItem) => {
     setVerifyDomainErr(null);
     setVerifyingDomainId(p.id);
     try {
-      const updated = await api<StatusPageItem>(
-        `/api/v1/status-pages/${p.id}/verify-domain`,
-        { method: "POST" },
-      );
+      const updated = await api<StatusPageItem>(`/api/v1/status-pages/${p.id}/verify-domain`, { method: "POST" });
       setPages((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
       setEditingPage((cur) => (cur?.id === updated.id ? updated : cur));
     } catch (err) {
-      setVerifyDomainErr({
-        id: p.id,
-        message: errText(err, "Could not verify the domain"),
-      });
+      setVerifyDomainErr({ id: p.id, message: errText(err, "Could not verify the domain") });
     } finally {
       setVerifyingDomainId(null);
     }
@@ -1359,45 +787,6 @@ export function StatusPagesPage() {
     if (editingPage?.id === id) setEditingPage(null);
     if (structurePage?.id === id) setStructurePage(null);
     if (subsPage?.id === id) setSubsPage(null);
-    load();
-  };
-
-  const handleCreateMaintenance = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setMwErr(null);
-    setMwNotice(null);
-    if (new Date(mwEnd).getTime() <= new Date(mwStart).getTime()) {
-      setMwErr("The end time must be after the start time.");
-      return;
-    }
-    setMwSaving(true);
-    try {
-      await api("/api/v1/maintenance", {
-        method: "POST",
-        body: JSON.stringify({
-          title: mwTitle,
-          description: mwDesc.trim() || null,
-          status_page_id: mwPageId || null,
-          starts_at: new Date(mwStart).toISOString(),
-          ends_at: new Date(mwEnd).toISOString(),
-          monitor_ids: mwMonitors,
-          notify_subscribers: mwNotify,
-        }),
-      });
-      setMwNotice(`Scheduled ${mwTitle}.`);
-      setMwTitle("");
-      setMwDesc("");
-      setMwMonitors([]);
-      load();
-    } catch (err) {
-      setMwErr(errText(err, "Failed to schedule maintenance"));
-    } finally {
-      setMwSaving(false);
-    }
-  };
-
-  const handleDeleteMaintenance = async (id: string) => {
-    await api(`/api/v1/maintenance/${id}`, { method: "DELETE" });
     load();
   };
 
@@ -1422,87 +811,75 @@ export function StatusPagesPage() {
   };
 
   const nowMs = Date.now();
-  const stateRank: Record<WindowState, number> = {
-    active: 0,
-    scheduled: 1,
-    finished: 2,
-  };
-  const sortedWindows = maintenances
-    .map((mw) => ({ mw, state: windowState(mw, nowMs) }))
-    .sort((a, b) => {
-      if (a.state !== b.state) return stateRank[a.state] - stateRank[b.state];
-      const ta = new Date(a.mw.starts_at).getTime();
-      const tb = new Date(b.mw.starts_at).getTime();
-      return a.state === "finished" ? tb - ta : ta - tb;
-    });
-  const activeWindowCount = sortedWindows.filter(
-    (w) => w.state !== "finished",
-  ).length;
+  const activeWindowCount = maintenances.filter((mw) => new Date(mw.ends_at).getTime() >= nowMs).length;
 
   /* ---------------- render helpers ---------------- */
 
-  const panelHeader = (
-    heading: string,
-    sub: ReactNode,
-    closeLabel: string,
-    onClose: () => void,
-  ) => (
-    <div className="flex items-start justify-between gap-3">
-      <div className="min-w-0">
-        <h3 className="pg-section-title text-[17px]">{heading}</h3>
-        <p className="mt-1 text-[14px]" style={muted}>
-          {sub}
-        </p>
+  const drawerHead = (heading: ReactNode, closeLabel: string, onClose: () => void, extra?: ReactNode) => (
+    <div className="sp-drawer__head">
+      <h3 className="pg-section-title min-w-0 text-[15px]">{heading}</h3>
+      <div className="flex items-center gap-3">
+        {extra}
+        <button type="button" onClick={onClose} aria-label={closeLabel} className="pg-icon-btn -mr-1.5">
+          <X className="h-4 w-4" />
+        </button>
       </div>
-      <button
-        type="button"
-        onClick={onClose}
-        aria-label={closeLabel}
-        className="pg-icon-btn -mr-1 shrink-0"
-      >
-        <X className="h-4 w-4" />
-      </button>
     </div>
   );
 
-  const stickyBar = (children: ReactNode) => (
-    <div
-      className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 sm:-mx-6 sm:px-6"
-      style={{ ...lineBorder, backgroundColor: "var(--p-surface)" }}
-    >
-      {children}
-    </div>
-  );
+  /** The TXT record to publish and a Verify button, for a custom domain not yet verified. */
+  const renderDomainVerification = (p: StatusPageItem, idScope: string) => {
+    const busy = verifyingDomainId === p.id;
+    const verifyError = verifyDomainErr?.id === p.id ? verifyDomainErr.message : null;
+    const idBase = `domain-${idScope}-${p.id}`;
+    return (
+      <div className="sp-callout space-y-3" data-tone="warn">
+        <p>
+          <span className="font-mono text-[12.5px]">{p.custom_domain}</span> does not show this page until you
+          prove you own it. Add this TXT record at your DNS provider, then verify. Visitors can use{" "}
+          <span className="font-mono text-[12.5px]">{`/status/${p.slug}`}</span> meanwhile.
+        </p>
+        {p.custom_domain_record_name && p.custom_domain_record_value && (
+          <div className="grid gap-3 xl:grid-cols-2">
+            <SnippetField id={`${idBase}-name`} label="TXT record name" value={p.custom_domain_record_name} />
+            <SnippetField id={`${idBase}-value`} label="TXT record value" value={p.custom_domain_record_value} />
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => handleVerifyDomain(p)}
+            disabled={busy}
+            aria-label={`Verify ${p.custom_domain}`}
+            className="pg-btn pg-btn--secondary pg-btn--compact"
+          >
+            <RotateCw aria-hidden="true" className={`h-3.5 w-3.5${busy ? " animate-spin" : ""}`} />
+            <span>{busy ? "Checking DNS..." : "Verify domain"}</span>
+          </button>
+          {verifyError && <InlineError>{verifyError}</InlineError>}
+        </div>
+      </div>
+    );
+  };
 
   const renderCreateForm = () => (
-    <form
-      id="sp-create"
-      onSubmit={handleCreate}
-      aria-labelledby="sp-create-title"
-      className="pg-panel px-4 pt-5 sm:px-6 sm:pt-6"
-    >
-      <div className="mb-6 flex items-start justify-between gap-3">
+    <form id="sp-create" onSubmit={handleCreate} aria-labelledby="sp-create-title" className="pg-panel overflow-clip">
+      <div className="sp-drawer__head">
         <div className="min-w-0">
-          <h2 id="sp-create-title" className="pg-section-title text-[18px]">
+          <h2 id="sp-create-title" className="pg-section-title text-[15px]">
             New status page
           </h2>
-          <p className="mt-1 text-[14px]" style={muted}>
-            Pick a URL, a look and the monitors to show. Everything can be
-            changed later.
+          <p className="mt-0.5 text-[13px]" style={muted}>
+            Pick a URL, a look and the monitors to show. Everything can be changed later.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={closeCreate}
-          aria-label="Close new status page form"
-          className="pg-icon-btn -mr-1 shrink-0"
-        >
+        <button type="button" onClick={closeCreate} aria-label="Close new status page form" className="pg-icon-btn -mr-1.5">
           <X className="h-4 w-4" />
         </button>
       </div>
 
-      <div className="space-y-6 pb-6">
-        <FormSection title="Basics">
+      <div className="sp-drawer__body">
+        <SettingsSection title="Name and address" description="The title visitors see and the path the page lives on.">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div>
               <label htmlFor="sp-title" className="pg-label">
@@ -1540,27 +917,28 @@ export function StatusPagesPage() {
                 aria-describedby="sp-slug-hint"
                 className="pg-input font-mono"
               />
-              <p
-                id="sp-slug-hint"
-                className="mt-1.5 break-all font-mono text-[13px]"
-                style={muted}
-              >
-                Public URL: /status/{slug || "your-slug"}
+              <p id="sp-slug-hint" className="pg-hint break-all">
+                Public URL: <span className="font-mono">/status/{slug || "your-slug"}</span>
               </p>
             </div>
-            <div className="md:col-span-2">
-              <label htmlFor="sp-desc" className="pg-label">
-                Description (optional)
-              </label>
-              <input
-                id="sp-desc"
-                type="text"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="Live availability for core services"
-                className="pg-input"
-              />
-            </div>
+          </div>
+          <div>
+            <label htmlFor="sp-desc" className="pg-label">
+              Description (optional)
+            </label>
+            <input
+              id="sp-desc"
+              type="text"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Live availability for core services"
+              className="pg-input"
+            />
+          </div>
+        </SettingsSection>
+
+        <SettingsSection title="Domain and access" description="Serve the page on your own hostname, or keep it behind a password.">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div>
               <label htmlFor="sp-domain" className="pg-label">
                 Custom domain (optional)
@@ -1574,10 +952,9 @@ export function StatusPagesPage() {
                 aria-describedby="sp-domain-hint"
                 className="pg-input font-mono"
               />
-              <p id="sp-domain-hint" className="mt-1.5 text-[13px]" style={muted}>
-                Point a CNAME record for this hostname at your Uptime server. After
-                creating the page, add the DNS TXT record it shows to verify you own
-                the domain.
+              <p id="sp-domain-hint" className="pg-hint">
+                Point a CNAME record for this hostname at your Uptime server. After creating the page, add the DNS
+                TXT record it shows to verify you own the domain.
               </p>
             </div>
             <div>
@@ -1592,190 +969,128 @@ export function StatusPagesPage() {
                 aria-describedby="sp-password-hint"
                 className="pg-input"
               />
-              <p id="sp-password-hint" className="mt-1.5 text-[13px]" style={muted}>
+              <p id="sp-password-hint" className="pg-hint">
                 Leave empty for a public page.
               </p>
             </div>
           </div>
-        </FormSection>
+        </SettingsSection>
 
-        <FormSection title="Appearance">
-          <AppearancePickers
+        <SettingsSection title="Look" description="Layout, colours and how uptime history is drawn. Previews use the palette you pick.">
+          <LayoutPicker idPrefix="sp" layout={layoutTheme} palette={theme} onLayout={setLayoutTheme} />
+          <PalettePicker idPrefix="sp" layout={layoutTheme} palette={theme} onPalette={setTheme} />
+          <BarStylePicker idPrefix="sp" barStyle={barStyle} onBarStyle={setBarStyle} />
+          <RangeAndPrecisionFields
             idPrefix="sp"
-            layout={layoutTheme}
-            onLayout={setLayoutTheme}
-            palette={theme}
-            onPalette={setTheme}
-            barStyle={barStyle}
-            onBarStyle={setBarStyle}
+            barDays={barDays}
+            onBarDays={setBarDays}
+            precision={createPrecision}
+            onPrecision={setCreatePrecision}
           />
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <RangeAndPrecisionFields
-              idPrefix="sp"
-              barDays={barDays}
-              onBarDays={setBarDays}
-              precision={createPrecision}
-              onPrecision={setCreatePrecision}
-            />
-          </div>
-        </FormSection>
+        </SettingsSection>
 
         {monitors.length > 0 && (
-          <FormSection
+          <SettingsSection
             title="Monitors and categories"
             description="Tick the monitors to show and name the category each one appears under."
           >
-            <div className="flex items-center justify-between gap-3">
-              <span className="font-mono text-[13px] tabular-nums" style={muted}>
-                {Object.keys(createMonitors).length} of {monitors.length}{" "}
-                selected
-              </span>
+            <div>
+              <div className="mb-2 text-[12.5px] tabular-nums" style={muted}>
+                <span className="pg-num">{Object.keys(createMonitors).length}</span> of{" "}
+                <span className="pg-num">{monitors.length}</span> selected
+              </div>
+              <ul
+                className="grid overflow-hidden rounded-[6px] border xl:grid-cols-2 xl:[&>li:nth-child(2)]:border-t-0"
+                style={lineBorder}
+              >
+                {monitors.map((m) => {
+                  const active = m.id in createMonitors;
+                  return (
+                    <li
+                      key={m.id}
+                      className="flex min-h-[44px] flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t px-3 py-1 first:border-t-0 xl:odd:border-r"
+                      style={{ ...lineBorder, backgroundColor: active ? "var(--p-active)" : undefined }}
+                    >
+                      <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 py-1.5">
+                        <input
+                          type="checkbox"
+                          checked={active}
+                          onChange={() => toggleCreateMonitor(m)}
+                          className="pg-check shrink-0"
+                        />
+                        <MonitorLabel m={m} name={m.name} />
+                      </label>
+                      {active && (
+                        <input
+                          type="text"
+                          aria-label={`Category for ${m.name}`}
+                          value={createMonitors[m.id]}
+                          onChange={(e) => setCreateMonitors((prev) => ({ ...prev, [m.id]: e.target.value }))}
+                          placeholder="Category"
+                          className="pg-input w-full text-[13px] sm:w-[200px]"
+                        />
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
             </div>
-            <ul className="grid grid-cols-1 gap-2 md:grid-cols-2">
-              {monitors.map((m) => {
-                const active = m.id in createMonitors;
-                return (
-                  <li
-                    key={m.id}
-                    className="flex min-h-[48px] flex-wrap items-center justify-between gap-2 rounded-[4px] border px-3 py-1.5"
-                    style={{
-                      borderColor: active
-                        ? "var(--p-line-strong)"
-                        : "var(--p-line)",
-                      backgroundColor: active
-                        ? "var(--p-active)"
-                        : "var(--p-bg)",
-                    }}
-                  >
-                    <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 py-1.5 text-[14px]">
-                      <input
-                        type="checkbox"
-                        checked={active}
-                        onChange={() => toggleCreateMonitor(m)}
-                        className="h-4 w-4 shrink-0"
-                        style={checkboxStyle}
-                      />
-                      <span
-                        aria-hidden="true"
-                        className="h-2 w-2 shrink-0 rounded-full"
-                        style={{ backgroundColor: statusDotColor(m.status) }}
-                      />
-                      <span
-                        className="truncate"
-                        style={{
-                          color: active ? "var(--p-ink)" : "var(--p-muted)",
-                        }}
-                      >
-                        {m.name}
-                      </span>
-                    </label>
-                    {active && (
-                      <input
-                        type="text"
-                        aria-label={`Category for ${m.name}`}
-                        value={createMonitors[m.id]}
-                        onChange={(e) =>
-                          setCreateMonitors((prev) => ({
-                            ...prev,
-                            [m.id]: e.target.value,
-                          }))
-                        }
-                        placeholder="Category"
-                        className="pg-input min-h-[36px] w-full py-1.5 text-[14px] sm:w-[170px]"
-                      />
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          </FormSection>
+          </SettingsSection>
         )}
-      </div>
 
-      {stickyBar(
-        <>
-          <div className="min-w-0 flex-1">
-            {error && <InlineError>{error}</InlineError>}
-          </div>
+        <div className="sp-savebar">
+          <div className="min-w-0 flex-1">{error && <InlineError>{error}</InlineError>}</div>
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={closeCreate}
-              className="pg-btn pg-btn--secondary"
-            >
+            <button type="button" onClick={closeCreate} className="pg-btn pg-btn--secondary">
               Cancel
             </button>
-            <button
-              type="submit"
-              disabled={creating}
-              className="pg-btn pg-btn--primary"
-            >
+            <button type="submit" disabled={creating} className="pg-btn pg-btn--primary">
               <span>{creating ? "Creating..." : "Create status page"}</span>
               <ArrowGlyph />
             </button>
           </div>
-        </>,
-      )}
+        </div>
+      </div>
     </form>
   );
 
   const renderStructureEditor = (p: StatusPageItem) => (
-    <form
-      onSubmit={handleSaveStructure}
-      aria-label={`Structure and categories for /status/${p.slug}`}
-      className="space-y-5 px-4 pt-5 sm:px-6"
-    >
-      {panelHeader(
-        "Structure and categories",
-        <>
-          Choose which monitors appear on{" "}
-          <span className="font-mono text-[13px]">/status/{p.slug}</span>,
-          group them into categories and set public names.
-        </>,
-        "Close structure editor",
-        () => setStructurePage(null),
-      )}
+    <form onSubmit={handleSaveStructure} aria-label={`Structure and categories for /status/${p.slug}`}>
+      <p className="py-4 text-[13px]" style={muted}>
+        Choose which monitors appear on <span className="font-mono text-[12.5px]">/status/{p.slug}</span>, group
+        them into categories and set public names.
+        {!structureLoading && (
+          <>
+            {" "}
+            <span className="whitespace-nowrap">
+              <span className="pg-num">{sections.length}</span> {sections.length === 1 ? "category" : "categories"},{" "}
+              <span className="pg-num">{placedMonitorIds.size}</span> of <span className="pg-num">{monitors.length}</span>{" "}
+              monitors placed.
+            </span>
+          </>
+        )}
+      </p>
 
       {structureLoading ? (
-        <div className="space-y-3 pb-6" aria-busy="true">
+        <div className="space-y-3 pb-5" aria-busy="true">
           {[0, 1].map((i) => (
-            <div
-              key={i}
-              className="space-y-3 rounded-[6px] border p-4"
-              style={lineBorder}
-            >
-              <div className="pg-skeleton h-10 w-full max-w-sm" />
-              <div className="pg-skeleton h-9 w-full" />
-              <div className="pg-skeleton h-9 w-full" />
+            <div key={i} className="sp-cat space-y-2.5 p-3">
+              <div className="pg-skeleton h-9 w-full max-w-sm" />
+              <div className="pg-skeleton h-8 w-full" />
+              <div className="pg-skeleton h-8 w-full" />
             </div>
           ))}
         </div>
       ) : (
-        <>
-          <p className="font-mono text-[13px] tabular-nums" style={muted}>
-            {sections.length} {sections.length === 1 ? "category" : "categories"}
-            {" · "}
-            {placedMonitorIds.size} of {monitors.length} monitors placed
-          </p>
-
-          <ol className="space-y-4">
+        <div className="space-y-3 pb-5">
+          <ol className="space-y-3">
             {sections.map((sec, secIdx) => {
               const secLabel = sec.name || `Category ${secIdx + 1}`;
               return (
-                <li
-                  key={sec.key}
-                  className="rounded-[6px] border"
-                  style={{
-                    borderColor: "var(--p-line-strong)",
-                    backgroundColor: "var(--p-bg)",
-                  }}
-                >
-                  <div className="flex flex-col gap-3 p-4 md:flex-row md:items-end">
+                <li key={sec.key} className="sp-cat">
+                  <div className="flex flex-col gap-3 p-3 md:flex-row md:items-end">
                     <div className="min-w-0 flex-1">
-                      <label
-                        htmlFor={`sec-name-${sec.key}`}
-                        className="pg-label"
-                      >
+                      <label htmlFor={`sec-name-${sec.key}`} className="pg-label">
                         Category {secIdx + 1} name
                       </label>
                       <input
@@ -1783,23 +1098,19 @@ export function StatusPagesPage() {
                         type="text"
                         required
                         value={sec.name}
-                        onChange={(e) =>
-                          updateSection(secIdx, { name: e.target.value })
-                        }
+                        onChange={(e) => updateSection(secIdx, { name: e.target.value })}
                         placeholder="Web and API"
                         className="pg-input"
                       />
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-1 md:justify-start">
-                      <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
+                      <div className="flex flex-wrap items-center gap-x-5 gap-y-0">
                         <CheckboxRow
                           checked={sec.collapsible}
                           onChange={(v) =>
                             updateSection(secIdx, {
                               collapsible: v,
-                              collapsed_by_default: v
-                                ? sec.collapsed_by_default
-                                : false,
+                              collapsed_by_default: v ? sec.collapsed_by_default : false,
                             })
                           }
                         >
@@ -1808,9 +1119,7 @@ export function StatusPagesPage() {
                         <CheckboxRow
                           checked={sec.collapsed_by_default}
                           disabled={!sec.collapsible}
-                          onChange={(v) =>
-                            updateSection(secIdx, { collapsed_by_default: v })
-                          }
+                          onChange={(v) => updateSection(secIdx, { collapsed_by_default: v })}
                         >
                           Collapsed by default
                         </CheckboxRow>
@@ -1846,147 +1155,101 @@ export function StatusPagesPage() {
                     </div>
                   </div>
 
-                  <div className="border-t" style={lineBorder}>
-                    {sec.monitors.length === 0 ? (
-                      <p className="px-4 py-4 text-[14px]" style={muted}>
-                        No monitors in this category yet. Add one below.
-                      </p>
-                    ) : (
-                      <>
-                        <div
-                          aria-hidden="true"
-                          className="hidden gap-3 px-4 pt-3 text-[13px] md:grid md:grid-cols-[minmax(0,1fr)_220px_160px_132px]"
-                          style={muted}
-                        >
-                          <span>Monitor</span>
-                          <span>Public name</span>
-                          <span>{sections.length > 1 ? "Category" : ""}</span>
-                          <span className="text-right">Order</span>
-                        </div>
-                        <ul>
-                          {sec.monitors.map((entry, monIdx) => {
-                            const m = monitorById[entry.monitor_id];
-                            const name = m?.name ?? entry.monitor_id;
-                            return (
-                              <li
-                                key={entry.monitor_id}
-                                className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-t px-4 py-3 first:border-t-0 md:grid-cols-[minmax(0,1fr)_220px_160px_132px] md:gap-3"
-                                style={lineBorder}
-                              >
-                                <div className="flex min-w-0 items-center gap-2">
-                                  <span
-                                    aria-hidden="true"
-                                    className="h-2 w-2 shrink-0 rounded-full"
-                                    style={{
-                                      backgroundColor: statusDotColor(m?.status),
-                                    }}
-                                  />
-                                  <span className="min-w-0 truncate text-[14px] font-medium">
-                                    {name}
-                                  </span>
-                                  {m && (
-                                    <span className="pg-chip hidden sm:inline-flex">
-                                      {m.monitor_type}
-                                    </span>
-                                  )}
-                                </div>
-                                <input
-                                  type="text"
-                                  aria-label={`Public name for ${name}`}
-                                  value={entry.display_name}
-                                  onChange={(e) =>
-                                    updateMonitorDisplayName(
-                                      secIdx,
-                                      monIdx,
-                                      e.target.value,
-                                    )
-                                  }
-                                  placeholder={name}
-                                  className="pg-input col-span-2 min-h-[40px] py-2 text-[14px] md:col-span-1"
-                                />
-                                {sections.length > 1 ? (
-                                  <select
-                                    aria-label={`Category for ${name}`}
-                                    value={secIdx}
-                                    onChange={(e) =>
-                                      moveMonitorToSection(
-                                        secIdx,
-                                        monIdx,
-                                        Number(e.target.value),
-                                      )
-                                    }
-                                    className="pg-select col-span-2 min-h-[40px] py-2 text-[14px] md:col-span-1"
-                                  >
-                                    {sections.map((targetSec, tIdx) => (
-                                      <option key={targetSec.key} value={tIdx}>
-                                        {targetSec.name || `Category ${tIdx + 1}`}
-                                      </option>
-                                    ))}
-                                  </select>
-                                ) : (
-                                  <span className="hidden md:block" />
-                                )}
-                                <div className="col-start-2 row-start-1 flex items-center gap-1 md:col-start-auto md:row-start-auto md:justify-end">
-                                  <button
-                                    type="button"
-                                    disabled={monIdx === 0}
-                                    onClick={() =>
-                                      moveMonitorInSection(secIdx, monIdx, -1)
-                                    }
-                                    aria-label={`Move ${name} up`}
-                                    className="pg-icon-btn disabled:opacity-35"
-                                  >
-                                    <ArrowUp className="h-4 w-4" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={monIdx === sec.monitors.length - 1}
-                                    onClick={() =>
-                                      moveMonitorInSection(secIdx, monIdx, 1)
-                                    }
-                                    aria-label={`Move ${name} down`}
-                                    className="pg-icon-btn disabled:opacity-35"
-                                  >
-                                    <ArrowDown className="h-4 w-4" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      removeMonitorFromSection(secIdx, monIdx)
-                                    }
-                                    aria-label={`Remove ${name} from this page`}
-                                    className="pg-icon-btn"
-                                  >
-                                    <X className="h-4 w-4" />
-                                  </button>
-                                </div>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      </>
-                    )}
-                  </div>
+                  {sec.monitors.length === 0 ? (
+                    <p className="border-t px-3 py-3 text-[13px]" style={{ ...lineBorder, ...muted }}>
+                      No monitors in this category yet. Add one below.
+                    </p>
+                  ) : (
+                    <>
+                      <div
+                        aria-hidden="true"
+                        className="sp-cat__mon hidden min-h-[32px] text-[12px] font-medium min-[900px]:grid"
+                        style={muted}
+                      >
+                        <span>Monitor</span>
+                        <span>Public name</span>
+                        <span>{sections.length > 1 ? "Category" : ""}</span>
+                        <span className="text-right">Order</span>
+                      </div>
+                      <ul>
+                        {sec.monitors.map((entry, monIdx) => {
+                          const m = monitorById[entry.monitor_id];
+                          const name = m?.name ?? entry.monitor_id;
+                          return (
+                            <li key={entry.monitor_id} className="sp-cat__mon">
+                              <MonitorLabel m={m} name={name} />
+                              <input
+                                type="text"
+                                aria-label={`Public name for ${name}`}
+                                value={entry.display_name}
+                                onChange={(e) => updateMonitorDisplayName(secIdx, monIdx, e.target.value)}
+                                placeholder={name}
+                                className="pg-input col-span-2 text-[13px] min-[900px]:col-span-1"
+                              />
+                              {sections.length > 1 ? (
+                                <select
+                                  aria-label={`Category for ${name}`}
+                                  value={secIdx}
+                                  onChange={(e) => moveMonitorToSection(secIdx, monIdx, Number(e.target.value))}
+                                  className="pg-select col-span-2 text-[13px] min-[900px]:col-span-1"
+                                >
+                                  {sections.map((targetSec, tIdx) => (
+                                    <option key={targetSec.key} value={tIdx}>
+                                      {targetSec.name || `Category ${tIdx + 1}`}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <span className="hidden min-[900px]:block" />
+                              )}
+                              <div className="col-start-2 row-start-1 flex items-center gap-0.5 min-[900px]:col-start-auto min-[900px]:row-start-auto min-[900px]:justify-end">
+                                <button
+                                  type="button"
+                                  disabled={monIdx === 0}
+                                  onClick={() => moveMonitorInSection(secIdx, monIdx, -1)}
+                                  aria-label={`Move ${name} up`}
+                                  className="pg-icon-btn disabled:opacity-35"
+                                >
+                                  <ArrowUp className="h-4 w-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={monIdx === sec.monitors.length - 1}
+                                  onClick={() => moveMonitorInSection(secIdx, monIdx, 1)}
+                                  aria-label={`Move ${name} down`}
+                                  className="pg-icon-btn disabled:opacity-35"
+                                >
+                                  <ArrowDown className="h-4 w-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => removeMonitorFromSection(secIdx, monIdx)}
+                                  aria-label={`Remove ${name} from this page`}
+                                  className="pg-icon-btn"
+                                >
+                                  <X className="h-4 w-4" />
+                                </button>
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </>
+                  )}
 
                   <div
-                    className="flex flex-col gap-2 border-t px-4 py-3 sm:flex-row sm:items-center"
+                    className="flex flex-col gap-2 border-t px-3 py-2.5 sm:flex-row sm:items-center"
                     style={lineBorder}
                   >
-                    <label
-                      htmlFor={`sec-add-${sec.key}`}
-                      className="shrink-0 text-[13px] font-medium"
-                      style={muted}
-                    >
+                    <label htmlFor={`sec-add-${sec.key}`} className="shrink-0 text-[12.5px] font-medium" style={muted}>
                       Add monitor
                     </label>
                     <select
                       id={`sec-add-${sec.key}`}
                       value=""
-                      onChange={(e) =>
-                        addMonitorToSection(secIdx, e.target.value)
-                      }
+                      onChange={(e) => addMonitorToSection(secIdx, e.target.value)}
                       disabled={unplacedMonitors.length === 0}
-                      className="pg-select min-h-[40px] py-2 text-[14px] sm:max-w-[320px]"
+                      className="pg-select text-[13px] sm:max-w-[320px]"
                     >
                       <option value="">
                         {unplacedMonitors.length === 0
@@ -1995,7 +1258,7 @@ export function StatusPagesPage() {
                       </option>
                       {unplacedMonitors.map((m) => (
                         <option key={m.id} value={m.id}>
-                          {m.name} ({m.monitor_type})
+                          {m.name} ({getMonitorTypeMeta(m.monitor_type).shortCode})
                         </option>
                       ))}
                     </select>
@@ -2015,103 +1278,94 @@ export function StatusPagesPage() {
           </ol>
 
           {sections.length === 0 && !structureErr && (
-            <p className="text-[14px]" style={muted}>
+            <p className="text-[13px]" style={muted}>
               This page has no categories. Add one to start placing monitors.
             </p>
           )}
 
-          <button
-            type="button"
-            onClick={addSection}
-            className="pg-btn pg-btn--secondary"
-          >
+          <button type="button" onClick={addSection} className="pg-btn pg-btn--secondary">
             <Plus className="h-4 w-4" />
             <span>Add category</span>
           </button>
-        </>
+        </div>
       )}
 
-      {stickyBar(
-        <>
-          <div className="min-w-0 flex-1 text-[14px]">
-            {structureErr ? (
-              <InlineError>{structureErr}</InlineError>
-            ) : structureDirty ? (
-              <span
-                className="inline-flex items-center gap-2"
-                style={{ color: "var(--st-warn)" }}
-              >
-                <span
-                  aria-hidden="true"
-                  className="h-2 w-2 rounded-full"
-                  style={{ backgroundColor: "var(--st-warn)" }}
-                />
-                Unsaved changes
-              </span>
-            ) : structureSaved ? (
-              <span role="status" style={{ color: "var(--st-up)" }}>
-                Categories and monitors saved.
-              </span>
-            ) : (
-              <span style={muted}>No changes yet.</span>
-            )}
-          </div>
-          <button
-            type="submit"
-            disabled={structureSaving || structureLoading}
-            className="pg-btn pg-btn--primary"
-          >
+      <div className="sp-savebar">
+        <div className="min-w-0 flex-1 text-[13px]">
+          {structureErr ? (
+            <InlineError>{structureErr}</InlineError>
+          ) : structureDirty ? (
+            <UnsavedText />
+          ) : structureSaved ? (
+            <span role="status" className="pg-state" data-state="up">
+              <StatusGlyph state="up" />
+              Categories and monitors saved.
+            </span>
+          ) : (
+            <span style={muted}>No changes yet.</span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {structureDirty && (
+            <button
+              type="button"
+              onClick={() => {
+                setSections(JSON.parse(structureBaseline) as DraftSection[]);
+                setStructureErr(null);
+              }}
+              className="pg-btn pg-btn--secondary"
+            >
+              Discard changes
+            </button>
+          )}
+          <button type="submit" disabled={structureSaving || structureLoading} className="pg-btn pg-btn--primary">
             <span>{structureSaving ? "Saving..." : "Save structure"}</span>
             <ArrowGlyph />
           </button>
-        </>,
-      )}
+        </div>
+      </div>
     </form>
   );
 
-  const accentPreview = /^#[0-9a-f]{3,8}$/i.test(editAccent.trim())
-    ? editAccent.trim()
-    : null;
+  const renderThemeEditor = (p: StatusPageItem, d: ThemeDraft) => {
+    const accentPreview = /^#[0-9a-f]{3,8}$/i.test(d.accent_color.trim()) ? d.accent_color.trim() : null;
+    const savedDomainPending =
+      !!p.custom_domain && !p.custom_domain_verified_at && d.custom_domain === p.custom_domain;
+    return (
+      <form onSubmit={handleSaveEdit} aria-label={`Theme and settings for /status/${p.slug}`}>
+        <SettingsSection title="Layout" description="How the public page arranges its components.">
+          <LayoutPicker
+            idPrefix="ed"
+            layout={d.layout_theme}
+            palette={d.theme}
+            onLayout={(v) => setField({ layout_theme: v })}
+          />
+        </SettingsSection>
 
-  const renderThemeEditor = (p: StatusPageItem) => (
-    <form
-      onSubmit={handleSaveEdit}
-      aria-label={`Theme and settings for /status/${p.slug}`}
-      className="space-y-6 px-4 pt-5 sm:px-6"
-    >
-      {panelHeader(
-        "Theme and settings",
-        <>
-          Look, details, branding and access for{" "}
-          <span className="font-mono text-[13px]">/status/{p.slug}</span>.
-        </>,
-        "Close theme and settings",
-        () => setEditingPage(null),
-      )}
+        <SettingsSection
+          title="Palette"
+          description="Colours of the public page. They do not follow your dashboard scheme."
+        >
+          <PalettePicker
+            idPrefix="ed"
+            layout={d.layout_theme}
+            palette={d.theme}
+            onPalette={(v) => setField({ theme: v })}
+          />
+        </SettingsSection>
 
-      <FormSection title="Appearance">
-        <AppearancePickers
-          idPrefix="ed"
-          layout={editLayoutTheme}
-          onLayout={setEditLayoutTheme}
-          palette={editTheme}
-          onPalette={setEditTheme}
-          barStyle={editBarStyle}
-          onBarStyle={setEditBarStyle}
-        />
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <SettingsSection title="Uptime history" description="How daily history is drawn, how many days it covers and how exact the uptime figure is.">
+          <BarStylePicker idPrefix="ed" barStyle={d.bar_style} onBarStyle={(v) => setField({ bar_style: v })} />
           <RangeAndPrecisionFields
             idPrefix="ed"
-            barDays={editBarDays}
-            onBarDays={setEditBarDays}
-            precision={editPrecision}
-            onPrecision={setEditPrecision}
+            barDays={d.bar_days}
+            onBarDays={(v) => setField({ bar_days: v })}
+            precision={d.uptime_precision}
+            onPrecision={(v) => setField({ uptime_precision: v })}
           />
-        </div>
-      </FormSection>
+        </SettingsSection>
 
-      <FormSection title="Page details">
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <SettingsSection title="Page details" description="Text at the top and the bottom of the page.">
           <div>
             <label htmlFor="ed-title" className="pg-label">
               Title
@@ -2120,296 +1374,401 @@ export function StatusPagesPage() {
               id="ed-title"
               type="text"
               required
-              value={editTitle}
-              onChange={(e) => setEditTitle(e.target.value)}
+              value={d.title}
+              onChange={(e) => setField({ title: e.target.value })}
               className="pg-input"
             />
           </div>
           <div>
-            <label htmlFor="ed-domain" className="pg-label">
-              Custom domain
-            </label>
-            <input
-              id="ed-domain"
-              type="text"
-              value={editDomain}
-              onChange={(e) => setEditDomain(e.target.value.toLowerCase())}
-              placeholder="status.yourdomain.com"
-              aria-describedby="ed-domain-hint"
-              className="pg-input font-mono"
-            />
-            <p id="ed-domain-hint" className="mt-1.5 text-[13px]" style={muted}>
-              Point a CNAME record for this hostname at your Uptime server.
-              Leave empty to use /status/{p.slug} only. A new domain must be
-              verified with a DNS TXT record before it serves the page.
-            </p>
-          </div>
-          <div className="md:col-span-2">
             <label htmlFor="ed-desc" className="pg-label">
               Description
             </label>
             <input
               id="ed-desc"
               type="text"
-              value={editDesc}
-              onChange={(e) => setEditDesc(e.target.value)}
+              value={d.description}
+              onChange={(e) => setField({ description: e.target.value })}
               className="pg-input"
             />
           </div>
-          <div className="md:col-span-2">
+          <div>
             <label htmlFor="ed-footer" className="pg-label">
               Footer text (optional)
             </label>
             <input
               id="ed-footer"
               type="text"
-              value={editFooter}
-              onChange={(e) => setEditFooter(e.target.value)}
+              value={d.footer_text}
+              onChange={(e) => setField({ footer_text: e.target.value })}
               placeholder="© 2026 Caloptreyx Infrastructure"
               className="pg-input"
             />
           </div>
-        </div>
-      </FormSection>
+        </SettingsSection>
 
-      <FormSection title="Branding">
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <SettingsSection title="Custom domain" description="Serve the page on your own hostname as well as its /status path.">
           <div>
-            <label htmlFor="ed-accent" className="pg-label">
-              Accent color override (optional)
+            <label htmlFor="ed-domain" className="pg-label">
+              Hostname
             </label>
-            <div className="relative">
-              <input
-                id="ed-accent"
-                type="text"
-                value={editAccent}
-                onChange={(e) => setEditAccent(e.target.value)}
-                placeholder="#c6f19d"
-                className="pg-input pr-10 font-mono"
-              />
-              {accentPreview && (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute right-3 top-1/2 h-5 w-5 -translate-y-1/2 rounded-[3px] border"
-                  style={{
-                    backgroundColor: accentPreview,
-                    borderColor: "var(--p-line-strong)",
-                  }}
+            <input
+              id="ed-domain"
+              type="text"
+              value={d.custom_domain}
+              onChange={(e) => setField({ custom_domain: e.target.value.toLowerCase() })}
+              placeholder="status.yourdomain.com"
+              aria-describedby="ed-domain-hint"
+              className="pg-input font-mono md:max-w-[420px]"
+            />
+            <p id="ed-domain-hint" className="pg-hint">
+              Point a CNAME record for this hostname at your Uptime server. Leave empty to use /status/{p.slug} only.
+              A new domain must be verified with a DNS TXT record before it serves the page.
+            </p>
+          </div>
+          {p.custom_domain && p.custom_domain_verified_at && d.custom_domain === p.custom_domain && (
+            <span className="pg-state" data-state="up">
+              <StatusGlyph state="up" />
+              Verified, serving the page
+            </span>
+          )}
+          {savedDomainPending && renderDomainVerification(p, "editor")}
+        </SettingsSection>
+
+        <SettingsSection title="Branding" description="Your logo, icon and accent, plus CSS for anything else.">
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+            <div>
+              <label htmlFor="ed-accent" className="pg-label">
+                Accent color override (optional)
+              </label>
+              <div className="relative">
+                <input
+                  id="ed-accent"
+                  type="text"
+                  value={d.accent_color}
+                  onChange={(e) => setField({ accent_color: e.target.value })}
+                  placeholder="#c6f19d"
+                  className="pg-input pr-10 font-mono"
                 />
-              )}
+                {accentPreview && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute right-3 top-1/2 h-5 w-5 -translate-y-1/2 rounded-[2px] border"
+                    style={{ backgroundColor: accentPreview, borderColor: "var(--p-line-strong)" }}
+                  />
+                )}
+              </div>
+            </div>
+            <div>
+              <label htmlFor="ed-logo" className="pg-label">
+                Logo image URL (optional)
+              </label>
+              <input
+                id="ed-logo"
+                type="url"
+                value={d.logo_url}
+                onChange={(e) => setField({ logo_url: e.target.value })}
+                placeholder="https://example.com/logo.svg"
+                className="pg-input"
+              />
+            </div>
+            <div>
+              <label htmlFor="ed-favicon" className="pg-label">
+                Favicon URL (optional)
+              </label>
+              <input
+                id="ed-favicon"
+                type="url"
+                value={d.favicon_url}
+                onChange={(e) => setField({ favicon_url: e.target.value })}
+                placeholder="https://example.com/favicon.png"
+                className="pg-input"
+              />
             </div>
           </div>
           <div>
-            <label htmlFor="ed-logo" className="pg-label">
-              Logo image URL (optional)
-            </label>
-            <input
-              id="ed-logo"
-              type="url"
-              value={editLogo}
-              onChange={(e) => setEditLogo(e.target.value)}
-              placeholder="https://example.com/logo.svg"
-              className="pg-input"
-            />
-          </div>
-          <div>
-            <label htmlFor="ed-favicon" className="pg-label">
-              Favicon URL (optional)
-            </label>
-            <input
-              id="ed-favicon"
-              type="url"
-              value={editFavicon}
-              onChange={(e) => setEditFavicon(e.target.value)}
-              placeholder="https://example.com/favicon.png"
-              className="pg-input"
-            />
-          </div>
-          <div className="md:col-span-3">
             <label htmlFor="ed-css" className="pg-label">
               Custom CSS (optional)
             </label>
             <textarea
               id="ed-css"
               rows={4}
-              value={editCss}
-              onChange={(e) => setEditCss(e.target.value)}
+              value={d.custom_css}
+              onChange={(e) => setField({ custom_css: e.target.value })}
               placeholder="header { border-bottom-width: 2px; }"
               className="pg-textarea font-mono text-[13px]"
             />
           </div>
-        </div>
-        <CheckboxRow checked={editHidePowered} onChange={setEditHidePowered}>
-          Hide the &ldquo;Powered by Uptime&rdquo; credit
-        </CheckboxRow>
-      </FormSection>
-
-      <FormSection
-        title="Category defaults"
-        description="Applied to categories you add from now on."
-      >
-        <div className="flex flex-wrap gap-x-6 gap-y-1">
-          <CheckboxRow
-            checked={editSecCollapsible}
-            onChange={setEditSecCollapsible}
-          >
-            New categories are collapsible
+          <CheckboxRow checked={d.hide_powered_by} onChange={(v) => setField({ hide_powered_by: v })}>
+            Hide the &ldquo;Powered by Uptime&rdquo; credit
           </CheckboxRow>
-          <CheckboxRow checked={editSecCollapsed} onChange={setEditSecCollapsed}>
-            Start new categories collapsed
-          </CheckboxRow>
-        </div>
-      </FormSection>
+        </SettingsSection>
 
-      <FormSection
-        title="Access"
-        description={
-          !editPublished
-            ? "Unpublished: visitors see a not found page until you publish it."
-            : p.password_protected
-              ? "Visitors need a password to see this page."
-              : "Anyone with the link can see this page."
-        }
-      >
-        <CheckboxRow checked={editPublished} onChange={setEditPublished}>
-          Published
-        </CheckboxRow>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <div>
+        <SettingsSection title="Category defaults" description="Applied to categories you add from now on.">
+          <div className="flex flex-col gap-1">
+            <CheckboxRow
+              checked={d.sections_collapsible_default}
+              onChange={(v) => setField({ sections_collapsible_default: v })}
+            >
+              New categories are collapsible
+            </CheckboxRow>
+            <CheckboxRow
+              checked={d.sections_collapsed_default}
+              onChange={(v) => setField({ sections_collapsed_default: v })}
+            >
+              Start new categories collapsed
+            </CheckboxRow>
+          </div>
+        </SettingsSection>
+
+        <SettingsSection
+          title="Access"
+          description={
+            !d.published
+              ? "Unpublished: visitors see a not found page until you publish it."
+              : p.password_protected
+                ? "Visitors need a password to see this page."
+                : "Anyone with the link can see this page."
+          }
+        >
+          <CheckboxRow checked={d.published} onChange={(v) => setField({ published: v })}>
+            Published
+          </CheckboxRow>
+          <div className="md:max-w-[420px]">
             <label htmlFor="ed-password" className="pg-label">
-              {p.password_protected
-                ? "Replace access password"
-                : "Set access password"}
+              {p.password_protected ? "Replace access password" : "Set access password"}
             </label>
             <input
               id="ed-password"
               type="password"
               value={editPassword}
               onChange={(e) => {
+                setEditSaved(false);
                 setEditPassword(e.target.value);
                 if (e.target.value) setEditClearPassword(false);
               }}
               aria-describedby="ed-password-hint"
               className="pg-input"
             />
-            <p id="ed-password-hint" className="mt-1.5 text-[13px]" style={muted}>
+            <p id="ed-password-hint" className="pg-hint">
               {p.password_protected
                 ? "Leave blank to keep the current password."
                 : "At least 4 characters. Stored as an Argon2id hash."}
             </p>
           </div>
-        </div>
-        {p.password_protected && (
-          <CheckboxRow
-            checked={editClearPassword}
-            onChange={(v) => {
-              setEditClearPassword(v);
-              if (v) setEditPassword("");
-            }}
-            tone="var(--st-warn)"
-          >
-            Remove password protection
-          </CheckboxRow>
-        )}
-      </FormSection>
+          {p.password_protected && (
+            <CheckboxRow
+              checked={editClearPassword}
+              onChange={(v) => {
+                setEditSaved(false);
+                setEditClearPassword(v);
+                if (v) setEditPassword("");
+              }}
+              tone="var(--st-warn)"
+            >
+              Remove password protection
+            </CheckboxRow>
+          )}
+        </SettingsSection>
 
-      {stickyBar(
-        <>
-          <div className="min-w-0 flex-1 text-[14px]">
+        <div className="sp-savebar">
+          <div className="min-w-0 flex-1 text-[13px]">
             {editErr ? (
               <InlineError>{editErr}</InlineError>
+            ) : themeDirty ? (
+              <UnsavedText />
             ) : editSaved ? (
-              <span role="status" style={{ color: "var(--st-up)" }}>
+              <span role="status" className="pg-state" data-state="up">
+                <StatusGlyph state="up" />
                 Theme and settings saved.
               </span>
-            ) : null}
+            ) : (
+              <span style={muted}>No changes yet.</span>
+            )}
           </div>
-          <button
-            type="submit"
-            disabled={editSaving}
-            className="pg-btn pg-btn--primary"
+          <div className="flex flex-wrap items-center gap-2">
+            {themeDirty && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDraft(themeDraftFrom(p));
+                  setEditPassword("");
+                  setEditClearPassword(false);
+                  setEditErr(null);
+                }}
+                className="pg-btn pg-btn--secondary"
+              >
+                Discard changes
+              </button>
+            )}
+            <button type="submit" disabled={editSaving} className="pg-btn pg-btn--primary">
+              <span>{editSaving ? "Saving..." : "Save theme and settings"}</span>
+              <ArrowGlyph />
+            </button>
+          </div>
+        </div>
+      </form>
+    );
+  };
+
+  const renderEditor = (p: StatusPageItem) => {
+    const tabs: Array<[EditTab, string, string, boolean]> = [
+      ["structure", "Monitors and categories", "Monitors", structureDirty && !structureLoading],
+      ["theme", "Theme and settings", "Theme", themeDirty],
+    ];
+    return (
+      <>
+        {drawerHead(
+          <>
+            Edit <span className="font-normal" style={muted}>{p.title}</span>
+          </>,
+          "Close editor",
+          closeEdit,
+          <a href={`/status/${p.slug}`} target="_blank" rel="noreferrer" className="pg-link text-[13px]">
+            <span>{p.published ? "View live page" : "Preview page"}</span>
+            <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
+            <span className="sr-only">(opens in a new tab)</span>
+          </a>,
+        )}
+        <div className="sp-drawer__body">
+          <div
+            role="tablist"
+            aria-label={`Edit /status/${p.slug}`}
+            className="pg-segmented mt-3"
+            onKeyDown={onEditTabKey}
           >
-            <span>{editSaving ? "Saving..." : "Save theme and settings"}</span>
-            <ArrowGlyph />
-          </button>
-        </>,
-      )}
-    </form>
-  );
+            {tabs.map(([id, label, short, dirty]) => (
+              <button
+                key={id}
+                ref={(el) => {
+                  editTabRefs.current[id] = el;
+                }}
+                id={`sp-edit-tab-${id}`}
+                type="button"
+                role="tab"
+                aria-selected={editTab === id}
+                aria-controls={`sp-edit-panel-${id}`}
+                tabIndex={editTab === id ? 0 : -1}
+                onClick={() => selectEditTab(id)}
+                className="pg-segmented__item"
+              >
+                {id === "structure" ? (
+                  <Layers aria-hidden="true" className="h-3.5 w-3.5" />
+                ) : (
+                  <Palette aria-hidden="true" className="h-3.5 w-3.5" />
+                )}
+                <span className="hidden sm:inline">{label}</span>
+                <span className="sm:hidden">{short}</span>
+                {dirty && (
+                  <>
+                    <StatusGlyph state="degraded" size={8} />
+                    <span className="sr-only">(unsaved changes)</span>
+                  </>
+                )}
+              </button>
+            ))}
+          </div>
+          <div id={`sp-edit-panel-${editTab}`} role="tabpanel" aria-labelledby={`sp-edit-tab-${editTab}`}>
+            {editTab === "structure"
+              ? renderStructureEditor(structurePage ?? p)
+              : draft && renderThemeEditor(editingPage ?? p, draft)}
+          </div>
+        </div>
+      </>
+    );
+  };
 
   const renderSubscribers = (p: StatusPageItem) => (
-    <section
-      aria-label={`Subscribers for /status/${p.slug}`}
-      className="space-y-4 px-4 py-5 sm:px-6"
-    >
-      {panelHeader(
-        subsLoading ? "Subscribers" : `Subscribers (${subs.length})`,
-        "Email and HMAC-signed webhook subscribers get incident updates, resolutions and maintenance notices.",
+    <section aria-label={`Subscribers for /status/${p.slug}`}>
+      {drawerHead(
+        <>
+          Subscribers{" "}
+          {!subsLoading && !subsErr && <span className="pg-num font-normal" style={muted}>{subs.length}</span>}
+        </>,
         "Close subscribers",
         () => setSubsPage(null),
       )}
-      {subsLoading ? (
-        <div className="space-y-2" aria-busy="true">
-          <div className="pg-skeleton h-10 w-full" />
-          <div className="pg-skeleton h-10 w-full" />
-        </div>
-      ) : subsErr ? (
-        <InlineError>{subsErr}</InlineError>
-      ) : subs.length === 0 ? (
-        <div className="rounded-[6px] border" style={lineBorder}>
-          <EmptyState icon={Mail} title="No subscribers yet">
-            Visitors can subscribe by email or webhook from the public page.
-          </EmptyState>
-        </div>
-      ) : (
-        <ul className="rounded-[6px] border" style={lineBorder}>
-          {subs.map((s) => {
-            const target =
-              s.subscriber_type === "webhook"
-                ? s.webhook_url || "Webhook"
-                : s.email || "Email";
-            return (
-              <li
-                key={s.id}
-                className="flex items-center justify-between gap-3 border-t px-4 py-3 first:border-t-0"
-                style={lineBorder}
-              >
-                <div className="min-w-0">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span className="pg-chip">{s.subscriber_type}</span>
-                    <span className="truncate font-mono text-[14px]">
-                      {target}
-                    </span>
-                  </div>
-                  <div className="mt-1 text-[13px]" style={muted}>
-                    Subscribed {formatWhen(s.created_at)}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    askConfirm({
-                      title: "Remove subscriber?",
-                      body: (
-                        <>
-                          <span className="font-mono">{target}</span> stops
-                          getting updates from /status/{p.slug}.
-                        </>
-                      ),
-                      actionLabel: "Remove subscriber",
-                      run: () => handleDeleteSubscriber(s.id),
-                    })
-                  }
-                  aria-label={`Remove subscriber ${target}`}
-                  className="pg-icon-btn shrink-0"
+      <div className="sp-drawer__body space-y-3 pb-5 pt-1">
+        <p className="text-[13px]" style={muted}>
+          Email and HMAC-signed webhook subscribers get incident updates, resolutions and maintenance notices.
+        </p>
+        {subsLoading ? (
+          <div className="space-y-2" aria-busy="true">
+            <div className="pg-skeleton h-10 w-full" />
+            <div className="pg-skeleton h-10 w-full" />
+          </div>
+        ) : subsErr ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <InlineError>{subsErr}</InlineError>
+            <button type="button" onClick={() => openSubscribers(p)} className="pg-btn pg-btn--secondary pg-btn--compact">
+              <RotateCw aria-hidden="true" className="h-3.5 w-3.5" />
+              Try again
+            </button>
+          </div>
+        ) : subs.length === 0 ? (
+          <div className="pg-panel">
+            <EmptyState icon={Mail} title="No subscribers yet">
+              Visitors can subscribe by email or webhook from the public page.
+            </EmptyState>
+          </div>
+        ) : (
+          <ul className="pg-panel">
+            {subs.map((s) => {
+              const target = s.subscriber_type === "webhook" ? s.webhook_url || "Webhook" : s.email || "Email";
+              return (
+                <li
+                  key={s.id}
+                  className="flex min-h-[48px] items-center justify-between gap-3 border-t px-3 py-2 first:border-t-0"
+                  style={lineBorder}
                 >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="pg-chip">{s.subscriber_type === "webhook" ? "Webhook" : "Email"}</span>
+                      <span className="truncate font-mono text-[13px]" title={target}>
+                        {target}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[12.5px]" style={muted}>
+                      <span>
+                        Subscribed <span className="pg-num">{formatDateTime(s.created_at)}</span>
+                      </span>
+                      {s.verified ? (
+                        <span className="pg-state text-[12.5px]" data-state="up">
+                          <StatusGlyph state="up" size={8} />
+                          Confirmed
+                        </span>
+                      ) : (
+                        <span className="pg-state text-[12.5px]" data-state="pending">
+                          <StatusGlyph state="pending" size={8} />
+                          Not confirmed
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      askConfirm({
+                        title: "Remove subscriber?",
+                        body: (
+                          <>
+                            <span className="font-mono">{target}</span> stops getting updates from /status/{p.slug}.
+                          </>
+                        ),
+                        actionLabel: "Remove subscriber",
+                        run: () => handleDeleteSubscriber(s.id),
+                      })
+                    }
+                    aria-label={`Remove subscriber ${target}`}
+                    className="pg-icon-btn shrink-0"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
     </section>
   );
 
@@ -2427,9 +1786,7 @@ export function StatusPagesPage() {
     const base = domain ? `https://${domain}` : window.location.origin;
     const pageUrl = domain ? `${base}/` : `${base}/status/${p.slug}`;
     const badgeUrl = `${base}/status/${p.slug}/badge.svg`;
-    const summaryUrl = domain
-      ? `${base}/summary.json`
-      : `${base}/status/${p.slug}/summary.json`;
+    const summaryUrl = domain ? `${base}/summary.json` : `${base}/status/${p.slug}/summary.json`;
     const rssUrl = `${base}/status/${p.slug}/rss.xml`;
     const markdown = `[![${p.title.replace(/[[\]]/g, "")}](${badgeUrl})](${pageUrl})`;
     const html = `<a href="${htmlAttr(pageUrl)}"><img src="${htmlAttr(badgeUrl)}" alt="${htmlAttr(p.title)}" /></a>`;
@@ -2440,242 +1797,192 @@ export function StatusPagesPage() {
         : null;
     const idBase = `embed-${p.id}`;
     return (
-      <section
-        aria-label={`Embed and feeds for /status/${p.slug}`}
-        className="space-y-4 px-4 py-5 sm:px-6"
-      >
-        {panelHeader(
-          "Embed and feeds",
-          <>
+      <section aria-label={`Embed and feeds for /status/${p.slug}`}>
+        {drawerHead("Embed and feeds", "Close embed and feeds", () => setEmbedPage(null))}
+        <div className="sp-drawer__body space-y-4 pb-5 pt-1">
+          <p className="text-[13px]" style={muted}>
             Put the live status badge in a README or help center, or read the page from tools.
             {domain && (
               <>
                 {" "}
-                Links use the custom domain{" "}
-                <span className="font-mono">{domain}</span>.
+                Links use the custom domain <span className="font-mono">{domain}</span>.
               </>
             )}
-          </>,
-          "Close embed and feeds",
-          () => setEmbedPage(null),
-        )}
-        {unavailable ? (
-          <p
-            className="rounded-[4px] border px-3 py-2.5 text-[14px]"
-            style={{
-              borderColor: "var(--st-warn-line)",
-              backgroundColor: "var(--st-warn-bg)",
-              color: "var(--p-ink)",
-            }}
-          >
-            {unavailable}
           </p>
-        ) : (
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="pg-label mb-0">Preview</span>
-            <img
-              src={`/status/${p.slug}/badge.svg`}
-              alt={`Status badge for ${p.title}`}
-              className="h-5"
-            />
+          {unavailable ? (
+            <p className="sp-callout" data-tone="warn">
+              {unavailable}
+            </p>
+          ) : (
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="pg-label mb-0">Preview</span>
+              <img src={`/status/${p.slug}/badge.svg`} alt={`Status badge for ${p.title}`} className="h-5" />
+            </div>
+          )}
+          <div className="grid gap-4 xl:grid-cols-2">
+            <SnippetField id={`${idBase}-md`} label="Markdown" value={markdown} />
+            <SnippetField id={`${idBase}-html`} label="HTML" value={html} />
           </div>
-        )}
-        <div className="grid gap-4 lg:grid-cols-2">
-          <SnippetField id={`${idBase}-md`} label="Markdown" value={markdown} />
-          <SnippetField id={`${idBase}-html`} label="HTML" value={html} />
-        </div>
-        <div className="grid gap-4 lg:grid-cols-3">
-          <SnippetField id={`${idBase}-badge`} label="Badge image URL" value={badgeUrl} />
-          <SnippetField id={`${idBase}-json`} label="JSON summary URL" value={summaryUrl} />
-          <SnippetField id={`${idBase}-rss`} label="RSS feed URL" value={rssUrl} />
+          <div className="grid gap-4 xl:grid-cols-3">
+            <SnippetField id={`${idBase}-badge`} label="Badge image URL" value={badgeUrl} />
+            <SnippetField id={`${idBase}-json`} label="JSON summary URL" value={summaryUrl} />
+            <SnippetField id={`${idBase}-rss`} label="RSS feed URL" value={rssUrl} />
+          </div>
         </div>
       </section>
     );
   };
 
-  /** The TXT record to publish and a Verify button, for a custom domain not yet verified. */
-  const renderDomainVerification = (p: StatusPageItem) => {
-    const busy = verifyingDomainId === p.id;
-    const error = verifyDomainErr?.id === p.id ? verifyDomainErr.message : null;
-    const idBase = `domain-${p.id}`;
-    return (
-      <div
-        className="space-y-3 rounded-[4px] border px-3 py-3"
-        style={{
-          borderColor: "var(--st-warn-line)",
-          backgroundColor: "var(--st-warn-bg)",
-          color: "var(--p-ink)",
-        }}
-      >
-        <p className="text-[14px]">
-          <span className="font-mono">{p.custom_domain}</span> does not show this
-          page until you prove you own it. Add this TXT record at your DNS provider,
-          then verify. Visitors can use {`/status/${p.slug}`} meanwhile.
-        </p>
-        {p.custom_domain_record_name && p.custom_domain_record_value && (
-          <div className="grid gap-3 lg:grid-cols-2">
-            <SnippetField
-              id={`${idBase}-name`}
-              label="TXT record name"
-              value={p.custom_domain_record_name}
-            />
-            <SnippetField
-              id={`${idBase}-value`}
-              label="TXT record value"
-              value={p.custom_domain_record_value}
-            />
-          </div>
-        )}
-        <button
-          type="button"
-          onClick={() => handleVerifyDomain(p)}
-          disabled={busy}
-          aria-label={`Verify ${p.custom_domain}`}
-          className="pg-btn pg-btn--secondary pg-btn--compact"
-        >
-          <RotateCw aria-hidden="true" className={`h-3.5 w-3.5${busy ? " animate-spin" : ""}`} />
-          <span>{busy ? "Checking DNS…" : "Verify domain"}</span>
-        </button>
-        {error && <InlineError>{error}</InlineError>}
-      </div>
-    );
-  };
-
   const renderPageRow = (p: StatusPageItem) => {
-    const paletteMeta =
-      COLOR_THEMES.find((c) => c.id === p.theme) ?? COLOR_THEMES[0];
-    const layoutMeta =
-      LAYOUT_THEMES.find((l) => l.id === p.layout_theme) ?? LAYOUT_THEMES[0];
-    const barMeta =
-      BAR_STYLES.find((b) => b.id === p.bar_style) ?? BAR_STYLES[0];
-    const structureOpen = structurePage?.id === p.id;
+    const palette = paletteMeta(p.theme);
+    const layout = layoutMeta(p.layout_theme);
+    const bars = barMeta(p.bar_style);
     const editorOpen = editingPage?.id === p.id;
     const subsOpen = subsPage?.id === p.id;
     const embedOpen = embedPage?.id === p.id;
-    const expanded = structureOpen || editorOpen || subsOpen || embedOpen;
+    const expanded = editorOpen || subsOpen || embedOpen;
     const panelId = `sp-panel-${p.id}`;
     const pathLabel = `/status/${p.slug}`;
     const locked = p.password_protected;
     const domainVerified = Boolean(p.custom_domain && p.custom_domain_verified_at);
-    const activeBtn = {
-      borderColor: "var(--p-accent)",
-      color: "var(--p-accent)",
-    };
+    const subCount = subCounts[p.id];
+    const activeBtn = { borderColor: "var(--p-accent)", color: "var(--p-accent)" };
 
     return (
-      <li
-        key={p.id}
-        className="border-t first:border-t-0"
-        style={lineBorder}
-      >
-        <div
-          className="flex flex-col gap-4 p-4 sm:px-6 sm:py-5 xl:flex-row xl:items-center xl:justify-between"
-          style={
-            expanded ? { backgroundColor: "var(--p-hover)" } : undefined
-          }
-        >
-          <div className="min-w-0 flex-1 space-y-2">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-              <h3 className="text-[16px] font-medium leading-snug">
-                {p.title}
-              </h3>
-              <span
-                className="pg-chip"
-                style={p.published ? { color: "var(--p-ink)" } : undefined}
-              >
-                <span
-                  aria-hidden="true"
-                  className="h-1.5 w-1.5 rounded-full"
-                  style={{
-                    backgroundColor: p.published
-                      ? "var(--st-up)"
-                      : "var(--p-muted)",
-                  }}
-                />
-                {p.published ? "Published" : "Draft"}
-              </span>
+      <li key={p.id} className="sp-row-wrap">
+        <div className="sp-row" data-open={expanded}>
+          <a
+            href={pathLabel}
+            target="_blank"
+            rel="noreferrer"
+            tabIndex={-1}
+            aria-hidden="true"
+            className="sp-row__thumb pg-card-interactive border-0 bg-transparent"
+          >
+            <PageThumb layout={p.layout_theme} palette={p.theme} />
+          </a>
+
+          <div className="sp-row__main space-y-1.5">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+              <h3 className="text-[15px] font-medium leading-snug">{p.title}</h3>
+              {p.published ? (
+                <span className="pg-badge" data-state="up">
+                  <StatusGlyph state="up" size={8} />
+                  Published
+                </span>
+              ) : (
+                <span className="pg-badge" data-state="pending">
+                  <StatusGlyph state="pending" size={8} />
+                  Draft
+                </span>
+              )}
               {locked && (
-                <span className="pg-chip" style={{ color: "var(--st-warn)" }}>
+                <span className="pg-badge" style={{ color: "var(--p-ink)" }}>
                   <Lock aria-hidden="true" className="h-3 w-3" />
-                  Password protected
+                  Password
                 </span>
               )}
             </div>
+
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
               <a
                 href={pathLabel}
                 target="_blank"
                 rel="noreferrer"
-                className="pg-link inline-flex min-w-0 items-center gap-1.5 break-all font-mono text-[13px]"
+                className="pg-link min-w-0 break-all font-mono text-[12.5px]"
               >
                 <span>{pathLabel}</span>
-                <ExternalLink aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                <ExternalLink aria-hidden="true" className="h-3 w-3 shrink-0" />
                 <span className="sr-only">(opens in a new tab)</span>
               </a>
-              {p.custom_domain &&
-                (domainVerified ? (
-                  <span className="inline-flex min-w-0 flex-wrap items-center gap-2">
+              {p.custom_domain && (
+                <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                  {domainVerified ? (
                     <a
                       href={`https://${p.custom_domain}/`}
                       target="_blank"
                       rel="noreferrer"
-                      className="pg-link inline-flex min-w-0 items-center gap-1.5 break-all font-mono text-[13px]"
+                      className="pg-link min-w-0 break-all font-mono text-[12.5px]"
                     >
-                      <Globe aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                      <Globe aria-hidden="true" className="h-3 w-3 shrink-0" />
                       <span className="sr-only">Custom domain:</span>
                       <span>{p.custom_domain}</span>
                       <span className="sr-only">(opens in a new tab)</span>
                     </a>
-                    <span className="pg-chip" style={{ color: "var(--st-up)" }}>
+                  ) : (
+                    <span className="inline-flex min-w-0 items-center gap-1.5 break-all font-mono text-[12.5px]" style={muted}>
+                      <Globe aria-hidden="true" className="h-3 w-3 shrink-0" />
+                      <span className="sr-only">Custom domain:</span>
+                      <span>{p.custom_domain}</span>
+                    </span>
+                  )}
+                  {domainVerified ? (
+                    <span className="pg-state text-[12px]" data-state="up">
+                      <StatusGlyph state="up" size={8} />
                       Verified
                     </span>
-                  </span>
-                ) : (
-                  <span
-                    className="inline-flex min-w-0 items-center gap-1.5 break-all font-mono text-[13px]"
-                    style={muted}
-                  >
-                    <Globe aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-                    <span className="sr-only">Custom domain:</span>
-                    <span>{p.custom_domain}</span>
-                    <span className="pg-chip font-sans" style={{ color: "var(--st-warn)" }}>
+                  ) : (
+                    <span className="pg-state text-[12px]" data-state="degraded">
+                      <StatusGlyph state="degraded" size={8} />
                       Not verified
                     </span>
-                  </span>
-                ))}
+                  )}
+                </span>
+              )}
             </div>
-            {p.custom_domain && !domainVerified && renderDomainVerification(p)}
+
             {p.description && (
-              <p className="line-clamp-2 text-[14px]" style={muted}>
+              <p className="text-[13px] md:truncate" style={muted} title={p.description}>
                 {p.description}
               </p>
             )}
-            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-              <span className="pg-chip">
-                <Layers aria-hidden="true" className="h-3 w-3" />
-                {layoutMeta.label} layout
+
+            <div className="sp-facts">
+              <span>
+                <Layers aria-hidden="true" />
+                {layout.label} layout
               </span>
-              <span className="pg-chip">
+              <span>
                 <span
                   aria-hidden="true"
-                  className="h-2.5 w-2.5 rounded-[2px] border"
+                  className="h-2.5 w-3.5 rounded-[2px] border"
                   style={{
-                    backgroundColor: paletteMeta.bg,
-                    borderColor: paletteMeta.accent,
+                    background: `linear-gradient(90deg, ${palette.bg} 50%, ${palette.accent} 50%)`,
+                    borderColor: "var(--p-line-strong)",
                   }}
                 />
-                {paletteMeta.label}
+                {palette.label}
               </span>
-              <span className="pg-chip tabular-nums">
-                {barMeta.label} · {p.bar_days ?? 90}d
+              <span>
+                <ChartNoAxesColumn aria-hidden="true" />
+                <span className="sr-only">Uptime bars:</span>
+                {bars.label}, <span className="pg-num">{p.bar_days ?? 90}</span> days
               </span>
+              {subCount !== undefined && (
+                <span>
+                  <Mail aria-hidden="true" />
+                  <span>
+                    <span className="pg-num">{formatCount(subCount)}</span>{" "}
+                    {subCount === 1 ? "subscriber" : "subscribers"}
+                  </span>
+                </span>
+              )}
             </div>
+
+            {p.custom_domain && !domainVerified && !editorOpen && (
+              <details className="group pt-1">
+                <summary className="pg-link cursor-pointer list-none text-[12.5px]">
+                  Show the DNS record that verifies {p.custom_domain}
+                </summary>
+                <div className="mt-2">{renderDomainVerification(p, "row")}</div>
+              </details>
+            )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 xl:shrink-0">
+          <div className="sp-row__actions">
             <Link
               to={pathLabel}
-              className="pg-btn pg-btn--secondary pg-btn--compact max-sm:flex-1"
+              className="pg-btn pg-btn--secondary pg-btn--compact"
               aria-label={p.published ? `Open page ${pathLabel}` : `Preview unpublished page ${pathLabel}`}
             >
               {p.published ? (
@@ -2689,35 +1996,26 @@ export function StatusPagesPage() {
             </Link>
             <button
               type="button"
-              onClick={() => openStructure(p)}
-              aria-expanded={structureOpen}
-              aria-controls={structureOpen ? panelId : undefined}
-              aria-label={`Structure of ${pathLabel}`}
-              className="pg-btn pg-btn--secondary pg-btn--compact max-sm:flex-1"
-              style={structureOpen ? activeBtn : undefined}
-            >
-              <Layers aria-hidden="true" className="h-3.5 w-3.5" />
-              <span>Structure</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openEditor(p)}
+              onClick={() => (editorOpen ? closeEdit() : openEdit(p, "structure"))}
               aria-expanded={editorOpen}
               aria-controls={editorOpen ? panelId : undefined}
-              aria-label={`Theme & settings of ${pathLabel}`}
-              className="pg-btn pg-btn--secondary pg-btn--compact max-sm:flex-1"
+              aria-label={`Edit ${pathLabel}`}
+              className="pg-btn pg-btn--secondary pg-btn--compact"
               style={editorOpen ? activeBtn : undefined}
             >
-              <Palette aria-hidden="true" className="h-3.5 w-3.5" />
-              <span>Theme &amp; settings</span>
+              <Pencil aria-hidden="true" className="h-3.5 w-3.5" />
+              <span>Edit</span>
             </button>
             <Menu
               label={`More actions for ${pathLabel}`}
               triggerLabel={`More actions for ${pathLabel}`}
-              triggerClassName="pg-icon-btn"
+              triggerClassName="pg-icon-btn shrink-0"
               triggerStyle={subsOpen || embedOpen ? activeBtn : undefined}
               align="end"
               items={[
+                { heading: "Edit" },
+                { label: "Monitors and categories", icon: Layers, onSelect: () => openEdit(p, "structure") },
+                { label: "Theme and settings", icon: Palette, onSelect: () => openEdit(p, "theme") },
                 { heading: "Public endpoints" },
                 {
                   label: embedOpen ? "Hide embed and feeds" : "Embed badge and feeds",
@@ -2749,8 +2047,8 @@ export function StatusPagesPage() {
                 {
                   label: subsOpen ? "Hide subscribers" : "Subscribers",
                   icon: Mail,
-                  onSelect: () =>
-                    subsOpen ? setSubsPage(null) : openSubscribers(p),
+                  hint: subCount !== undefined ? formatCount(subCount) : undefined,
+                  onSelect: () => (subsOpen ? setSubsPage(null) : openSubscribers(p)),
                 },
                 { separator: true },
                 {
@@ -2762,9 +2060,8 @@ export function StatusPagesPage() {
                       title: "Delete status page?",
                       body: (
                         <>
-                          {p.title} at{" "}
-                          <span className="font-mono">{pathLabel}</span> stops
-                          being available to visitors. This cannot be undone.
+                          {p.title} at <span className="font-mono">{pathLabel}</span> stops being available to
+                          visitors. This cannot be undone.
                         </>
                       ),
                       actionLabel: "Delete status page",
@@ -2779,9 +2076,8 @@ export function StatusPagesPage() {
         </div>
 
         {expanded && (
-          <div id={panelId} className="border-t" style={lineBorder}>
-            {structureOpen && renderStructureEditor(p)}
-            {editorOpen && renderThemeEditor(editingPage ?? p)}
+          <div id={panelId} className="sp-drawer">
+            {editorOpen && renderEditor(p)}
             {subsOpen && renderSubscribers(p)}
             {embedOpen && renderEmbed(p)}
           </div>
@@ -2790,38 +2086,45 @@ export function StatusPagesPage() {
     );
   };
 
-  const renderPagesTab = () => (
-    <div className="space-y-4">
-      {notice && (
-        <p
-          role="status"
-          className="flex items-center justify-between gap-3 text-[14px]"
-          style={{ color: "var(--st-up)" }}
-        >
-          <span>{notice}</span>
-          <button
-            type="button"
-            onClick={() => setNotice(null)}
-            aria-label="Dismiss message"
-            className="pg-icon-btn"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </p>
-      )}
+  const pagesEmpty = pagesLoaded && !pagesErr && pages.length === 0;
+  const publishedCount = pages.filter((p) => p.published).length;
+  const lockedCount = pages.filter((p) => p.password_protected).length;
+  const newPageButton = (
+    <button
+      ref={newPageBtnRef}
+      type="button"
+      onClick={() => {
+        closePanels();
+        if (createOpen) createTitleRef.current?.focus();
+        else setCreateOpen(true);
+      }}
+      aria-expanded={createOpen}
+      aria-controls="sp-create"
+      className="pg-btn pg-btn--primary"
+    >
+      <Plus aria-hidden="true" className="h-4 w-4" />
+      <span>New status page</span>
+    </button>
+  );
+
+  const renderPagesView = () => (
+    <div className="space-y-5">
+      <PageHeader
+        title="Status pages"
+        description="Public pages that show your customers live availability for the monitors you pick."
+        actions={pagesEmpty ? undefined : newPageButton}
+      />
+
+      {notice && <Notice onDismiss={() => setNotice(null)}>{notice}</Notice>}
 
       {createOpen && renderCreateForm()}
 
       {!pagesLoaded ? (
         <ListSkeleton />
       ) : pagesErr && pages.length === 0 ? (
-        <div className="pg-panel flex flex-wrap items-center justify-between gap-3 p-5">
+        <div className="pg-panel flex flex-wrap items-center justify-between gap-3 p-4">
           <InlineError>{pagesErr}</InlineError>
-          <button
-            type="button"
-            onClick={load}
-            className="pg-btn pg-btn--secondary pg-btn--compact"
-          >
+          <button type="button" onClick={load} className="pg-btn pg-btn--secondary pg-btn--compact">
             <RotateCw aria-hidden="true" className="h-3.5 w-3.5" />
             Try again
           </button>
@@ -2833,378 +2136,53 @@ export function StatusPagesPage() {
               icon={Globe}
               title="No status pages yet"
               action={
-                <button
-                  type="button"
-                  onClick={() => setCreateOpen(true)}
-                  className="pg-btn pg-btn--primary"
-                >
+                <button type="button" onClick={() => setCreateOpen(true)} className="pg-btn pg-btn--primary">
                   <Plus aria-hidden="true" className="h-4 w-4" />
                   New status page
                 </button>
               }
             >
-              A status page shows your customers live availability for the
-              monitors you choose, on its own URL or your domain.
+              A status page shows your customers live availability for the monitors you choose, on its own URL or
+              your domain.
             </EmptyState>
           </div>
         )
       ) : (
         <>
           {pagesErr && <InlineError>{pagesErr}</InlineError>}
-          <ul className="pg-panel overflow-clip" aria-label="Status pages">
-            {pages.map(renderPageRow)}
-          </ul>
+          <section className="pg-panel overflow-clip" aria-labelledby="sp-list-title">
+            <div className="pg-panel__head">
+              <h2 id="sp-list-title" className="pg-section-title">
+                Pages <span className="pg-num ml-1 font-normal" style={muted}>{pages.length}</span>
+              </h2>
+              <span className="text-[12.5px]" style={muted}>
+                <span className="pg-num">{publishedCount}</span> published
+                {pages.length - publishedCount > 0 && (
+                  <>
+                    , <span className="pg-num">{pages.length - publishedCount}</span> draft
+                  </>
+                )}
+                {lockedCount > 0 && (
+                  <>
+                    , <span className="pg-num">{lockedCount}</span> with a password
+                  </>
+                )}
+              </span>
+            </div>
+            <ul aria-label="Status pages">{pages.map(renderPageRow)}</ul>
+          </section>
         </>
       )}
     </div>
   );
 
-  const renderMaintenanceTab = () => (
-    <div className="space-y-6">
-      <form
-        onSubmit={handleCreateMaintenance}
-        aria-labelledby="mw-form-title"
-        className="pg-panel space-y-5 p-4 sm:p-6"
-      >
-        <div>
-          <h2 id="mw-form-title" className="pg-section-title text-[18px]">
-            Schedule maintenance
-          </h2>
-          <p className="mt-1 text-[14px]" style={muted}>
-            Suppresses incidents and alerts for the selected monitors during
-            planned work, and announces the window on your status pages.
-          </p>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <div className="md:col-span-2">
-            <label htmlFor="mw-title" className="pg-label">
-              Title
-            </label>
-            <input
-              id="mw-title"
-              type="text"
-              required
-              value={mwTitle}
-              onChange={(e) => setMwTitle(e.target.value)}
-              placeholder="Database primary kernel upgrade"
-              className="pg-input"
-            />
-          </div>
-          <div>
-            <label htmlFor="mw-start" className="pg-label">
-              Starts at <span className="font-normal" style={muted}>({LOCAL_TIME_ZONE})</span>
-            </label>
-            <input
-              id="mw-start"
-              type="datetime-local"
-              required
-              value={mwStart}
-              onChange={(e) => setMwStart(e.target.value)}
-              className="pg-input font-mono tabular-nums"
-            />
-          </div>
-          <div>
-            <label htmlFor="mw-end" className="pg-label">
-              Ends at <span className="font-normal" style={muted}>({LOCAL_TIME_ZONE})</span>
-            </label>
-            <input
-              id="mw-end"
-              type="datetime-local"
-              required
-              value={mwEnd}
-              onChange={(e) => setMwEnd(e.target.value)}
-              className="pg-input font-mono tabular-nums"
-            />
-          </div>
-          <div>
-            <label htmlFor="mw-page" className="pg-label">
-              Show on status page
-            </label>
-            <select
-              id="mw-page"
-              value={mwPageId}
-              onChange={(e) => setMwPageId(e.target.value)}
-              className="pg-select"
-            >
-              <option value="">All status pages</option>
-              {pages.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.title} (/status/{p.slug})
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label htmlFor="mw-desc" className="pg-label">
-              Notes for visitors and subscribers (optional)
-            </label>
-            <input
-              id="mw-desc"
-              type="text"
-              value={mwDesc}
-              onChange={(e) => setMwDesc(e.target.value)}
-              placeholder="Expected 2-minute failover with zero data loss."
-              className="pg-input"
-            />
-          </div>
-        </div>
-
-        {monitors.length > 0 && (
-          <div>
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <div id="mw-monitors-label" className="pg-label">
-                Affected monitors
-              </div>
-              <div className="flex items-center gap-3">
-                <span className="font-mono text-[13px] tabular-nums" style={muted}>
-                  {mwMonitors.length === 0
-                    ? mwPageId
-                      ? "Monitors on this page"
-                      : "All monitors"
-                    : `${mwMonitors.length} of ${monitors.length}`}
-                </span>
-                {mwMonitors.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setMwMonitors([])}
-                    className="pg-link text-[13px]"
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-            </div>
-            <p id="mw-monitors-hint" className="mb-2.5 text-[13px]" style={muted}>
-              {mwPageId
-                ? "Leave all unselected to suppress the monitors shown on this status page."
-                : "Leave all unselected to suppress every monitor in the organization."}
-            </p>
-            <div
-              role="group"
-              aria-labelledby="mw-monitors-label"
-              aria-describedby="mw-monitors-hint"
-              className="flex flex-wrap gap-2"
-            >
-              {monitors.map((m) => {
-                const active = mwMonitors.includes(m.id);
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => toggleMwMonitor(m.id)}
-                    className={`inline-flex min-h-[40px] items-center gap-2 rounded-[4px] border px-3 text-[14px] transition-colors ${
-                      active
-                        ? ""
-                        : "hover:border-[color:var(--p-muted)] hover:text-[color:var(--p-ink)]"
-                    }`}
-                    style={{
-                      borderColor: active
-                        ? "var(--st-info-line)"
-                        : "var(--p-line-strong)",
-                      backgroundColor: active
-                        ? "var(--st-info-bg)"
-                        : "var(--p-bg)",
-                      color: active ? "var(--st-info)" : "var(--p-muted)",
-                    }}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className="h-2 w-2 rounded-full"
-                      style={{
-                        backgroundColor: active
-                          ? "var(--st-info)"
-                          : "var(--p-line-strong)",
-                      }}
-                    />
-                    {m.name}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        <CheckboxRow checked={mwNotify} onChange={setMwNotify}>
-          Email status page subscribers about this window
-        </CheckboxRow>
-
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="submit"
-            disabled={mwSaving}
-            className="pg-btn pg-btn--primary"
-          >
-            <span>{mwSaving ? "Scheduling..." : "Schedule maintenance"}</span>
-            <ArrowGlyph />
-          </button>
-          {mwErr && <InlineError>{mwErr}</InlineError>}
-          {!mwErr && mwNotice && (
-            <span
-              role="status"
-              className="text-[14px]"
-              style={{ color: "var(--st-up)" }}
-            >
-              {mwNotice}
-            </span>
-          )}
-        </div>
-      </form>
-
-      <section aria-labelledby="mw-list-title" className="pg-panel overflow-hidden">
-        <div
-          className="flex flex-wrap items-baseline justify-between gap-2 border-b px-4 py-4 sm:px-6"
-          style={lineBorder}
-        >
-          <h2 id="mw-list-title" className="pg-section-title text-[18px]">
-            Maintenance windows
-          </h2>
-          {mwLoaded && maintenances.length > 0 && (
-            <span className="font-mono text-[13px] tabular-nums" style={muted}>
-              {activeWindowCount} upcoming or active · {maintenances.length}{" "}
-              total
-            </span>
-          )}
-        </div>
-        {!mwLoaded ? (
-          <div className="space-y-3 p-5" aria-busy="true">
-            <div className="pg-skeleton h-4 w-56" />
-            <div className="pg-skeleton h-3.5 w-80 max-w-full" />
-            <div className="pg-skeleton h-4 w-48" />
-          </div>
-        ) : maintenances.length === 0 ? (
-          <EmptyState icon={CalendarClock} title="No maintenance windows">
-            Schedule one above to pause alerts during planned work and let
-            visitors know ahead of time.
-          </EmptyState>
-        ) : (
-          <ul>
-            {sortedWindows.map(({ mw, state }) => {
-              const page = mw.status_page_id
-                ? pageById[mw.status_page_id]
-                : undefined;
-              return (
-                <li
-                  key={mw.id}
-                  className="flex items-start justify-between gap-3 border-t px-4 py-4 first:border-t-0 sm:px-6"
-                  style={lineBorder}
-                >
-                  <div className="min-w-0 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className="text-[15px] font-medium"
-                        style={
-                          state === "finished" ? muted : undefined
-                        }
-                      >
-                        {mw.title}
-                      </span>
-                      <WindowStatePill state={state} />
-                    </div>
-                    <div
-                      className="font-mono text-[13px] tabular-nums"
-                      style={muted}
-                    >
-                      {formatWhen(mw.starts_at)} to {formatWhen(mw.ends_at)}
-                    </div>
-                    {mw.description && (
-                      <p className="text-[14px]" style={muted}>
-                        {mw.description}
-                      </p>
-                    )}
-                    <div className="flex flex-wrap gap-1.5 pt-0.5">
-                      <span className="pg-chip">
-                        {mw.monitor_ids.length === 0
-                          ? "All monitors"
-                          : `${mw.monitor_ids.length} monitor${mw.monitor_ids.length === 1 ? "" : "s"}`}
-                      </span>
-                      <span className="pg-chip">
-                        {mw.status_page_id
-                          ? page
-                            ? `/status/${page.slug}`
-                            : "One status page"
-                          : "All status pages"}
-                      </span>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      askConfirm({
-                        title:
-                          state === "finished"
-                            ? "Delete maintenance window?"
-                            : "Cancel maintenance window?",
-                        body: (
-                          <>
-                            {mw.title} is removed from status pages
-                            {state === "finished"
-                              ? "."
-                              : " and its monitors are no longer suppressed."}
-                          </>
-                        ),
-                        actionLabel:
-                          state === "finished"
-                            ? "Delete window"
-                            : "Cancel and delete",
-                        run: () => handleDeleteMaintenance(mw.id),
-                      })
-                    }
-                    aria-label={`Delete maintenance ${mw.title}`}
-                    className="pg-icon-btn shrink-0"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
-    </div>
-  );
-
   return (
-    <div className="pg-enter space-y-6">
-      <PageHeader
-        title="Status pages"
-        description="Public pages that show customers live availability, and maintenance windows that pause alerts during planned work."
-        actions={
-          tab === "pages" ? (
-            <button
-              ref={newPageBtnRef}
-              type="button"
-              onClick={() => {
-                closePanels();
-                if (createOpen) createTitleRef.current?.focus();
-                else setCreateOpen(true);
-              }}
-              aria-expanded={createOpen}
-              aria-controls="sp-create"
-              className="pg-btn pg-btn--primary"
-            >
-              <Plus aria-hidden="true" className="h-4 w-4" />
-              <span>New status page</span>
-            </button>
-          ) : undefined
-        }
-      />
-
-      <div
-        role="tablist"
-        aria-label="Status pages sections"
-        className="pg-segmented"
-        onKeyDown={onTabKey}
-      >
+    <div className="pg-enter space-y-4">
+      <div role="tablist" aria-label="Status pages sections" className="pg-segmented" onKeyDown={onTabKey}>
         {(
           [
             ["pages", "Status pages", pagesLoaded ? pages.length : null],
-            [
-              "maintenance",
-              "Maintenance",
-              mwLoaded ? activeWindowCount : null,
-            ],
+            ["maintenance", "Maintenance", mwLoaded ? activeWindowCount : null],
           ] as const
         ).map(([id, label, count]) => (
           <button
@@ -3223,10 +2201,7 @@ export function StatusPagesPage() {
           >
             {label}
             {count !== null && count > 0 && (
-              <span
-                className="font-mono text-[12px] tabular-nums"
-                style={muted}
-              >
+              <span className="font-mono text-[12px] tabular-nums" style={muted}>
                 {count}
               </span>
             )}
@@ -3234,12 +2209,20 @@ export function StatusPagesPage() {
         ))}
       </div>
 
-      <div
-        id={`sp-tabpanel-${tab}`}
-        role="tabpanel"
-        aria-labelledby={`sp-tab-${tab}`}
-      >
-        {tab === "pages" ? renderPagesTab() : renderMaintenanceTab()}
+      <div id={`sp-tabpanel-${tab}`} role="tabpanel" aria-labelledby={`sp-tab-${tab}`}>
+        {tab === "pages" ? (
+          renderPagesView()
+        ) : (
+          <MaintenanceView
+            pages={pages}
+            monitors={monitors}
+            maintenances={maintenances}
+            loaded={mwLoaded}
+            loadErr={mwLoadErr}
+            reload={loadMaintenance}
+            askConfirm={askConfirm}
+          />
+        )}
       </div>
 
       <Dialog
@@ -3264,12 +2247,7 @@ export function StatusPagesPage() {
           >
             Keep it
           </button>
-          <button
-            type="button"
-            onClick={runConfirm}
-            disabled={confirmBusy}
-            className="pg-btn pg-btn--danger"
-          >
+          <button type="button" onClick={runConfirm} disabled={confirmBusy} className="pg-btn pg-btn--danger">
             {confirmBusy ? "Working..." : confirmReq?.actionLabel}
           </button>
         </div>

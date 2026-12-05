@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowGlyph } from "../components/BrandMark";
 import { EmptyState } from "../components/EmptyState";
 import { PageHeader } from "../components/PageHeader";
+import { StatusGlyph, StatusText } from "../components/StatusBadge";
 import {
   type ChannelItem,
   type MonitorDetail,
@@ -12,13 +13,28 @@ import {
   api,
 } from "../lib/api";
 import { MONITOR_TYPES } from "../lib/monitor-types";
+import "../styles/monitor.css";
 
-const FAMILIES = [
+type Family = (typeof MONITOR_TYPES)[number]["category"];
+
+const FAMILIES: ReadonlyArray<readonly [Family, string]> = [
   ["Web & Synthetic", "Web and synthetic"],
   ["Network & Protocol", "Network"],
   ["Game Servers", "Game servers"],
   ["Security & Push", "Security and push"],
-] as const;
+];
+
+/** Channel kind names and logos (`public/icons`), as on the integrations page. */
+const CHANNEL_KINDS: Record<string, [string, string?]> = {
+  slack: ["Slack", "/icons/slack.svg"],
+  discord: ["Discord", "/icons/discord.svg"],
+  telegram: ["Telegram", "/icons/telegram.svg"],
+  google_chat: ["Google Chat", "/icons/google-chat.svg"],
+  ntfy: ["ntfy", "/icons/ntfy.svg"],
+  smtp: ["Email"],
+  webhook: ["Webhook"],
+  apprise: ["Apprise"],
+};
 
 const HTTP_TYPES = ["http", "http_keyword", "http_json"];
 const HOST_PORT_TYPES = [
@@ -151,7 +167,8 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
   const [groupId, setGroupId] = useState("");
   const [channels, setChannels] = useState<ChannelItem[]>([]);
   const [channelIds, setChannelIds] = useState<string[]>([]);
-  const [knownRegions, setKnownRegions] = useState<string[]>([]);
+  const [probes, setProbes] = useState<WorkerItem[]>([]);
+  const [family, setFamily] = useState<Family>("Web & Synthetic");
 
   // External status feed fields
   const [extUrl, setExtUrl] = useState(
@@ -212,7 +229,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
     api<MonitorGroupItem[]>("/api/v1/groups").then(setGroups).catch(() => {});
     api<ChannelItem[]>("/api/v1/channels").then(setChannels).catch(() => {});
     api<WorkerItem[]>("/api/v1/workers")
-      .then((ws) => setKnownRegions([...new Set(ws.map((w) => w.region))].sort()))
+      .then(setProbes)
       .catch(() => {});
   }, []);
 
@@ -619,7 +636,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
   if (editing && !saved) {
     const notFound = loadError ? /404|not found/i.test(loadError) : false;
     return (
-      <div className="pg-enter space-y-6">
+      <div className="pg-enter @container max-w-[1180px] space-y-5">
         <PageHeader eyebrow={backLink} title="Edit monitor" />
         {loadError ? (
           <section className="pg-panel" role="alert">
@@ -651,33 +668,53 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
             )}
           </section>
         ) : (
-          <div className="pg-panel space-y-4 p-6" aria-busy="true" aria-label="Loading monitor">
-            <div className="pg-skeleton h-4 w-40" />
-            <div className="pg-skeleton h-10 w-full" />
-            <div className="pg-skeleton h-10 w-full" />
-            <div className="pg-skeleton h-10 w-2/3" />
+          <div className="pg-panel" aria-busy="true" aria-label="Loading monitor">
+            {[3, 2, 4, 2].map((rows, s) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: static skeleton blocks
+              <div key={s} className="mon-form-section">
+                <div className="space-y-2">
+                  <div className="pg-skeleton h-4 w-28" />
+                  <div className="pg-skeleton h-3 w-44 max-w-full" />
+                </div>
+                <div className="grid grid-cols-1 gap-4 @lg:grid-cols-2">
+                  {Array.from({ length: rows }, (_, i) => (
+                    // biome-ignore lint/suspicious/noArrayIndexKey: static skeleton blocks
+                    <div key={i} className="space-y-2">
+                      <div className="pg-skeleton h-3 w-24" />
+                      <div className="pg-skeleton h-9 w-full" />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </div>
     );
   }
 
+  const knownRegions = [...new Set(probes.map((w) => w.region))].sort();
+  const regionChoices = [...new Set([...knownRegions, ...regionList])].sort();
+  const toggleRegion = (region: string, on: boolean) =>
+    setRegionsCsv((on ? [...regionList, region] : regionList.filter((r) => r !== region)).join(", "));
+  const familyIndex = FAMILIES.findIndex(([f]) => f === family);
+
   return (
-    <div className="pg-enter space-y-6">
+    <div className="pg-enter @container max-w-[1180px] space-y-5">
       <PageHeader
         eyebrow={backLink}
         title={editing ? "Edit monitor" : "Add monitor"}
         description={
           editing
             ? "Change the target, schedule or alerting. Probes pick up the new settings right away."
-            : "Choose what to check, point it at a target and set how often probes run it. Connected probes pick up the new monitor right away."
+            : "Pick a check type, point it at a target and choose how often probes run it. Connected probes pick up the new monitor right away."
         }
       />
 
       <form
         onSubmit={handleSubmit}
         noValidate
-        className="pg-panel overflow-hidden"
+        className="pg-panel"
         onInput={(e) => {
           const id = (e.target as HTMLElement).id;
           if (id && fieldErrors[id]) {
@@ -685,80 +722,12 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
           }
         }}
       >
-        {/* Check type (fixed once the monitor exists) */}
-        {!editing && (
-        <fieldset className="px-5 py-6 sm:px-6">
-          <legend className="sr-only">Check type</legend>
-          <h2 className="pg-section-title" aria-hidden="true">
-            Check type
-          </h2>
-          <p className="mt-1 text-[14px]" style={{ color: "var(--p-muted)" }}>
-            17 check types in four families. The fields below change with your choice.
-          </p>
-          <div className="mt-5 space-y-5">
-            {FAMILIES.map(([family, familyLabel]) => (
-              <div key={family} role="group" aria-labelledby={`family-${family}`}>
-                <h3
-                  id={`family-${family}`}
-                  className="mb-2 text-[13px] font-medium"
-                  style={{ color: "var(--p-muted)" }}
-                >
-                  {familyLabel}
-                </h3>
-                <div className="grid grid-cols-2 gap-2 lg:grid-cols-3 xl:grid-cols-4">
-                  {MONITOR_TYPES.filter((t) => t.category === family).map((t) => {
-                    const active = selectedType === t.type;
-                    return (
-                      <label
-                        key={t.type}
-                        className="relative flex cursor-pointer flex-col rounded-[var(--r-md)] border p-3 transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-[var(--p-action)] sm:p-3.5"
-                        style={{
-                          borderColor: active ? "var(--p-accent)" : "var(--p-line)",
-                          backgroundColor: active ? "var(--p-active)" : "var(--p-bg)",
-                        }}
-                      >
-                        <input
-                          type="radio"
-                          name="monitor_type"
-                          value={t.type}
-                          checked={active}
-                          onChange={() => selectType(t.type)}
-                          className="sr-only"
-                          aria-describedby={`type-desc-${t.type}`}
-                        />
-                        <span className="flex items-start justify-between gap-2">
-                          <span
-                            className="text-[14px] font-medium leading-snug"
-                            style={{ color: active ? "var(--p-accent)" : "var(--p-ink)" }}
-                          >
-                            {t.label}
-                          </span>
-                          <span className="pg-chip hidden sm:inline-flex" aria-hidden="true">
-                            {t.shortCode}
-                          </span>
-                        </span>
-                        <span
-                          id={`type-desc-${t.type}`}
-                          className="mt-1.5 hidden text-[13px] leading-[1.45] sm:line-clamp-2"
-                          style={{ color: "var(--p-muted)" }}
-                        >
-                          {t.description}
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
-        </fieldset>
-        )}
-
         <FormSection
+          id="sec-basics"
           title="Basics"
           description="How the monitor shows up in lists, filters and alerts."
         >
-          <div className={`grid grid-cols-1 gap-4 ${groups.length > 0 ? "md:grid-cols-3" : "md:grid-cols-2"}`}>
+          <div className={`grid grid-cols-1 gap-4 ${groups.length > 0 ? "@xl:grid-cols-3" : "@lg:grid-cols-2"}`}>
             <Field id="mon-name" label="Monitor name" error={fieldErrors["mon-name"]}>
               <input
                 {...a11y("mon-name")}
@@ -801,21 +770,101 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
         </FormSection>
 
         <FormSection
+          id="sec-target"
           title="Target"
           description={
-            <>
-              <span className="font-medium" style={{ color: "var(--p-ink)" }}>
-                {selectedMeta.label}.
-              </span>{" "}
-              {selectedMeta.description}
-              {editing && " The check type is fixed once a monitor exists."}
-            </>
+            editing
+              ? "What the monitor checks. The check type is fixed once a monitor exists."
+              : "Pick what to check, then where it points. The fields below the list change with the check type."
           }
         >
+          {editing ? (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13.5px]">
+              <span className="font-medium">{selectedMeta.label}</span>
+              <span className="pg-chip">{selectedMeta.shortCode}</span>
+              <span style={{ color: "var(--p-muted)" }}>{selectedMeta.description}</span>
+            </div>
+          ) : (
+            <fieldset className="min-w-0">
+              <legend className="pg-label">Check type</legend>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div
+                  className="pg-segmented max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:[&>button]:justify-center"
+                  role="tablist"
+                  aria-label="Check type family"
+                >
+                  {FAMILIES.map(([f, familyLabel], i) => (
+                    <button
+                      key={f}
+                      id={`kind-family-${i}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={family === f}
+                      aria-controls="kind-panel"
+                      tabIndex={family === f ? 0 : -1}
+                      onClick={() => setFamily(f)}
+                      onKeyDown={(e) => {
+                        if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+                        e.preventDefault();
+                        const next =
+                          (i + (e.key === "ArrowRight" ? 1 : -1) + FAMILIES.length) % FAMILIES.length;
+                        setFamily(FAMILIES[next][0]);
+                        document.getElementById(`kind-family-${next}`)?.focus();
+                      }}
+                      className="pg-segmented__item"
+                    >
+                      {familyLabel}
+                      <span className="pg-num text-[11.5px]" style={{ color: "var(--p-muted)" }}>
+                        {MONITOR_TYPES.filter((t) => t.category === f).length}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                {selectedMeta.category !== family && (
+                  <span className="text-[12.5px]" style={{ color: "var(--p-muted)" }}>
+                    Selected: <span style={{ color: "var(--p-ink)" }}>{selectedMeta.label}</span>
+                  </span>
+                )}
+              </div>
+              <div
+                id="kind-panel"
+                role="tabpanel"
+                aria-labelledby={`kind-family-${familyIndex}`}
+                className="mon-kinds mt-2"
+              >
+                {MONITOR_TYPES.filter((t) => t.category === family).map((t) => (
+                  <label key={t.type} className="mon-kind">
+                    <input
+                      type="radio"
+                      name="monitor_type"
+                      value={t.type}
+                      checked={selectedType === t.type}
+                      onChange={() => selectType(t.type)}
+                      className="sr-only"
+                      aria-describedby={`type-desc-${t.type}`}
+                    />
+                    <span className="mon-kind__dot" aria-hidden="true" />
+                    <span className="text-[13.5px] font-medium leading-snug">{t.label}</span>
+                    <span className="pg-chip" aria-hidden="true">
+                      {t.shortCode}
+                    </span>
+                    <span id={`type-desc-${t.type}`} className="mon-kind__desc">
+                      {t.description}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          )}
+
+          <div
+            className={`space-y-4 ${editing ? "" : "border-t pt-5"}`}
+            style={{ borderColor: "var(--p-line)" }}
+          >
           {/* HTTP / Keyword / JSON */}
           {HTTP_TYPES.includes(selectedType) && (
             <>
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+              <div className="grid grid-cols-1 gap-4 @lg:grid-cols-4">
                 <Field id="http-method" label="Method">
                   <select
                     id="http-method"
@@ -832,7 +881,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
                   id="http-url"
                   label="URL"
                   error={fieldErrors["http-url"]}
-                  className="md:col-span-3"
+                  className="@lg:col-span-3"
                 >
                   <input
                     {...a11y("http-url")}
@@ -846,7 +895,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
                 </Field>
               </div>
 
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+              <div className="grid grid-cols-1 gap-4 @lg:grid-cols-3">
                 <Field
                   id="http-statuses"
                   label="Expected status codes"
@@ -860,26 +909,6 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
                     className="pg-input font-mono"
                   />
                 </Field>
-                <Field
-                  id="http-tls-days"
-                  label="Certificate warning, days"
-                  hint="Optional. Leave blank to skip."
-                >
-                  <input
-                    {...a11y("http-tls-days", true)}
-                    type="number"
-                    value={checkTlsDays}
-                    onChange={(e) => setCheckTlsDays(e.target.value)}
-                    className="pg-input font-mono"
-                  />
-                </Field>
-                <CheckboxField
-                  checked={verifyTls}
-                  onChange={setVerifyTls}
-                  label="Verify TLS certificate"
-                />
-              </div>
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                 <Field
                   id="http-degraded"
                   label="Degraded above, ms"
@@ -897,15 +926,34 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
                     className="pg-input font-mono"
                   />
                 </Field>
+                <Field
+                  id="http-tls-days"
+                  label="Certificate warning, days"
+                  hint="Optional. Leave blank to skip."
+                >
+                  <input
+                    {...a11y("http-tls-days", true)}
+                    type="number"
+                    value={checkTlsDays}
+                    onChange={(e) => setCheckTlsDays(e.target.value)}
+                    className="pg-input font-mono"
+                  />
+                </Field>
               </div>
+              <CheckboxField
+                checked={verifyTls}
+                onChange={setVerifyTls}
+                label="Verify TLS certificate"
+                inline
+              />
 
               {selectedType === "http_keyword" && (
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                <div className="grid grid-cols-1 gap-4 @lg:grid-cols-3">
                   <Field
                     id="http-keyword"
                     label="Keyword to match"
                     error={fieldErrors["http-keyword"]}
-                    className="md:col-span-2"
+                    className="@lg:col-span-2"
                   >
                     <input
                       {...a11y("http-keyword")}
@@ -926,7 +974,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
               )}
 
               {selectedType === "http_json" && (
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                <div className="grid grid-cols-1 gap-4 @lg:grid-cols-3">
                   <Field id="json-path" label="JSON dot-path" error={fieldErrors["json-path"]}>
                     <input
                       {...a11y("json-path")}
@@ -991,7 +1039,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
           {selectedType === "http_synthetic" && (
             <>
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <p className="text-[14px]" style={{ color: "var(--p-muted)" }}>
+                <p className="text-[13.5px]" style={{ color: "var(--p-muted)" }}>
                   Steps run in order. Use extracted values in later steps as{" "}
                   <code className="pg-chip">{"{{name}}"}</code>.
                 </p>
@@ -1007,12 +1055,12 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
                 </button>
               </div>
 
-              <ol className="space-y-3">
+              <ol className="overflow-hidden rounded-[var(--r-md)] border" style={{ borderColor: "var(--p-line)" }}>
                 {steps.map((step, i) => (
                   <li
                     // biome-ignore lint/suspicious/noArrayIndexKey: steps have no stable id
                     key={i}
-                    className="space-y-3 rounded-[var(--r-md)] border p-4"
+                    className="space-y-3 border-t p-4 first:border-t-0"
                     style={{ borderColor: "var(--p-line)", backgroundColor: "var(--p-bg)" }}
                   >
                     <div className="flex items-end justify-between gap-2">
@@ -1038,7 +1086,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
                       )}
                     </div>
 
-                    <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
+                    <div className="grid grid-cols-1 gap-3 @lg:grid-cols-4">
                       <Field id={`step-method-${i}`} label="Method">
                         <select
                           id={`step-method-${i}`}
@@ -1055,7 +1103,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
                         id={`step-url-${i}`}
                         label="Request URL"
                         error={fieldErrors[`step-url-${i}`]}
-                        className="md:col-span-3"
+                        className="@lg:col-span-3"
                       >
                         <input
                           {...a11y(`step-url-${i}`)}
@@ -1069,7 +1117,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
                       </Field>
                     </div>
 
-                    <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                    <div className="grid grid-cols-1 gap-3 @lg:grid-cols-3">
                       <Field id={`step-var-${i}`} label="Save value as">
                         <input
                           id={`step-var-${i}`}
@@ -1111,12 +1159,12 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
 
           {/* Host and port based checks */}
           {HOST_PORT_TYPES.includes(selectedType) && (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 @lg:grid-cols-3">
               <Field
                 id="net-host"
                 label="Hostname or IP address"
                 error={fieldErrors["net-host"]}
-                className="md:col-span-2"
+                className="@lg:col-span-2"
               >
                 <input
                   {...a11y("net-host")}
@@ -1175,7 +1223,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
                     id="udp-payload"
                     label="Payload"
                     hint="UTF-8 text, or hex as hex:deadbeef."
-                    className="md:col-span-2"
+                    className="@lg:col-span-2"
                   >
                     <input
                       {...a11y("udp-payload", true)}
@@ -1231,7 +1279,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
                   id="game-motd"
                   label={selectedType === "fivem" ? "Expected server name" : "Expected MOTD"}
                   hint="Optional substring. The check fails when it is missing."
-                  className={selectedType === "fivem" ? "md:col-span-2" : "md:col-span-3"}
+                  className={selectedType === "fivem" ? "@lg:col-span-2" : "@lg:col-span-3"}
                 >
                   <input
                     {...a11y("game-motd", true)}
@@ -1252,7 +1300,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
                   id="game-map"
                   label="Expected map"
                   hint="Optional substring."
-                  className="md:col-span-3"
+                  className="@lg:col-span-3"
                 >
                   <input
                     {...a11y("game-map", true)}
@@ -1268,7 +1316,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
           )}
 
           {selectedType === "icmp" && (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 @lg:grid-cols-2">
               <Field id="icmp-host" label="Hostname or IP address" error={fieldErrors["icmp-host"]}>
                 <input
                   {...a11y("icmp-host")}
@@ -1300,7 +1348,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
           )}
 
           {selectedType === "grpc" && (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 @lg:grid-cols-2">
               <Field id="grpc-ep" label="gRPC endpoint" error={fieldErrors["grpc-ep"]}>
                 <input
                   {...a11y("grpc-ep")}
@@ -1330,12 +1378,12 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
           )}
 
           {selectedType === "dns" && (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+            <div className="grid grid-cols-1 gap-4 @lg:grid-cols-4">
               <Field
                 id="dns-host"
                 label="Hostname"
                 error={fieldErrors["dns-host"]}
-                className="md:col-span-2"
+                className="@lg:col-span-2"
               >
                 <input
                   {...a11y("dns-host")}
@@ -1373,7 +1421,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
                 id="dns-expected"
                 label="Expected value"
                 hint="Optional substring of any returned record."
-                className="md:col-span-4"
+                className="@lg:col-span-4"
               >
                 <input
                   {...a11y("dns-expected", true)}
@@ -1388,7 +1436,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
           )}
 
           {selectedType === "heartbeat" && (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 @lg:grid-cols-2">
               <Field
                 id="hb-interval"
                 label="Expected ping every, seconds"
@@ -1419,7 +1467,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
                   className="pg-input font-mono"
                 />
               </Field>
-              <p className="text-[14px] md:col-span-2" style={{ color: "var(--p-muted)" }}>
+              <p className="text-[13.5px] @lg:col-span-2" style={{ color: "var(--p-muted)" }}>
                 {editing
                   ? "The push URL stays the same when you save."
                   : "The push URL appears on the monitor page after you create it."}
@@ -1428,7 +1476,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
           )}
 
           {selectedType === "rdap" && (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 @lg:grid-cols-3">
               <Field id="rdap-domain" label="Domain name" error={fieldErrors["rdap-domain"]}>
                 <input
                   {...a11y("rdap-domain")}
@@ -1464,12 +1512,12 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
           )}
 
           {selectedType === "external_status" && (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+            <div className="grid grid-cols-1 gap-4 @lg:grid-cols-4">
               <Field
                 id="ext-url"
                 label="Status feed URL"
                 error={fieldErrors["ext-url"]}
-                className="md:col-span-2"
+                className="@lg:col-span-2"
               >
                 <input
                   {...a11y("ext-url")}
@@ -1504,7 +1552,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
                   className="pg-input"
                 />
               </Field>
-              <p className="text-[13px] md:col-span-4" style={{ color: "var(--p-muted)" }}>
+              <p className="text-[13px] @lg:col-span-4" style={{ color: "var(--p-muted)" }}>
                 Works with Statuspage <code className="font-mono">/api/v2/status.json</code> or{" "}
                 <code className="font-mono">/api/v2/summary.json</code>, Instatus{" "}
                 <code className="font-mono">/summary.json</code> and Uptime{" "}
@@ -1512,13 +1560,15 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
               </p>
             </div>
           )}
+          </div>
         </FormSection>
 
         <FormSection
+          id="sec-schedule"
           title="Schedule and regions"
           description="How often probes run the check and where."
         >
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 @md:grid-cols-3">
             <Field
               id="sched-interval"
               label="Interval, seconds"
@@ -1565,16 +1615,57 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
                 className="pg-input font-mono"
               />
             </Field>
+          </div>
+
+          {regionChoices.length > 0 ? (
+            <fieldset
+              className="min-w-0"
+              aria-describedby={fieldErrors["sched-regions"] ? "sched-regions-error" : "sched-regions-hint"}
+            >
+              <legend className="pg-label">Regions</legend>
+              <div className="mon-options" data-cols="2">
+                {regionChoices.map((region, i) => {
+                  const inRegion = probes.filter((w) => w.region === region);
+                  const online = inRegion.filter((w) => w.online).length;
+                  return (
+                    <label key={region} className="mon-option">
+                      <input
+                        id={i === 0 ? "sched-regions" : `sched-region-${region}`}
+                        type="checkbox"
+                        checked={regionList.includes(region)}
+                        onChange={(e) => toggleRegion(region, e.target.checked)}
+                        className="pg-check"
+                      />
+                      <span className="pg-num min-w-0 flex-1 truncate">{region}</span>
+                      {inRegion.length === 0 ? (
+                        <StatusText state="pending" label="No probe" />
+                      ) : online > 0 ? (
+                        <StatusText state="up" label={`${online} probe${online === 1 ? "" : "s"} online`} />
+                      ) : (
+                        <StatusText state="paused" label="Probe offline" />
+                      )}
+                    </label>
+                  );
+                })}
+              </div>
+              {fieldErrors["sched-regions"] ? (
+                <p id="sched-regions-error" className="pg-field-error">
+                  {fieldErrors["sched-regions"]}
+                </p>
+              ) : (
+                <p id="sched-regions-hint" className="pg-hint">
+                  {regionList.length === 0
+                    ? "None selected: every region runs the check."
+                    : `Runs only in the ${regionList.length === 1 ? "selected region" : `${regionList.length} selected regions`}.`}
+                </p>
+              )}
+            </fieldset>
+          ) : (
             <Field
               id="sched-regions"
               label="Regions"
-              hint={
-                knownRegions.length > 0
-                  ? `Comma-separated. Leave blank to use every region. Probe regions: ${knownRegions.join(", ")}.`
-                  : "Comma-separated. Leave blank to use every region."
-              }
+              hint="Comma-separated. Leave blank to use every region."
               error={fieldErrors["sched-regions"]}
-              className="sm:col-span-2 lg:col-span-1"
             >
               <input
                 {...a11y("sched-regions", true)}
@@ -1585,14 +1676,15 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
                 className="pg-input font-mono"
               />
             </Field>
-          </div>
+          )}
         </FormSection>
 
         <FormSection
+          id="sec-alerting"
           title="Alerting"
-          description="When a failure becomes an incident and triggers notifications."
+          description="When a failure becomes an incident and who hears about it."
         >
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 @md:grid-cols-3">
             <Field
               id="sched-confirm"
               label="Confirm failures"
@@ -1627,7 +1719,7 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
           <fieldset className="min-w-0">
             <legend className="pg-label">Notify</legend>
             {channels.length === 0 ? (
-              <p className="text-[14px]" style={{ color: "var(--p-muted)" }}>
+              <p className="text-[13.5px]" style={{ color: "var(--p-muted)" }}>
                 No notification channels yet.{" "}
                 <Link to="/integrations" className="pg-link">
                   Add a channel
@@ -1636,28 +1728,35 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
               </p>
             ) : (
               <>
-                <div className="flex flex-wrap gap-x-5">
-                  {channels.map((ch) => (
-                    <label
-                      key={ch.id}
-                      className="flex min-h-[44px] cursor-pointer items-center gap-2.5 text-[14px]"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={channelIds.includes(ch.id)}
-                        onChange={(e) =>
-                          setChannelIds((prev) =>
-                            e.target.checked ? [...prev, ch.id] : prev.filter((x) => x !== ch.id),
-                          )
-                        }
-                        className="h-4 w-4 accent-[var(--p-accent)]"
-                      />
-                      <span>{ch.name}</span>
-                      {!ch.enabled && <span className="pg-chip">Disabled</span>}
-                    </label>
-                  ))}
+                <div className="mon-options" data-cols="2">
+                  {channels.map((ch) => {
+                    const [kindName, logo] = CHANNEL_KINDS[ch.channel_type] ?? [ch.channel_type];
+                    return (
+                      <label key={ch.id} className="mon-option">
+                        <input
+                          type="checkbox"
+                          checked={channelIds.includes(ch.id)}
+                          onChange={(e) =>
+                            setChannelIds((prev) =>
+                              e.target.checked ? [...prev, ch.id] : prev.filter((x) => x !== ch.id),
+                            )
+                          }
+                          className="pg-check"
+                        />
+                        <span className="min-w-0 flex-1 truncate">{ch.name}</span>
+                        {!ch.enabled && <span className="pg-chip">Disabled</span>}
+                        <span
+                          className="flex shrink-0 items-center gap-1.5 text-[12.5px]"
+                          style={{ color: "var(--p-muted)" }}
+                        >
+                          {logo && <img src={logo} alt="" width={14} height={14} />}
+                          {kindName}
+                        </span>
+                      </label>
+                    );
+                  })}
                 </div>
-                <p className="mt-1 text-[13px]" style={{ color: "var(--p-muted)" }}>
+                <p className="pg-hint">
                   {channelIds.length === 0
                     ? "None selected: alerts go to every enabled channel."
                     : "Alerts go only to the selected channels."}
@@ -1667,23 +1766,26 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
           </fieldset>
         </FormSection>
 
-        <div
-          className="flex flex-col gap-4 border-t px-5 py-5 sm:flex-row sm:items-center sm:justify-between sm:px-6"
-          style={{ borderColor: "var(--p-line)", backgroundColor: "var(--p-bg)" }}
-        >
-          <div className="min-h-[20px] text-[14px]">
+        <div className="mon-actionbar">
+          <div className="min-w-0 text-[13.5px]">
             {error ? (
-              <p role="alert" style={{ color: "var(--st-down)" }}>
+              <p role="alert" className="flex items-center gap-2" style={{ color: "var(--st-down)" }}>
+                <StatusGlyph state="down" />
                 {error}
               </p>
             ) : Object.keys(fieldErrors).length > 0 ? (
-              <p role="alert" style={{ color: "var(--st-down)" }}>
-                Fix the highlighted field{Object.keys(fieldErrors).length === 1 ? "" : "s"} to
-                continue.
+              <p role="alert" className="flex items-center gap-2" style={{ color: "var(--st-down)" }}>
+                <StatusGlyph state="down" />
+                Fix the highlighted field{Object.keys(fieldErrors).length === 1 ? "" : "s"} to continue.
               </p>
-            ) : null}
+            ) : (
+              <p className="hidden @3xl:block" style={{ color: "var(--p-muted)" }}>
+                {selectedMeta.label}, every <span className="pg-num">{intervalSecs}s</span>
+                {regionList.length > 0 ? `, ${regionList.join(", ")}` : ", every region"}
+              </p>
+            )}
           </div>
-          <div className="flex flex-col-reverse gap-2 sm:flex-row">
+          <div className="ml-auto flex gap-2">
             <Link
               to={monitorId ? `/monitors/${monitorId}` : "/monitors"}
               className="pg-btn pg-btn--secondary"
@@ -1709,27 +1811,29 @@ function MonitorForm({ monitorId }: { monitorId?: string }) {
   );
 }
 
+/** A settings row: label and help on the left, fields on the right; one column on phones. */
 function FormSection({
+  id,
   title,
   description,
   children,
 }: {
+  id: string;
   title: string;
   description: ReactNode;
   children: ReactNode;
 }) {
   return (
-    <section
-      className="grid grid-cols-1 gap-5 border-t px-5 py-6 first:border-t-0 sm:px-6 lg:grid-cols-[220px_minmax(0,1fr)] lg:gap-8"
-      style={{ borderColor: "var(--p-line)" }}
-    >
-      <div>
-        <h2 className="pg-section-title">{title}</h2>
-        <p className="mt-1 text-[14px] leading-relaxed" style={{ color: "var(--p-muted)" }}>
+    <section className="mon-form-section" aria-labelledby={id}>
+      <div className="mon-form-section__aside">
+        <h2 id={id} className="pg-section-title">
+          {title}
+        </h2>
+        <p className="mt-1 text-[13px] leading-relaxed" style={{ color: "var(--p-muted)" }}>
           {description}
         </p>
       </div>
-      <div className="min-w-0 space-y-4">{children}</div>
+      <div className="@container min-w-0 space-y-4">{children}</div>
     </section>
   );
 }
@@ -1751,17 +1855,17 @@ function Field({
   children: ReactNode;
 }) {
   return (
-    <div className={`[&_[aria-invalid=true]]:border-[var(--st-down)] ${className ?? ""}`}>
+    <div className={`min-w-0 ${className ?? ""}`}>
       <label htmlFor={id} className="pg-label">
         {label}
       </label>
       {children}
       {error ? (
-        <p id={`${id}-error`} className="mt-1.5 text-[13px]" style={{ color: "var(--st-down)" }}>
+        <p id={`${id}-error`} className="pg-field-error">
           {error}
         </p>
       ) : hint ? (
-        <p id={`${id}-hint`} className="mt-1.5 text-[13px]" style={{ color: "var(--p-muted)" }}>
+        <p id={`${id}-hint`} className="pg-hint">
           {hint}
         </p>
       ) : null}
@@ -1769,22 +1873,27 @@ function Field({
   );
 }
 
+/** A checkbox in a field grid, aligned with the inputs beside it; `inline` drops the offset. */
 function CheckboxField({
   checked,
   onChange,
   label,
+  inline,
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
   label: string;
+  inline?: boolean;
 }) {
   return (
-    <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5 self-start text-[14px] md:mt-[25px]">
+    <label
+      className={`flex min-h-[38px] cursor-pointer items-center gap-2.5 self-start text-[13.5px] max-md:min-h-[44px] ${inline ? "" : "@lg:mt-[25px]"}`}
+    >
       <input
         type="checkbox"
         checked={checked}
         onChange={(e) => onChange(e.target.checked)}
-        className="h-4 w-4 accent-[var(--p-accent)]"
+        className="pg-check"
       />
       <span>{label}</span>
     </label>

@@ -8,7 +8,8 @@
       name="description"
       content="Self-hosted distributed uptime monitoring, multi-region quorum checks, game server telemetry, and public status pages."
     />
-    <meta name="theme-color" content="#0f1f10" />
+    <meta name="theme-color" content="#0a0d14" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
     <meta property="og:type" content="website" />
     <meta property="og:title" content="Uptime" />
     <meta
@@ -20,9 +21,21 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Mona+Sans:wdth,wght@75..125,400..600&family=Geist+Mono:wght@400..500&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap"
       rel="stylesheet"
     />
+    <script>
+      // Colour scheme before first paint: the saved choice, else the system's (lib/scheme.ts).
+      (function () {
+        try {
+          var saved = localStorage.getItem("uptime.scheme");
+          var dark = saved === "dark" || (saved !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+          document.documentElement.dataset.scheme = dark ? "dark" : "light";
+        } catch (e) {
+          document.documentElement.dataset.scheme = "dark";
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

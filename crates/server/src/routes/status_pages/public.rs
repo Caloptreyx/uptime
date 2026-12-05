@@ -15,6 +15,7 @@ struct PublicMonitorRow {
     monitor_type: String,
     group_name: String,
     status: String,
+    paused: bool,
     last_checked_at: Option<DateTime<Utc>>,
 }
 
@@ -150,6 +151,12 @@ pub struct PublicStatusPagePayload {
     pub maintenances: Vec<MaintenanceDto>,
 }
 
+/// A component's public state: a paused monitor reads `paused` whatever its last check said, so
+/// pausing a broken monitor stops it from showing (and counting) as an outage.
+fn public_component_status(status: String, paused: bool) -> String {
+    if paused { "paused".to_string() } else { status }
+}
+
 fn summarize_component_status(components: &[PublicComponentDto]) -> String {
     if components.iter().any(|c| c.status == "down") {
         "major_outage"
@@ -199,7 +206,7 @@ pub(super) async fn hydrate_public_status(
     let rows: Vec<PublicMonitorRow> = sqlx::query_as(
         r#"
         SELECT spm.monitor_id, spm.section_id, m.name, spm.display_name, m.monitor_type, spm.group_name,
-               m.status, m.last_checked_at
+               m.status, m.paused, m.last_checked_at
         FROM status_page_monitors spm
         JOIN monitors m ON m.id = spm.monitor_id
         LEFT JOIN status_page_sections s ON s.id = spm.section_id
@@ -269,7 +276,7 @@ pub(super) async fn hydrate_public_status(
             name: r.display_name.unwrap_or(r.name),
             monitor_type: r.monitor_type,
             group_name: r.group_name,
-            status: r.status,
+            status: public_component_status(r.status, r.paused),
             uptime_90d,
             daily_bars: fill_calendar_days(observed, first_day, window_days),
         });
@@ -922,6 +929,24 @@ mod tests {
         assert_eq!(days[4], first + ChronoDuration::days(4));
         let totals: Vec<i64> = filled.iter().map(|b| b.total_checks).collect();
         assert_eq!(totals, vec![0, 10, 0, 4, 0]);
+    }
+
+    #[test]
+    fn paused_components_never_read_as_an_outage() {
+        assert_eq!(public_component_status("down".into(), true), "paused");
+        assert_eq!(public_component_status("down".into(), false), "down");
+        let component = |status: &str| PublicComponentDto {
+            monitor_id: Uuid::nil(),
+            name: "Arena".into(),
+            monitor_type: "source_a2s".into(),
+            group_name: "Game servers".into(),
+            status: status.into(),
+            uptime_90d: None,
+            daily_bars: Vec::new(),
+        };
+        let paused = component(&public_component_status("down".into(), true));
+        let up = component("up");
+        assert_eq!(summarize_component_status(&[paused, up]), "operational");
     }
 
     #[test]

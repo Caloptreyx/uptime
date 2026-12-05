@@ -33,6 +33,7 @@ struct ActiveMaintenanceRow {
     description: Option<String>,
     ends_at: DateTime<Utc>,
     notified_start: bool,
+    notify_subscribers: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -41,6 +42,7 @@ struct EndedMaintenanceRow {
     org_id: String,
     status_page_id: Option<Uuid>,
     title: String,
+    notify_subscribers: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -60,7 +62,8 @@ pub async fn sync_maintenance_windows(state: &AppState) -> anyhow::Result<()> {
     // 1. Enter maintenance for active windows & notify subscribers once
     let active: Vec<ActiveMaintenanceRow> = sqlx::query_as(
         r#"
-        SELECT id, org_id, status_page_id, title, description, ends_at, notified_start
+        SELECT id, org_id, status_page_id, title, description, ends_at, notified_start,
+               notify_subscribers
         FROM maintenance_windows
         WHERE starts_at <= NOW() AND ends_at >= NOW()
         "#,
@@ -105,6 +108,8 @@ pub async fn sync_maintenance_windows(state: &AppState) -> anyhow::Result<()> {
             });
         }
 
+        // The start is recorded either way, so turning notices on later never sends a late
+        // "started"; only windows that notify subscribers send it.
         if !win.notified_start
             && claim_notification(
                 pool,
@@ -112,6 +117,7 @@ pub async fn sync_maintenance_windows(state: &AppState) -> anyhow::Result<()> {
                 win.id,
             )
             .await
+            && win.notify_subscribers
         {
             notify_status_page_subscribers(
                 state,
@@ -166,7 +172,7 @@ pub async fn sync_maintenance_windows(state: &AppState) -> anyhow::Result<()> {
     // 3. Notify subscribers once for windows that just finished
     let ended: Vec<EndedMaintenanceRow> = sqlx::query_as(
         r#"
-        SELECT id, org_id, status_page_id, title
+        SELECT id, org_id, status_page_id, title, notify_subscribers
         FROM maintenance_windows
         WHERE ends_at < NOW() AND notified_start = TRUE AND notified_end = FALSE
         "#,
@@ -181,6 +187,7 @@ pub async fn sync_maintenance_windows(state: &AppState) -> anyhow::Result<()> {
             win.id,
         )
         .await
+            || !win.notify_subscribers
         {
             continue;
         }
