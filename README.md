@@ -174,6 +174,10 @@ Run **one** `server` container per installation. The probe hub (the live WebSock
 
 ---
 
+## HTTP API
+
+The dashboard, the CLI and your scripts share one JSON API. Authenticate with an organization API token (`Authorization: Bearer pgk_...`, created under **Security & API**). Every endpoint, with the details of monitor history, channel usage and maintenance windows, is in [`docs/api.md`](docs/api.md).
+
 ## Local Development
 
 ```bash
