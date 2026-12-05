@@ -368,10 +368,25 @@ pub struct CreateMaintenanceRequest {
     #[serde(default)]
     pub monitor_ids: Vec<Uuid>,
     pub status_page_id: Option<Uuid>,
+    /// Tell the page's subscribers about the window: a "scheduled" notice now (future windows),
+    /// then "started" and "completed". Omitted: only the start and end notices, as before 1.0.7.
     #[serde(default)]
-    pub notify_subscribers: bool,
+    pub notify_subscribers: Option<bool>,
 }
 
+/// `PATCH /api/v1/maintenance/{id}`: every field optional; the result is validated like a new
+/// window. An empty `description` clears it.
+#[derive(Debug, Deserialize)]
+pub struct UpdateMaintenanceRequest {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub starts_at: Option<DateTime<Utc>>,
+    pub ends_at: Option<DateTime<Utc>>,
+    pub monitor_ids: Option<Vec<Uuid>>,
+    pub notify_subscribers: Option<bool>,
+}
+
+/// A maintenance window as status page visitors see it.
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct MaintenanceDto {
     pub id: Uuid,
@@ -382,6 +397,15 @@ pub struct MaintenanceDto {
     pub ends_at: DateTime<Utc>,
     pub monitor_ids: Vec<Uuid>,
     pub created_at: DateTime<Utc>,
+}
+
+/// A maintenance window as the dashboard sees it: the public fields plus the notify setting.
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct MaintenanceWindowDto {
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    pub window: MaintenanceDto,
+    pub notify_subscribers: bool,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]

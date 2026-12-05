@@ -360,10 +360,115 @@ pub async fn test_channel(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+/// A monitor as the channel usage view lists it.
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+pub struct ChannelMonitorRef {
+    pub id: Uuid,
+    pub name: String,
+    pub monitor_type: String,
+    pub status: String,
+    pub paused: bool,
+}
+
+/// Which monitors alert through a channel (`GET /api/v1/channels/{id}/monitors`).
+#[derive(Debug, Serialize)]
+pub struct ChannelUsageResponse {
+    pub channel_id: Uuid,
+    pub enabled: bool,
+    /// Monitors that list this channel. While the channel is disabled they are muted here.
+    pub attached: Vec<ChannelMonitorRef>,
+    /// Monitors with no channel of their own: they alert every enabled channel, so this one
+    /// while it is enabled, and none of them while it is disabled.
+    pub fallback: Vec<ChannelMonitorRef>,
+}
+
+/// Mirrors the alert routing in `services::notify`: attached monitors always count (a disabled
+/// channel mutes them), monitors without channels fall back only to enabled channels.
+fn channel_usage(
+    channel_id: Uuid,
+    enabled: bool,
+    attached: Vec<ChannelMonitorRef>,
+    unrouted: Vec<ChannelMonitorRef>,
+) -> ChannelUsageResponse {
+    ChannelUsageResponse {
+        channel_id,
+        enabled,
+        attached,
+        fallback: if enabled { unrouted } else { Vec::new() },
+    }
+}
+
+pub async fn list_channel_monitors(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<ChannelUsageResponse>> {
+    let org_id = require_owned(&state.pool, &auth, Owned::Channel, id, OrgRole::Member).await?;
+    let enabled: bool =
+        sqlx::query_scalar("SELECT enabled FROM notification_channels WHERE id = $1")
+            .bind(id)
+            .fetch_one(&state.pool)
+            .await?;
+
+    let attached: Vec<ChannelMonitorRef> = sqlx::query_as(
+        r#"
+        SELECT m.id, m.name, m.monitor_type, m.status, m.paused
+        FROM monitors m
+        JOIN monitor_channels mc ON mc.monitor_id = m.id
+        WHERE mc.channel_id = $1 AND m.org_id = $2
+        ORDER BY m.name ASC
+        "#,
+    )
+    .bind(id)
+    .bind(&org_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let unrouted: Vec<ChannelMonitorRef> = sqlx::query_as(
+        r#"
+        SELECT m.id, m.name, m.monitor_type, m.status, m.paused
+        FROM monitors m
+        WHERE m.org_id = $1
+          AND NOT EXISTS (SELECT 1 FROM monitor_channels mc WHERE mc.monitor_id = m.id)
+        ORDER BY m.name ASC
+        "#,
+    )
+    .bind(&org_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    Ok(Json(channel_usage(id, enabled, attached, unrouted)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn monitor(name: &str) -> ChannelMonitorRef {
+        ChannelMonitorRef {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            monitor_type: "http".into(),
+            status: "up".into(),
+            paused: false,
+        }
+    }
+
+    #[test]
+    fn channel_usage_follows_alert_routing() {
+        let id = Uuid::new_v4();
+        let enabled = channel_usage(id, true, vec![monitor("Website")], vec![monitor("Docs")]);
+        assert_eq!(enabled.attached.len(), 1);
+        assert_eq!(enabled.fallback.len(), 1);
+
+        // A disabled channel still lists (and mutes) its attached monitors, but monitors
+        // without channels only fall back to enabled channels.
+        let disabled = channel_usage(id, false, vec![monitor("Website")], vec![monitor("Docs")]);
+        assert_eq!(disabled.attached.len(), 1);
+        assert!(disabled.fallback.is_empty());
+        assert!(!disabled.enabled);
+    }
 
     #[test]
     fn members_see_where_alerts_go_but_not_url_credentials() {

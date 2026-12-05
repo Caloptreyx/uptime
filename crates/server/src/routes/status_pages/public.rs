@@ -154,11 +154,7 @@ pub struct PublicStatusPagePayload {
 /// A component's public state: a paused monitor reads `paused` whatever its last check said, so
 /// pausing a broken monitor stops it from showing (and counting) as an outage.
 fn public_component_status(status: String, paused: bool) -> String {
-    if paused {
-        "paused".to_string()
-    } else {
-        status
-    }
+    if paused { "paused".to_string() } else { status }
 }
 
 fn summarize_component_status(components: &[PublicComponentDto]) -> String {

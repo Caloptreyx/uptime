@@ -111,7 +111,10 @@ fn fill_slots(monitor_ids: &[Uuid], rows: Vec<SlotRow>, slots: usize) -> Vec<Mon
         let Ok(idx) = usize::try_from(r.slot) else {
             continue;
         };
-        if let Some(cell) = by_monitor.get_mut(&r.monitor_id).and_then(|s| s.get_mut(idx)) {
+        if let Some(cell) = by_monitor
+            .get_mut(&r.monitor_id)
+            .and_then(|s| s.get_mut(idx))
+        {
             *cell = Some(HistorySlot {
                 total: r.total,
                 up: r.up,
@@ -204,7 +207,10 @@ mod tests {
     fn parses_known_windows_only() {
         assert_eq!(HistoryWindow::parse(None), Some(HistoryWindow::Day));
         assert_eq!(HistoryWindow::parse(Some("24h")), Some(HistoryWindow::Day));
-        assert_eq!(HistoryWindow::parse(Some(" 90d ")), Some(HistoryWindow::Quarter));
+        assert_eq!(
+            HistoryWindow::parse(Some(" 90d ")),
+            Some(HistoryWindow::Quarter)
+        );
         assert_eq!(HistoryWindow::parse(Some("7d")), None);
     }
 

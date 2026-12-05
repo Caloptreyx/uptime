@@ -177,6 +177,10 @@ fn api_router(state: AppState) -> Router {
         )
         .route("/api/v1/channels/{id}/test", post(channels::test_channel))
         .route(
+            "/api/v1/channels/{id}/monitors",
+            get(channels::list_channel_monitors),
+        )
+        .route(
             "/api/v1/integrations/alertmanager",
             get(alertmanager::list_alertmanager_integrations)
                 .post(alertmanager::create_alertmanager_integration),
@@ -198,7 +202,8 @@ fn api_router(state: AppState) -> Router {
         )
         .route(
             "/api/v1/maintenance/{id}",
-            delete(status_pages::maintenance::delete_maintenance),
+            patch(status_pages::maintenance::update_maintenance)
+                .delete(status_pages::maintenance::delete_maintenance),
         )
         // Status Pages (Authenticated management)
         .route(
