@@ -12,16 +12,18 @@ import {
   Webhook,
 } from "lucide-react";
 import { type FormEvent, Fragment, useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { ArrowGlyph } from "../components/BrandMark";
 import { CopyButton } from "../components/CopyButton";
 import { Dialog } from "../components/Dialog";
 import { EmptyState } from "../components/EmptyState";
 import { Menu } from "../components/Menu";
 import { PageHeader } from "../components/PageHeader";
-import { StatusGlyph } from "../components/StatusBadge";
+import { StatusGlyph, uiState } from "../components/StatusBadge";
 import {
   type AlertManagerIntegrationItem,
   type ChannelItem,
+  type ChannelUsage,
   type CreateAlertManagerResponse,
   api,
 } from "../lib/api";
@@ -121,6 +123,64 @@ function OnOff({ on }: { on: boolean }) {
   );
 }
 
+/** One line on which monitors alert through a channel; null while it loads. */
+function usageSummary(usage: ChannelUsage | undefined): string | null {
+  if (!usage) return null;
+  const n = usage.attached.length;
+  const parts: string[] = [];
+  if (n > 0) parts.push(`${n} monitor${n === 1 ? "" : "s"}${usage.enabled ? "" : ", muted"}`);
+  if (usage.fallback.length > 0) parts.push(`${n > 0 ? "+ " : ""}${usage.fallback.length} without channels`);
+  return parts.length ? parts.join(" ") : "No monitors";
+}
+
+/** The monitors behind a channel's summary, as links. */
+function UsageList({ usage }: { usage: ChannelUsage }) {
+  const group = (title: string, hint: string, list: ChannelUsage["attached"]) =>
+    list.length > 0 && (
+      <div className="min-w-0">
+        <div className="text-[12.5px] font-medium">{title}</div>
+        <p className="pg-hint" style={{ marginTop: 2 }}>
+          {hint}
+        </p>
+        <ul className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1">
+          {list.map((m) => {
+            const state = uiState(m.status, m.paused);
+            return (
+              <li key={m.id}>
+                <Link to={`/monitors/${m.id}`} className="pg-link inline-flex items-center gap-1.5 text-[13px] font-normal">
+                  <StatusGlyph state={state} size={8} />
+                  {m.name}
+                  <span className="sr-only">, {state}</span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    );
+  return (
+    <div className="grid gap-3 sm:grid-cols-2">
+      {group(
+        "Attached monitors",
+        usage.enabled
+          ? "These monitors alert this channel and their other attached channels."
+          : "These monitors are muted here while the channel is disabled.",
+        usage.attached,
+      )}
+      {group(
+        "Monitors without channels",
+        "They have no channel of their own, so they alert every enabled channel, this one included.",
+        usage.fallback,
+      )}
+      {usage.attached.length === 0 && usage.fallback.length === 0 && (
+        <p className="pg-hint" style={{ marginTop: 0 }}>
+          No monitor alerts through this channel. Attach it to a monitor in the monitor's alert settings.
+        </p>
+      )}
+    </div>
+  );
+}
+
 function RowsSkeleton() {
   return (
     <ul aria-busy="true" aria-label="Loading">
@@ -177,6 +237,8 @@ export function IntegrationsPage() {
   const [channelError, setChannelError] = useState<string | null>(null);
   const [savingChannel, setSavingChannel] = useState(false);
   const [testState, setTestState] = useState<TestState>({});
+  const [usage, setUsage] = useState<Record<string, ChannelUsage>>({});
+  const [usageOpen, setUsageOpen] = useState<string | null>(null);
 
   // Rename
   const [renaming, setRenaming] = useState<ChannelItem | null>(null);
@@ -205,7 +267,17 @@ export function IntegrationsPage() {
       setLoadError(err instanceof Error ? err.message : "Could not load integrations");
     setLoadError(null);
     api<ChannelItem[]>("/api/v1/channels")
-      .then(setChannels)
+      .then((list) => {
+        setChannels(list);
+        // Which monitors alert through each channel; a failed lookup just leaves the cell empty.
+        Promise.allSettled(
+          list.map((ch) => api<ChannelUsage>(`/api/v1/channels/${ch.id}/monitors`)),
+        ).then((results) => {
+          const next: Record<string, ChannelUsage> = {};
+          for (const r of results) if (r.status === "fulfilled") next[r.value.channel_id] = r.value;
+          setUsage(next);
+        });
+      })
       .catch((err) => {
         setChannels((prev) => prev ?? []);
         fail(err);
@@ -436,6 +508,30 @@ export function IntegrationsPage() {
       <MoreHorizontal className="h-4 w-4" />
     </Menu>
   );
+
+  const usageButton = (ch: ChannelItem, panelId: string) => {
+    const text = usageSummary(usage[ch.id]);
+    if (text === null) return <span className="pg-skeleton inline-block h-3 w-20" aria-hidden="true" />;
+    const open = usageOpen === ch.id;
+    return (
+      <button
+        type="button"
+        className="pg-link text-[13px] font-normal"
+        aria-expanded={open}
+        aria-controls={panelId}
+        onClick={() => setUsageOpen(open ? null : ch.id)}
+      >
+        {text}
+      </button>
+    );
+  };
+
+  const usagePanel = (ch: ChannelItem, id: string) =>
+    usageOpen === ch.id && usage[ch.id] ? (
+      <div id={id} className="py-2">
+        <UsageList usage={usage[ch.id]} />
+      </div>
+    ) : null;
 
   const testButton = (ch: ChannelItem) => {
     const test = testState[ch.id];
@@ -884,6 +980,7 @@ export function IntegrationsPage() {
                   <th scope="col">Channel</th>
                   <th scope="col">Kind</th>
                   <th scope="col">Destination</th>
+                  <th scope="col">Monitors</th>
                   <th scope="col">State</th>
                   <th scope="col">
                     <span className="sr-only">Actions</span>
@@ -906,6 +1003,7 @@ export function IntegrationsPage() {
                           {KIND.get(ch.channel_type)?.name ?? ch.channel_type}
                         </td>
                         <td className="max-w-[260px]">{destination(ch)}</td>
+                        <td className="whitespace-nowrap">{usageButton(ch, `usage-t-${ch.id}`)}</td>
                         <td>
                           <OnOff on={ch.enabled} />
                         </td>
@@ -916,9 +1014,16 @@ export function IntegrationsPage() {
                           </span>
                         </td>
                       </tr>
+                      {usageOpen === ch.id && usage[ch.id] && (
+                        <tr>
+                          <td colSpan={6} style={{ height: "auto" }}>
+                            {usagePanel(ch, `usage-t-${ch.id}`)}
+                          </td>
+                        </tr>
+                      )}
                       {result && (
                         <tr>
-                          <td colSpan={5} className="py-2" style={{ height: "auto" }}>
+                          <td colSpan={6} className="py-2" style={{ height: "auto" }}>
                             {result}
                           </td>
                         </tr>
@@ -948,6 +1053,13 @@ export function IntegrationsPage() {
                     <div className="min-w-0 flex-1">{destination(ch)}</div>
                     {testButton(ch)}
                   </div>
+                  <div className="text-[13px]">
+                    <span className="mr-2" style={{ color: "var(--p-muted)" }}>
+                      Monitors
+                    </span>
+                    {usageButton(ch, `usage-l-${ch.id}`)}
+                  </div>
+                  {usagePanel(ch, `usage-l-${ch.id}`)}
                   {testResult(ch)}
                 </li>
               ))}

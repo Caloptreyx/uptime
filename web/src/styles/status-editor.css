@@ -358,7 +358,7 @@
       display: grid;
       grid-template-columns:
         minmax(0, 1.6fr) minmax(0, 1.1fr) minmax(0, 0.85fr) minmax(184px, 0.95fr)
-        112px 36px;
+        112px 108px;
       gap: 0 16px;
       align-items: center;
       padding: 0 16px;

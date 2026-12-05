@@ -244,6 +244,24 @@ export interface ChannelItem {
   created_at: string;
 }
 
+/** A monitor as `GET /api/v1/channels/{id}/monitors` lists it. */
+export interface ChannelMonitorRef {
+  id: string;
+  name: string;
+  monitor_type: string;
+  status: string;
+  paused: boolean;
+}
+
+/** Monitors that alert through a channel: attached ones, and (while enabled) the monitors
+ * without a channel of their own, which alert every enabled channel. */
+export interface ChannelUsage {
+  channel_id: string;
+  enabled: boolean;
+  attached: ChannelMonitorRef[];
+  fallback: ChannelMonitorRef[];
+}
+
 export interface AlertManagerIntegrationItem {
   id: string;
   org_id: string;
@@ -328,6 +346,8 @@ export interface MaintenanceItem {
   ends_at: string;
   monitor_ids: string[];
   created_at: string;
+  /** Subscribers get the scheduled, started and completed notices (1.0.7 and later). */
+  notify_subscribers: boolean;
 }
 
 export interface SubscriberItem {

@@ -1,4 +1,4 @@
-import { CalendarClock, Check, Plus, RotateCw, Trash2 } from "lucide-react";
+import { CalendarClock, Check, Pencil, Plus, RotateCw, Square, Trash2 } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { ArrowGlyph } from "../../components/BrandMark";
 import { Dialog } from "../../components/Dialog";
@@ -95,17 +95,45 @@ export function MaintenanceView({
   const [mwErr, setMwErr] = useState<string | null>(null);
   const [mwSaving, setMwSaving] = useState(false);
   const [mwNotice, setMwNotice] = useState<string | null>(null);
+  /** The window being edited; null while the form schedules a new one. */
+  const [editing, setEditing] = useState<MaintenanceItem | null>(null);
 
   const monitorById = new Map(monitors.map((m) => [m.id, m]));
   const pageById = new Map(pages.map((p) => [p.id, p]));
 
   const openForm = () => {
     setMwErr(null);
+    if (editing) {
+      // Leaving edit mode: start the new-window form clean.
+      setEditing(null);
+      setMwTitle("");
+      setMwDesc("");
+      setMwPageId("");
+      setMwMonitors([]);
+      setMwNotify(true);
+      setMwStart(toLocalDatetimeInput(new Date(Date.now() + 15 * 60 * 1000)));
+      setMwEnd(toLocalDatetimeInput(new Date(Date.now() + 75 * 60 * 1000)));
+      setFormOpen(true);
+      return;
+    }
     // A form left open for a while would default to a start in the past.
     if (new Date(mwStart).getTime() < Date.now()) {
       setMwStart(toLocalDatetimeInput(new Date(Date.now() + 15 * 60 * 1000)));
       setMwEnd(toLocalDatetimeInput(new Date(Date.now() + 75 * 60 * 1000)));
     }
+    setFormOpen(true);
+  };
+
+  const openEdit = (mw: MaintenanceItem) => {
+    setMwErr(null);
+    setEditing(mw);
+    setMwTitle(mw.title);
+    setMwDesc(mw.description ?? "");
+    setMwPageId(mw.status_page_id ?? "");
+    setMwStart(toLocalDatetimeInput(new Date(mw.starts_at)));
+    setMwEnd(toLocalDatetimeInput(new Date(mw.ends_at)));
+    setMwMonitors(mw.monitor_ids);
+    setMwNotify(mw.notify_subscribers);
     setFormOpen(true);
   };
 
@@ -123,6 +151,29 @@ export function MaintenanceView({
     }
     setMwSaving(true);
     try {
+      if (editing) {
+        await api(`/api/v1/maintenance/${editing.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            title: mwTitle,
+            description: mwDesc.trim(),
+            starts_at: new Date(mwStart).toISOString(),
+            ends_at: new Date(mwEnd).toISOString(),
+            monitor_ids: mwMonitors,
+            notify_subscribers: mwNotify,
+          }),
+        });
+        setMwNotice(`Saved ${mwTitle}.`);
+        setEditing(null);
+        setMwTitle("");
+        setMwDesc("");
+        setMwPageId("");
+        setMwMonitors([]);
+        setMwNotify(true);
+        setFormOpen(false);
+        reload();
+        return;
+      }
       await api("/api/v1/maintenance", {
         method: "POST",
         body: JSON.stringify({
@@ -142,7 +193,7 @@ export function MaintenanceView({
       setFormOpen(false);
       reload();
     } catch (err) {
-      setMwErr(errText(err, "Failed to schedule maintenance"));
+      setMwErr(errText(err, editing ? "Could not save the window" : "Failed to schedule maintenance"));
     } finally {
       setMwSaving(false);
     }
@@ -150,6 +201,16 @@ export function MaintenanceView({
 
   const handleDeleteMaintenance = async (id: string) => {
     await api(`/api/v1/maintenance/${id}`, { method: "DELETE" });
+    reload();
+  };
+
+  /** Ends a running window now: its monitors leave maintenance and subscribers hear it ended. */
+  const handleEndNow = async (mw: MaintenanceItem) => {
+    await api(`/api/v1/maintenance/${mw.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ ends_at: new Date().toISOString() }),
+    });
+    setMwNotice(`Ended ${mw.title}.`);
     reload();
   };
 
@@ -230,6 +291,9 @@ export function MaintenanceView({
           ) : (
             <span>All status pages</span>
           )}
+          <span className="block text-[12.5px]" style={{ color: "var(--p-muted)" }}>
+            {mw.notify_subscribers ? "Subscribers get notices" : "No subscriber notices"}
+          </span>
         </div>
         <div className="mw-cell">
           <span className="mw-cell__label">When</span>
@@ -246,7 +310,43 @@ export function MaintenanceView({
             {when}
           </span>
         </div>
-        <div className="mw-cell--actions flex justify-end">
+        <div className="mw-cell--actions flex justify-end gap-0.5">
+          {state !== "finished" && (
+            <button
+              type="button"
+              onClick={() => openEdit(mw)}
+              aria-label={`Edit maintenance ${mw.title}`}
+              data-tip="Edit"
+              data-tip-side="top"
+              className="pg-icon-btn"
+            >
+              <Pencil className="h-4 w-4" />
+            </button>
+          )}
+          {state === "active" && (
+            <button
+              type="button"
+              onClick={() =>
+                askConfirm({
+                  title: "End maintenance now?",
+                  body: (
+                    <>
+                      {mw.title} ends now. Its monitors report their real state again
+                      {mw.notify_subscribers ? " and subscribers are told it has completed." : "."}
+                    </>
+                  ),
+                  actionLabel: "End now",
+                  run: () => handleEndNow(mw),
+                })
+              }
+              aria-label={`End maintenance ${mw.title} now`}
+              data-tip="End now"
+              data-tip-side="top"
+              className="pg-icon-btn"
+            >
+              <Square className="h-4 w-4" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() =>
@@ -394,11 +494,19 @@ export function MaintenanceView({
         onClose={() => {
           if (!mwSaving) setFormOpen(false);
         }}
-        title="Schedule maintenance"
-        description="Suppresses incidents and alerts for the selected monitors during planned work, and announces the window on your status pages."
+        title={editing ? "Edit maintenance window" : "Schedule maintenance"}
+        description={
+          editing
+            ? "Changes apply at once: monitors enter or leave maintenance for the new times, and status pages show the new window."
+            : "Suppresses incidents and alerts for the selected monitors during planned work, and announces the window on your status pages."
+        }
         width={640}
       >
-        <form onSubmit={handleCreateMaintenance} aria-label="Schedule maintenance" className="space-y-4">
+        <form
+          onSubmit={handleCreateMaintenance}
+          aria-label={editing ? "Edit maintenance window" : "Schedule maintenance"}
+          className="space-y-4"
+        >
           <div>
             <label htmlFor="mw-title" className="pg-label">
               Title
@@ -448,7 +556,14 @@ export function MaintenanceView({
               <label htmlFor="mw-page" className="pg-label">
                 Show on status page
               </label>
-              <select id="mw-page" value={mwPageId} onChange={(e) => setMwPageId(e.target.value)} className="pg-select">
+              <select
+                id="mw-page"
+                value={mwPageId}
+                onChange={(e) => setMwPageId(e.target.value)}
+                disabled={!!editing}
+                aria-describedby={editing ? "mw-page-hint" : undefined}
+                className="pg-select"
+              >
                 <option value="">All status pages</option>
                 {pages.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -456,6 +571,11 @@ export function MaintenanceView({
                   </option>
                 ))}
               </select>
+              {editing && (
+                <p id="mw-page-hint" className="pg-hint">
+                  A window stays on the page it was scheduled for.
+                </p>
+              )}
             </div>
             <div>
               <label htmlFor="mw-desc" className="pg-label">
@@ -526,9 +646,9 @@ export function MaintenanceView({
           <CheckboxRow
             checked={mwNotify}
             onChange={setMwNotify}
-            hint="Sent once, when you schedule a window that starts in the future."
+            hint="Subscribers hear when you schedule it (if it starts later), when it starts, when it ends, and when you move a window that has not started."
           >
-            Email status page subscribers about this window
+            Notify status page subscribers about this window
           </CheckboxRow>
 
           <div className="flex flex-wrap items-center justify-end gap-2 border-t pt-4" style={{ borderColor: "var(--p-line)" }}>
@@ -541,7 +661,15 @@ export function MaintenanceView({
               Cancel
             </button>
             <button type="submit" disabled={mwSaving} className="pg-btn pg-btn--primary">
-              <span>{mwSaving ? "Scheduling..." : "Schedule maintenance"}</span>
+              <span>
+                {editing
+                  ? mwSaving
+                    ? "Saving..."
+                    : "Save changes"
+                  : mwSaving
+                    ? "Scheduling..."
+                    : "Schedule maintenance"}
+              </span>
               <ArrowGlyph />
             </button>
           </div>
