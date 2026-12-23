@@ -220,7 +220,7 @@ function Shell({ me, liveConnected, onRefreshMe, onSwitchOrg, children }: AppShe
           >
             <Search aria-hidden="true" />
             <span className="max-xl:hidden">Search</span>
-            <span className="pg-kbd max-md:hidden" aria-hidden="true">
+            <span className="pg-kbd max-md:hidden lg:max-xl:hidden" aria-hidden="true">
               {isMac ? "⌘K" : "Ctrl K"}
             </span>
           </button>

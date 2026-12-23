@@ -208,12 +208,12 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
             <Link to={`/monitors/${m.id}`} className="ml-link">
               {m.name}
             </Link>
-            <span className="ml-meta">
-              {getMonitorTypeMeta(m.monitor_type).label}
+            <span className="ml-meta" title={[getMonitorTypeMeta(m.monitor_type).label, ...m.tags].join(", ")}>
+              <span>{getMonitorTypeMeta(m.monitor_type).label}</span>
               {m.tags.map((t) => (
-                <span key={t} className="inline-flex items-center gap-1.5">
+                <span key={t}>
                   <span
-                    className="h-2 w-2 rounded-full"
+                    className="ml-tag"
                     style={{ backgroundColor: tagColors.get(t.toLowerCase()) ?? "var(--p-muted)" }}
                     aria-hidden="true"
                   />

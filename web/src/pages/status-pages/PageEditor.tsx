@@ -138,7 +138,8 @@ export function PageEditor({
     if (!dirty) return;
     const onClick = (e: MouseEvent) => {
       const link = (e.target as Element).closest<HTMLAnchorElement>("a[href]");
-      if (!link || link.target === "_blank" || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
+      if (!link || link.target === "_blank" || e.metaKey || e.ctrlKey || e.shiftKey) return;
+      if (link.origin !== location.origin || link.hash) return;
       e.preventDefault();
       e.stopPropagation();
       leave(() => navigate(link.pathname + link.search));

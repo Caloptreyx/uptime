@@ -123,11 +123,11 @@
 }
 
 .ml-table th:nth-child(2) { width: 142px; }
-.ml-table th:nth-child(3) { width: 17%; }
+.ml-table th:nth-child(3) { width: 14%; }
 .ml-table th:nth-child(4) { width: 82px; }
 .ml-table th:nth-child(5) { width: 88px; }
-.ml-table th:nth-child(6) { width: 92px; }
-.ml-table th:nth-child(7) { width: 66px; }
+.ml-table th:nth-child(6) { width: 88px; }
+.ml-table th:nth-child(7) { width: 60px; }
 .ml-table th:nth-child(8) { width: 92px; }
 .ml-table th:nth-child(9) { width: 64px; }
 
@@ -167,16 +167,28 @@
   white-space: nowrap;
 }
 
-/* One line: a tag that does not fit wraps out of sight instead of being cut */
+/* One line: the kind and the tags share it, and shorten with an ellipsis when it is tight */
 .ml-meta {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  height: 21px;
-  overflow: hidden;
+  gap: 10px;
+  min-width: 0;
   font-size: 14px;
   color: var(--p-muted);
   white-space: nowrap;
+}
+
+.ml-meta > span {
+  overflow: hidden;
+  min-width: 26px;
+  text-overflow: ellipsis;
+}
+
+.ml-tag {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 99px;
 }
 
 .ml-act {
