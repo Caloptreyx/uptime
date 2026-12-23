@@ -445,9 +445,11 @@ function NoComponents() {
 function Counts({ summary, data }: { summary: Summary; data: PublicStatusPayload }) {
   return (
     <>
-      <span className="pg-num">
-        {summary.up} of {summary.active} up
-      </span>
+      {summary.active > 0 && (
+        <span className="pg-num">
+          {summary.up} of {summary.active} up
+        </span>
+      )}
       <span>
         Updated <Clock iso={data.updated_at} />
       </span>

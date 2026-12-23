@@ -1,7 +1,8 @@
 import { ArrowDown, ArrowUp, Trash2, X } from "lucide-react";
 import { KindBullet } from "../../components/KindBullet";
-import type { MonitorItem } from "../../lib/api";
+import type { MonitorGroupItem, MonitorItem } from "../../lib/api";
 import { plural } from "../../lib/format";
+import { groupMonitors } from "../../lib/monitor-groups";
 import { type DraftSection, type PageDraft, newSection } from "./draft";
 
 /** Swaps an item with its neighbour. */
@@ -16,12 +17,14 @@ export function StructureEditor({
   sections,
   onChange,
   monitors,
+  groups,
   draft,
   onDraft,
 }: {
   sections: DraftSection[];
   onChange: (next: DraftSection[]) => void;
   monitors: MonitorItem[];
+  groups: MonitorGroupItem[];
   draft: PageDraft;
   onDraft: (patch: Partial<PageDraft>) => void;
 }) {
@@ -30,12 +33,28 @@ export function StructureEditor({
   const free = monitors.filter((m) => !placed.has(m.id));
   const patch = (i: number, p: Partial<DraftSection>) =>
     onChange(sections.map((s, j) => (j === i ? { ...s, ...p } : s)));
+  const addByGroup = () =>
+    onChange(
+      groupMonitors(monitors, groups).map((g) => ({
+        ...newSection(g.id ? g.name : "Services", draft),
+        monitors: [...g.monitors]
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .map((m) => ({ monitor_id: m.id, display_name: "" })),
+      })),
+    );
 
   return (
     <div className="space-y-4">
-      <p>
-        {plural(placed.size, "monitor")} of {monitors.length} on the page.
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p>
+          {plural(placed.size, "monitor")} of {monitors.length} on the page.
+        </p>
+        {placed.size === 0 && groups.length > 0 && monitors.length > 0 && (
+          <button type="button" onClick={addByGroup} className="pg-btn pg-btn--secondary">
+            Add all by group
+          </button>
+        )}
+      </div>
       <ol className="space-y-3">
         {sections.map((sec, i) => {
           const label = sec.name || `section ${i + 1}`;

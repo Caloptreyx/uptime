@@ -10,7 +10,6 @@ import {
   api,
 } from "../../lib/api";
 import { useMonitorData } from "../../lib/monitor-data";
-import { groupMonitors } from "../../lib/monitor-groups";
 import { DomainCheck } from "./DomainCheck";
 import { PagePreview } from "./PagePreview";
 import { Check, StructureEditor } from "./StructureEditor";
@@ -63,7 +62,8 @@ export function PageEditor({
   const [part, setPart] = useState<Part>("page");
   const [draft, setDraft] = useState<PageDraft>(() => (initial ? draftFrom(initial) : NEW_PAGE));
   const [savedSections, setSavedSections] = useState<DraftSection[] | null>(initial ? null : []);
-  const [sections, setSections] = useState<DraftSection[]>([]);
+  // A new page shows nothing until monitors are picked: it is public as soon as it is created.
+  const [sections, setSections] = useState<DraftSection[]>(() => (initial ? [] : [newSection("Services", NEW_PAGE)]));
   const [slug, setSlug] = useState(initial?.slug ?? "");
   const [slugTouched, setSlugTouched] = useState(false);
   const [password, setPassword] = useState("");
@@ -100,21 +100,6 @@ export function PageEditor({
       .then(setLive)
       .catch(() => {});
   }, []);
-
-  // A new page starts with every monitor in the sections its groups suggest.
-  const seeded = page !== null || sections.length > 0;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: fills a new page once the monitors arrive
-  useEffect(() => {
-    if (seeded || list.length === 0) return;
-    setSections(
-      groupMonitors(list, groups).map((g) => ({
-        ...newSection(g.id ? g.name : "Services", draft),
-        monitors: [...g.monitors]
-          .sort((a, b) => a.name.localeCompare(b.name))
-          .map((m) => ({ monitor_id: m.id, display_name: "" })),
-      })),
-    );
-  }, [list]);
 
   const touched = () => {
     setSaved(false);
@@ -289,7 +274,14 @@ export function PageEditor({
               (savedSections === null ? (
                 <div className="pg-skeleton h-64" role="status" aria-label="Loading sections" />
               ) : (
-                <StructureEditor sections={sections} onChange={changeSections} monitors={list} draft={draft} onDraft={set} />
+                <StructureEditor
+                  sections={sections}
+                  onChange={changeSections}
+                  monitors={list}
+                  groups={groups}
+                  draft={draft}
+                  onDraft={set}
+                />
               ))}
             {shown === "look" && <LookPart draft={draft} set={set} />}
             {shown === "preview" && <PagePreview payload={payload} />}
