@@ -361,7 +361,7 @@ export function AuthPage({
         lede={
           signup
             ? "Open the link we sent to finish creating your account. It works for 1 hour."
-            : "This address is not confirmed yet. Open the link in the email to finish signing in."
+            : "This address is not confirmed yet. Send a new link and open it to finish signing in."
         }
         footer={
           <button
