@@ -7,7 +7,7 @@ interface DialogProps {
   title: string;
   description?: ReactNode;
   children: ReactNode;
-  /** Wider body for editors (default 520px). */
+  /** Wider body for editors (default 540px). */
   width?: number;
 }
 
@@ -40,18 +40,14 @@ export function Dialog({ open, onClose, title, description, children, width }: D
       }}
     >
       {open && (
-        <div className="p-5 sm:p-6">
-          <div className="mb-4 flex items-start justify-between gap-4">
+        <div className="p-5 sm:p-7">
+          <div className="mb-5 flex items-start justify-between gap-4">
             <div className="min-w-0">
-              <h2 id={titleId} className="pg-section-title text-[18px]">
+              <h2 id={titleId} className="text-[26px] leading-[1.08] tracking-[-0.018em] [overflow-wrap:anywhere]">
                 {title}
               </h2>
               {description && (
-                <p
-                  id={descId}
-                  className="mt-1 text-[14px] leading-relaxed"
-                  style={{ color: "var(--p-muted)" }}
-                >
+                <p id={descId} className="pg-muted mt-2">
                   {description}
                 </p>
               )}
@@ -60,9 +56,9 @@ export function Dialog({ open, onClose, title, description, children, width }: D
               type="button"
               onClick={onClose}
               aria-label="Close dialog"
-              className="pg-icon-btn -mr-2 -mt-1 shrink-0"
+              className="pg-icon-btn -mr-2 -mt-1.5"
             >
-              <X className="h-4 w-4" />
+              <X aria-hidden="true" />
             </button>
           </div>
           {children}

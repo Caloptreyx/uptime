@@ -1,0 +1,140 @@
+/*
+ * Daily uptime marks. The shape says as much as the colour: a normal day is low or thin, a
+ * degraded day is hatched, an outage takes the full height, a day without checks has no body.
+ */
+.ps-bars {
+  display: flex;
+  align-items: flex-end;
+  border-radius: 3px;
+  outline-offset: 5px;
+}
+
+.ps-day {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 62%;
+  border-radius: 2px;
+  background: var(--st-up);
+}
+
+.ps-day[data-bucket="warn"] {
+  height: 82%;
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--st-warn) 0 3px,
+    color-mix(in srgb, var(--st-warn) 50%, transparent) 3px 5px
+  );
+}
+
+.ps-day[data-bucket="down"] {
+  height: 100%;
+  background: var(--st-down);
+}
+
+.ps-day[data-bucket="none"] {
+  height: 3px;
+  background: var(--st-empty);
+}
+
+.ps-bars:is(:hover, :focus-visible) .ps-day:not([data-active]) {
+  opacity: 0.5;
+}
+
+/* Ribbon: one continuous track */
+.ps-bars[data-style="signal"] {
+  align-items: center;
+}
+
+.ps-bars[data-style="signal"] .ps-day {
+  height: 36%;
+  border-radius: 0;
+}
+
+.ps-bars[data-style="signal"] .ps-day[data-bucket="warn"] {
+  height: 68%;
+}
+
+.ps-bars[data-style="signal"] .ps-day[data-bucket="down"] {
+  height: 100%;
+}
+
+.ps-bars[data-style="signal"] .ps-day[data-bucket="none"] {
+  background: none;
+}
+
+.ps-bars[data-style="signal"] .ps-day[data-bucket="up"]:first-child {
+  border-radius: 99px 0 0 99px;
+}
+
+.ps-bars[data-style="signal"] .ps-day[data-bucket="up"]:last-child {
+  border-radius: 0 99px 99px 0;
+}
+
+/* Blocks: even squares, split on a degraded day and slit on an outage */
+.ps-bars[data-style="blocks"] {
+  align-items: stretch;
+}
+
+.ps-bars[data-style="blocks"] .ps-day[data-bucket] {
+  height: auto;
+  border-radius: 1px;
+}
+
+.ps-bars[data-style="blocks"] .ps-day[data-bucket="warn"] {
+  background: linear-gradient(
+    to top right,
+    var(--st-warn) 50%,
+    color-mix(in srgb, var(--st-warn) 40%, transparent) 50%
+  );
+}
+
+.ps-bars[data-style="blocks"] .ps-day[data-bucket="down"] {
+  background: linear-gradient(var(--st-down) 38%, transparent 38% 62%, var(--st-down) 62%);
+}
+
+.ps-bars[data-style="blocks"] .ps-day[data-bucket="none"] {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--st-empty);
+}
+
+/* Calendar: a grid of stops, with the shapes of the state glyphs */
+.ps-bars[data-style="calendar"] {
+  display: grid;
+}
+
+.ps-bars[data-style="calendar"] .ps-day {
+  height: 100%;
+  border-radius: 999px;
+}
+
+.ps-bars[data-style="calendar"] .ps-day[data-bucket="warn"] {
+  border-radius: 0;
+  background: var(--st-warn);
+  clip-path: polygon(50% 4%, 100% 96%, 0 96%);
+}
+
+.ps-bars[data-style="calendar"] .ps-day[data-bucket="down"] {
+  border-radius: 2px;
+}
+
+.ps-bars[data-style="calendar"] .ps-day[data-bucket="none"] {
+  background: none;
+  box-shadow: inset 0 0 0 2px var(--st-empty);
+}
+
+.ps-tip {
+  position: absolute;
+  z-index: 5;
+  padding: 9px 12px;
+  border-radius: var(--r-md);
+  background: var(--p-ink);
+  color: var(--p-surface);
+  font-size: 14px;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.ps-tip :is(.pg-glyph[data-state], .pg-muted) {
+  color: inherit;
+}

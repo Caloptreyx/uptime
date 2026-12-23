@@ -1,64 +1,21 @@
-import {
-  Bell,
-  BellOff,
-  type LucideIcon,
-  Mail,
-  Megaphone,
-  MoreHorizontal,
-  Pencil,
-  RotateCw,
-  Send,
-  Trash2,
-  Webhook,
-} from "lucide-react";
-import { type FormEvent, Fragment, useEffect, useMemo, useState } from "react";
+import { Bell, BellOff, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
+import { type FormEvent, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowGlyph } from "../components/BrandMark";
+import { ChannelIcon, channelKind } from "../components/ChannelIcon";
 import { CopyButton } from "../components/CopyButton";
 import { Dialog } from "../components/Dialog";
 import { EmptyState } from "../components/EmptyState";
 import { Menu } from "../components/Menu";
-import { PageHeader } from "../components/PageHeader";
-import { StatusGlyph, uiState } from "../components/StatusBadge";
-import {
-  type AlertManagerIntegrationItem,
-  type ChannelItem,
-  type ChannelUsage,
-  type CreateAlertManagerResponse,
-  api,
-} from "../lib/api";
+import { Notice } from "../components/Notice";
+import { PageHeader, Section } from "../components/PageHeader";
+import { StatusGlyph, StatusText, uiState } from "../components/StatusBadge";
+import { type AlertManagerIntegrationItem, type ChannelItem, type ChannelUsage, api } from "../lib/api";
+import { plural } from "../lib/format";
 import { useMonitorData } from "../lib/monitor-data";
-import "../styles/ops.css";
+import { ChannelDialog } from "./notifications/ChannelDialog";
+import { ReceiverDialog } from "./notifications/ReceiverDialog";
 
-/** Channel kinds, in picker order. A brand shows its own logo; the rest a neutral glyph. */
-const KINDS: Array<{ value: string; name: string; desc: string; logo?: string; glyph?: LucideIcon }> = [
-  { value: "slack", name: "Slack", desc: "Incoming webhook", logo: "/icons/slack.svg" },
-  { value: "discord", name: "Discord", desc: "Channel webhook", logo: "/icons/discord.svg" },
-  { value: "telegram", name: "Telegram", desc: "Bot message", logo: "/icons/telegram.svg" },
-  { value: "google_chat", name: "Google Chat", desc: "Space webhook", logo: "/icons/google-chat.svg" },
-  { value: "ntfy", name: "ntfy", desc: "Push to a topic", logo: "/icons/ntfy.svg" },
-  { value: "smtp", name: "Email", desc: "Your SMTP server", glyph: Mail },
-  { value: "webhook", name: "Webhook", desc: "Signed with HMAC-SHA256", glyph: Webhook },
-  { value: "apprise", name: "Apprise", desc: "Gateway to 90+ services", glyph: Megaphone },
-];
-
-const KIND = new Map(KINDS.map((k) => [k.value, k]));
-
-function KindIcon({ kind, large }: { kind: string; large?: boolean }) {
-  const k = KIND.get(kind);
-  const Glyph = k?.glyph ?? Bell;
-  return (
-    <span className={`ops-brand ${large ? "ops-brand--lg" : ""}`} aria-hidden="true">
-      {k?.logo ? <img src={k.logo} alt="" width={20} height={20} /> : <Glyph />}
-    </span>
-  );
-}
-
-function PrometheusIcon({ className }: { className?: string }) {
-  return <img src="/icons/prometheus.svg" alt="" width={20} height={20} className={className} />;
-}
-
-/** Host plus a masked path, so a channel row never prints a webhook secret in full. */
+/** Host plus a masked path, so a channel never prints a webhook secret in full. */
 function maskUrl(raw: string) {
   try {
     const u = new URL(raw);
@@ -71,210 +28,43 @@ function maskUrl(raw: string) {
 /** What a channel delivers to: shown text (masked when it is a secret URL) and the full copy value. */
 function channelTarget(ch: ChannelItem): { shown: string; copy?: string } | null {
   const c = ch.config as Record<string, string | undefined>;
+  if (ch.channel_type === "ntfy" && c.topic) {
+    return { shown: `${c.server_url ? maskUrl(c.server_url) : "ntfy.sh"}/${c.topic}` };
+  }
   const url = c.webhook_url ?? c.url ?? c.server_url ?? c.apprise_url;
   if (url) return { shown: maskUrl(url), copy: url };
   if (ch.channel_type === "telegram" && c.chat_id) return { shown: `Chat ${c.chat_id}` };
-  if (ch.channel_type === "ntfy" && c.topic) {
-    const server = c.server_url ? maskUrl(c.server_url) : "ntfy.sh";
-    return { shown: `${server}/${c.topic}` };
-  }
-  if (ch.channel_type === "smtp" && c.to) return { shown: `To ${c.to}` };
+  if (ch.channel_type === "smtp" && c.to) return { shown: c.to };
   return null;
 }
 
-function SecretField({ id, label, value }: { id: string; label: string; value: string }) {
-  return (
-    <div>
-      <div id={id} className="pg-label">
-        {label}
-      </div>
-      <div
-        className="flex items-center gap-1 rounded-[var(--r-md)] border pl-3"
-        style={{ borderColor: "var(--p-line)", backgroundColor: "var(--p-surface)" }}
-      >
-        <code
-          aria-labelledby={id}
-          className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap py-2.5 font-mono text-[12.5px]"
-        >
-          {value}
-        </code>
-        <CopyButton value={value} label={`Copy ${label.toLowerCase()}`} />
-      </div>
-    </div>
-  );
-}
-
-function ErrorLine({ children }: { children: string }) {
-  return (
-    <p role="alert" className="text-[13.5px]" style={{ color: "var(--st-down)" }}>
-      {children}
-    </p>
-  );
-}
-
-/** Enabled or disabled, as a glyph and a word. */
-function OnOff({ on }: { on: boolean }) {
-  const state = on ? "up" : "paused";
-  return (
-    <span className="pg-state" data-state={state}>
-      <StatusGlyph state={state} />
-      {on ? "Enabled" : "Disabled"}
-    </span>
-  );
-}
-
-/** One line on which monitors alert through a channel; null while it loads. */
-function usageSummary(usage: ChannelUsage | undefined): string | null {
-  if (!usage) return null;
-  const n = usage.attached.length;
-  const parts: string[] = [];
-  if (n > 0) parts.push(`${n} monitor${n === 1 ? "" : "s"}${usage.enabled ? "" : ", muted"}`);
-  if (usage.fallback.length > 0) parts.push(`${n > 0 ? "+ " : ""}${usage.fallback.length} without channels`);
-  return parts.length ? parts.join(" ") : "No monitors";
-}
-
-/** The monitors behind a channel's summary, as links. */
-function UsageList({ usage }: { usage: ChannelUsage }) {
-  const group = (title: string, hint: string, list: ChannelUsage["attached"]) =>
-    list.length > 0 && (
-      <div className="min-w-0">
-        <div className="text-[12.5px] font-medium">{title}</div>
-        <p className="pg-hint" style={{ marginTop: 2 }}>
-          {hint}
-        </p>
-        <ul className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1">
-          {list.map((m) => {
-            const state = uiState(m.status, m.paused);
-            return (
-              <li key={m.id}>
-                <Link to={`/monitors/${m.id}`} className="pg-link inline-flex items-center gap-1.5 text-[13px] font-normal">
-                  <StatusGlyph state={state} size={8} />
-                  {m.name}
-                  <span className="sr-only">, {state}</span>
-                </Link>
-              </li>
-            );
-          })}
-        </ul>
-      </div>
-    );
-  return (
-    <div className="grid gap-3 sm:grid-cols-2">
-      {group(
-        "Attached monitors",
-        usage.enabled
-          ? "These monitors alert this channel and their other attached channels."
-          : "These monitors are muted here while the channel is disabled.",
-        usage.attached,
-      )}
-      {group(
-        "Monitors without channels",
-        "They have no channel of their own, so they alert every enabled channel, this one included.",
-        usage.fallback,
-      )}
-      {usage.attached.length === 0 && usage.fallback.length === 0 && (
-        <p className="pg-hint" style={{ marginTop: 0 }}>
-          No monitor alerts through this channel. Attach it to a monitor in the monitor's alert settings.
-        </p>
-      )}
-    </div>
-  );
-}
-
-function RowsSkeleton() {
-  return (
-    <ul aria-busy="true" aria-label="Loading">
-      {[0, 1, 2].map((i) => (
-        <li
-          key={i}
-          className="flex items-center gap-3 border-b px-4 py-3 last:border-b-0"
-          style={{ borderColor: "var(--p-line)" }}
-        >
-          <div className="pg-skeleton h-7 w-7" />
-          <div className="pg-skeleton h-4 w-36" />
-          <div className="pg-skeleton hidden h-4 w-48 md:block" />
-          <div className="pg-skeleton ml-auto h-7 w-24" />
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-type PendingDelete =
-  | { kind: "channel"; id: string; name: string }
-  | { kind: "alertmanager"; id: string; name: string };
-
-type TestState = Record<string, { pending?: boolean; text?: string; ok?: boolean }>;
+type PendingDelete = { kind: "channel" | "receiver"; id: string; name: string };
+type Result = { pending?: boolean; text?: string; ok?: boolean };
 
 export function IntegrationsPage() {
-  const { monitors: monitorList } = useMonitorData();
-  const monitors = monitorList ?? [];
+  const { monitors } = useMonitorData();
   const [channels, setChannels] = useState<ChannelItem[] | null>(null);
-  const [alertManagers, setAlertManagers] = useState<AlertManagerIntegrationItem[] | null>(
-    null,
-  );
-  const [loadError, setLoadError] = useState<string | null>(null);
-
-  // Outbound channel form state
-  const [channelFormOpen, setChannelFormOpen] = useState(false);
-  const [name, setName] = useState("");
-  const [type, setType] = useState("slack");
-  const [webhookUrl, setWebhookUrl] = useState("");
-  const [secret, setSecret] = useState("");
-  const [botToken, setBotToken] = useState("");
-  const [chatId, setChatId] = useState("");
-  const [ntfyTopic, setNtfyTopic] = useState("");
-  const [ntfyServer, setNtfyServer] = useState("https://ntfy.sh");
-  const [ntfyToken, setNtfyToken] = useState("");
-  const [appriseUrl, setAppriseUrl] = useState("");
-  const [appriseTargets, setAppriseTargets] = useState("");
-  const [smtpHost, setSmtpHost] = useState("");
-  const [smtpPort, setSmtpPort] = useState(587);
-  const [smtpUser, setSmtpUser] = useState("");
-  const [smtpPassword, setSmtpPassword] = useState("");
-  const [smtpFrom, setSmtpFrom] = useState("");
-  const [smtpTo, setSmtpTo] = useState("");
-  const [channelError, setChannelError] = useState<string | null>(null);
-  const [savingChannel, setSavingChannel] = useState(false);
-  const [testState, setTestState] = useState<TestState>({});
+  const [receivers, setReceivers] = useState<AlertManagerIntegrationItem[] | null>(null);
   const [usage, setUsage] = useState<Record<string, ChannelUsage>>({});
-  const [usageOpen, setUsageOpen] = useState<string | null>(null);
-
-  // Rename
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [adding, setAdding] = useState<"channel" | "receiver" | null>(null);
+  const [results, setResults] = useState<Record<string, Result>>({});
   const [renaming, setRenaming] = useState<ChannelItem | null>(null);
-  const [renameValue, setRenameValue] = useState("");
-  const [renameError, setRenameError] = useState<string | null>(null);
-  const [savingRename, setSavingRename] = useState(false);
-
-  // Inbound AlertManager form state
-  const [amFormOpen, setAmFormOpen] = useState(false);
-  const [amName, setAmName] = useState("");
-  const [amAutoResolve, setAmAutoResolve] = useState(true);
-  const [amTitleTemplate, setAmTitleTemplate] = useState(
-    "[{{severity}}] {{alertname}} ({{service}})",
-  );
-  const [amDefaultMonitor, setAmDefaultMonitor] = useState("");
-  const [amError, setAmError] = useState<string | null>(null);
-  const [savingAm, setSavingAm] = useState(false);
-  const [createdAm, setCreatedAm] = useState<CreateAlertManagerResponse | null>(null);
-
-  const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [removing, setRemoving] = useState<PendingDelete | null>(null);
+  const [dialogError, setDialogError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const load = () => {
-    const fail = (err: unknown) =>
-      setLoadError(err instanceof Error ? err.message : "Could not load integrations");
+    const fail = (err: unknown) => setLoadError(err instanceof Error ? err.message : "Could not load the channels");
     setLoadError(null);
     api<ChannelItem[]>("/api/v1/channels")
       .then((list) => {
         setChannels(list);
-        // Which monitors alert through each channel; a failed lookup just leaves the cell empty.
-        Promise.allSettled(
-          list.map((ch) => api<ChannelUsage>(`/api/v1/channels/${ch.id}/monitors`)),
-        ).then((results) => {
+        // Which monitors alert through each channel; a failed lookup just leaves the line out.
+        Promise.allSettled(list.map((ch) => api<ChannelUsage>(`/api/v1/channels/${ch.id}/monitors`))).then((all) => {
           const next: Record<string, ChannelUsage> = {};
-          for (const r of results) if (r.status === "fulfilled") next[r.value.channel_id] = r.value;
+          for (const r of all) if (r.status === "fulfilled") next[r.value.channel_id] = r.value;
           setUsage(next);
         });
       })
@@ -283,971 +73,232 @@ export function IntegrationsPage() {
         fail(err);
       });
     api<AlertManagerIntegrationItem[]>("/api/v1/integrations/alertmanager")
-      .then(setAlertManagers)
+      .then(setReceivers)
       .catch((err) => {
-        setAlertManagers((prev) => prev ?? []);
+        setReceivers((prev) => prev ?? []);
         fail(err);
       });
   };
   useEffect(load, []);
 
-  const monitorNames = useMemo(
-    () => new Map(monitors.map((m) => [m.id, m.name])),
-    [monitors],
-  );
+  const report = (id: string, r: Result) => setResults((s) => ({ ...s, [id]: r }));
 
-  const handleCreate = async (e: FormEvent) => {
-    e.preventDefault();
-    setChannelError(null);
-    let config: Record<string, unknown> = {};
-    if (type === "discord" || type === "slack" || type === "google_chat") {
-      config = { webhook_url: webhookUrl.trim() };
-    } else if (type === "webhook") {
-      config = { url: webhookUrl.trim(), secret: secret.trim() || undefined };
-    } else if (type === "telegram") {
-      config = { bot_token: botToken.trim(), chat_id: chatId.trim() };
-    } else if (type === "ntfy") {
-      config = {
-        server_url: ntfyServer.trim() || undefined,
-        topic: ntfyTopic.trim(),
-        token: ntfyToken.trim() || undefined,
-      };
-    } else if (type === "apprise") {
-      config = {
-        server_url: appriseUrl.trim(),
-        urls: appriseTargets.trim() || undefined,
-      };
-    } else if (type === "smtp") {
-      config = {
-        host: smtpHost.trim(),
-        port: Number(smtpPort),
-        username: smtpUser.trim() || undefined,
-        password: smtpPassword || undefined,
-        from: smtpFrom.trim(),
-        to: smtpTo.trim(),
-      };
-    }
-
-    setSavingChannel(true);
+  const sendTest = async (ch: ChannelItem) => {
+    report(ch.id, { pending: true });
     try {
-      await api("/api/v1/channels", {
-        method: "POST",
-        body: JSON.stringify({ name, channel_type: type, config }),
-      });
-      setName("");
-      setWebhookUrl("");
-      setSecret("");
-      setBotToken("");
-      setChatId("");
-      setNtfyTopic("");
-      setNtfyToken("");
-      setAppriseUrl("");
-      setAppriseTargets("");
-      setSmtpUser("");
-      setSmtpPassword("");
-      setChannelFormOpen(false);
+      await api(`/api/v1/channels/${ch.id}/test`, { method: "POST" });
+      report(ch.id, { text: "Test alert sent.", ok: true });
+    } catch (err) {
+      report(ch.id, { text: err instanceof Error ? err.message : "Test delivery failed", ok: false });
+    }
+  };
+
+  const toggle = async (ch: ChannelItem) => {
+    try {
+      await api(`/api/v1/channels/${ch.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !ch.enabled }) });
+      report(ch.id, { text: ch.enabled ? "Turned off. It gets no alerts." : "Turned on.", ok: true });
       load();
     } catch (err) {
-      setChannelError(err instanceof Error ? err.message : "Could not save the channel");
+      report(ch.id, { text: err instanceof Error ? err.message : "Could not update the channel", ok: false });
+    }
+  };
+
+  const inDialog = async (request: () => Promise<unknown>, fallback: string, done: () => void) => {
+    setDialogError(null);
+    setBusy(true);
+    try {
+      await request();
+      done();
+      load();
+    } catch (err) {
+      setDialogError(err instanceof Error ? err.message : fallback);
     } finally {
-      setSavingChannel(false);
+      setBusy(false);
     }
   };
 
-  const handleCreateAlertManager = async (e: FormEvent) => {
-    e.preventDefault();
-    setAmError(null);
-    setSavingAm(true);
-    try {
-      const res = await api<CreateAlertManagerResponse>("/api/v1/integrations/alertmanager", {
-        method: "POST",
-        body: JSON.stringify({
-          name: amName.trim(),
-          auto_resolve: amAutoResolve,
-          title_template: amTitleTemplate.trim() || null,
-          default_monitor_id: amDefaultMonitor || null,
-        }),
-      });
-      setCreatedAm(res);
-      setAmName("");
-      setAmFormOpen(false);
-      load();
-    } catch (err) {
-      setAmError(
-        err instanceof Error ? err.message : "Failed to create AlertManager integration",
-      );
-    } finally {
-      setSavingAm(false);
-    }
-  };
-
-  const handleTest = async (id: string) => {
-    setTestState((s) => ({ ...s, [id]: { pending: true } }));
-    try {
-      await api(`/api/v1/channels/${id}/test`, { method: "POST" });
-      setTestState((s) => ({ ...s, [id]: { text: "Test alert sent.", ok: true } }));
-    } catch (err) {
-      setTestState((s) => ({
-        ...s,
-        [id]: {
-          text: err instanceof Error ? err.message : "Test delivery failed",
-          ok: false,
-        },
-      }));
-    }
-  };
-
-  const toggleChannel = async (ch: ChannelItem) => {
-    try {
-      await api(`/api/v1/channels/${ch.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ enabled: !ch.enabled }),
-      });
-      setTestState((s) => ({
-        ...s,
-        [ch.id]: { text: ch.enabled ? "Channel disabled." : "Channel enabled.", ok: true },
-      }));
-      load();
-    } catch (err) {
-      setTestState((s) => ({
-        ...s,
-        [ch.id]: {
-          text: err instanceof Error ? err.message : "Could not update the channel",
-          ok: false,
-        },
-      }));
-    }
-  };
-
-  const handleRename = async (e: FormEvent) => {
+  const rename = (e: FormEvent) => {
     e.preventDefault();
     if (!renaming) return;
-    setRenameError(null);
-    setSavingRename(true);
-    try {
-      await api(`/api/v1/channels/${renaming.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ name: renameValue.trim() }),
-      });
-      setRenaming(null);
-      load();
-    } catch (err) {
-      setRenameError(err instanceof Error ? err.message : "Could not rename the channel");
-    } finally {
-      setSavingRename(false);
-    }
+    void inDialog(
+      () => api(`/api/v1/channels/${renaming.id}`, { method: "PATCH", body: JSON.stringify({ name: newName.trim() }) }),
+      "Could not rename the channel",
+      () => setRenaming(null),
+    );
   };
 
-  const confirmDelete = async () => {
-    if (!pendingDelete) return;
-    setDeleting(true);
-    setDeleteError(null);
-    try {
-      if (pendingDelete.kind === "channel") {
-        await api(`/api/v1/channels/${pendingDelete.id}`, { method: "DELETE" });
-      } else {
-        await api(`/api/v1/integrations/alertmanager/${pendingDelete.id}`, {
-          method: "DELETE",
-        });
-        if (createdAm?.integration.id === pendingDelete.id) setCreatedAm(null);
-      }
-      setPendingDelete(null);
-      load();
-    } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : "Could not delete");
-    } finally {
-      setDeleting(false);
-    }
+  const remove = () => {
+    if (!removing) return;
+    const path = removing.kind === "channel" ? "channels" : "integrations/alertmanager";
+    void inDialog(
+      () => api(`/api/v1/${path}/${removing.id}`, { method: "DELETE" }),
+      "Could not delete it",
+      () => setRemoving(null),
+    );
   };
 
-  const askDelete = (d: PendingDelete) => {
-    setDeleteError(null);
-    setPendingDelete(d);
+  const ask = (d: PendingDelete) => {
+    setDialogError(null);
+    setRemoving(d);
   };
 
-  const toggleChannelForm = () => {
-    setChannelError(null);
-    setChannelFormOpen((o) => !o);
-  };
-
-  const toggleAmForm = () => {
-    setAmError(null);
-    setAmFormOpen((o) => !o);
-  };
-
-  const channelMenu = (ch: ChannelItem) => (
-    <Menu
-      label={`Actions for ${ch.name}`}
-      triggerLabel={`More actions for ${ch.name}`}
-      triggerClassName="pg-icon-btn"
-      align="end"
-      items={[
-        {
-          label: "Rename channel",
-          icon: Pencil,
-          onSelect: () => {
-            setRenameError(null);
-            setRenameValue(ch.name);
-            setRenaming(ch);
-          },
-        },
-        {
-          label: ch.enabled ? "Disable channel" : "Enable channel",
-          icon: ch.enabled ? BellOff : Bell,
-          onSelect: () => toggleChannel(ch),
-        },
-        { separator: true },
-        {
-          label: "Delete channel",
-          icon: Trash2,
-          danger: true,
-          onSelect: () => askDelete({ kind: "channel", id: ch.id, name: ch.name }),
-        },
-      ]}
-    >
-      <MoreHorizontal className="h-4 w-4" />
-    </Menu>
+  const addChannel = (
+    <button type="button" onClick={() => setAdding("channel")} className="pg-btn pg-btn--primary">
+      Add channel
+    </button>
   );
-
-  const usageButton = (ch: ChannelItem, panelId: string) => {
-    const text = usageSummary(usage[ch.id]);
-    if (text === null) return <span className="pg-skeleton inline-block h-3 w-20" aria-hidden="true" />;
-    const open = usageOpen === ch.id;
-    return (
-      <button
-        type="button"
-        className="pg-link text-[13px] font-normal"
-        aria-expanded={open}
-        aria-controls={panelId}
-        onClick={() => setUsageOpen(open ? null : ch.id)}
-      >
-        {text}
-      </button>
-    );
-  };
-
-  const usagePanel = (ch: ChannelItem, id: string) =>
-    usageOpen === ch.id && usage[ch.id] ? (
-      <div id={id} className="py-2">
-        <UsageList usage={usage[ch.id]} />
-      </div>
-    ) : null;
-
-  const testButton = (ch: ChannelItem) => {
-    const test = testState[ch.id];
-    return (
-      <button
-        type="button"
-        onClick={() => handleTest(ch.id)}
-        disabled={test?.pending}
-        className="pg-btn pg-btn--secondary pg-btn--compact"
-      >
-        <Send className="h-3.5 w-3.5" aria-hidden="true" />
-        <span>{test?.pending ? "Sending..." : "Send test"}</span>
-      </button>
-    );
-  };
-
-  const testResult = (ch: ChannelItem) => {
-    const test = testState[ch.id];
-    if (!test?.text) return null;
-    return (
-      <p
-        role={test.ok ? "status" : "alert"}
-        className="pg-state text-[12.5px]"
-        data-state={test.ok ? "up" : "down"}
-        style={{ whiteSpace: "normal" }}
-      >
-        <StatusGlyph state={test.ok ? "up" : "down"} size={9} />
-        <span className="[overflow-wrap:anywhere]">{test.text}</span>
-      </p>
-    );
-  };
-
-  const destination = (ch: ChannelItem) => {
-    const target = channelTarget(ch);
-    if (!target) return <span style={{ color: "var(--p-muted)" }}>Not shown</span>;
-    return (
-      <span className="flex min-w-0 items-center gap-1">
-        <span className="pg-num truncate text-[12.5px]" style={{ color: "var(--p-muted)" }} title={target.shown}>
-          {target.shown}
-        </span>
-        {target.copy && <CopyButton value={target.copy} label={`Copy URL for ${ch.name}`} />}
-      </span>
-    );
-  };
-
-  const channelsEmpty = channels !== null && channels.length === 0;
-  const enabledCount = channels?.filter((c) => c.enabled).length ?? 0;
-  const amEmpty = alertManagers !== null && alertManagers.length === 0;
+  const enabled = channels?.filter((c) => c.enabled).length ?? 0;
 
   return (
-    <div className="pg-enter space-y-5">
+    <div className="space-y-9">
       <PageHeader
         title="Notifications"
-        description="Where Uptime sends alerts when a monitor changes state, and the Prometheus AlertManager receivers that open incidents."
-        actions={
-          !(channelsEmpty && !channelFormOpen) && (
-            <button
-              type="button"
-              aria-expanded={channelFormOpen}
-              aria-controls="channel-form"
-              onClick={toggleChannelForm}
-              className="pg-btn pg-btn--primary"
-            >
-              <span>Add channel</span>
-              <ArrowGlyph />
-            </button>
-          )
-        }
+        description="Uptime alerts these channels when a monitor goes down, degrades or recovers."
+        actions={channels && channels.length > 0 && addChannel}
       />
 
       {loadError && (
-        <div
-          className="pg-panel flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-          style={{ borderColor: "var(--st-down-line)" }}
+        <Notice
+          tone="down"
+          action={
+            <button type="button" onClick={load} className="pg-btn pg-btn--secondary pg-btn--compact">
+              Try again
+            </button>
+          }
         >
-          <ErrorLine>{loadError}</ErrorLine>
-          <button type="button" onClick={load} className="pg-btn pg-btn--secondary pg-btn--compact">
-            <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Retry</span>
-          </button>
-        </div>
+          {loadError}
+        </Notice>
       )}
 
-      {/* Outbound notification channels */}
-      <section aria-labelledby="channels-title" className="pg-panel overflow-hidden">
-        <div className="pg-panel__head">
-          <h2 id="channels-title" className="pg-section-title">
-            Channels
-          </h2>
-          {channels && channels.length > 0 && (
-            <span className="text-[12.5px]" style={{ color: "var(--p-muted)" }}>
-              <span className="pg-num">{enabledCount}</span> of{" "}
-              <span className="pg-num">{channels.length}</span> enabled
-            </span>
-          )}
-        </div>
-
-        {channelFormOpen && (
-          <form
-            id="channel-form"
-            onSubmit={handleCreate}
-            aria-label="Add channel"
-            className="ops-inset space-y-5 px-4 py-4 sm:px-5"
-            style={{ borderTop: 0, borderBottom: "1px solid var(--p-line)" }}
-          >
-            <fieldset>
-              <legend className="pg-label">Kind</legend>
-              <div className="ops-kinds">
-                {KINDS.map((k) => (
-                  <label key={k.value} className="ops-kind">
-                    <input
-                      type="radio"
-                      name="ch-type"
-                      value={k.value}
-                      checked={type === k.value}
-                      onChange={() => setType(k.value)}
-                    />
-                    <KindIcon kind={k.value} large />
-                    <span className="min-w-0">
-                      <span className="ops-kind__name">{k.name}</span>
-                      <span className="ops-kind__desc">{k.desc}</span>
-                    </span>
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <div className="md:col-span-2 md:max-w-[calc(50%-8px)]">
-                <label htmlFor="ch-name" className="pg-label">
-                  Channel name
-                </label>
-                <input
-                  id="ch-name"
-                  type="text"
-                  required
-                  autoFocus
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="#ops-alerts"
-                  className="pg-input"
-                />
-              </div>
-
-              {(type === "discord" ||
-                type === "slack" ||
-                type === "google_chat" ||
-                type === "webhook") && (
-                <div className={type === "webhook" ? "" : "md:col-span-2"}>
-                  <label htmlFor="ch-webhook" className="pg-label">
-                    Webhook URL
-                  </label>
-                  <input
-                    id="ch-webhook"
-                    type="url"
-                    required
-                    value={webhookUrl}
-                    onChange={(e) => setWebhookUrl(e.target.value)}
-                    placeholder={
-                      type === "google_chat"
-                        ? "https://chat.googleapis.com/v1/spaces/..."
-                        : "https://hooks.example.com/..."
-                    }
-                    className="pg-input font-mono"
-                  />
-                </div>
-              )}
-
-              {type === "webhook" && (
-                <div>
-                  <label htmlFor="ch-secret" className="pg-label">
-                    HMAC signing secret (optional)
-                  </label>
-                  <input
-                    id="ch-secret"
-                    type="password"
-                    autoComplete="off"
-                    value={secret}
-                    onChange={(e) => setSecret(e.target.value)}
-                    placeholder="whsec_..."
-                    className="pg-input font-mono"
-                  />
-                </div>
-              )}
-
-              {type === "apprise" && (
-                <>
-                  <div className="md:col-span-2">
-                    <label htmlFor="ch-apprise-url" className="pg-label">
-                      Apprise API endpoint URL
-                    </label>
-                    <input
-                      id="ch-apprise-url"
-                      type="url"
-                      required
-                      value={appriseUrl}
-                      onChange={(e) => setAppriseUrl(e.target.value)}
-                      placeholder="https://apprise.internal/notify/ops"
-                      className="pg-input font-mono"
-                    />
-                  </div>
-                  <div className="md:col-span-2">
-                    <label htmlFor="ch-apprise-targets" className="pg-label">
-                      Target URLs (optional with a stateful Apprise key)
-                    </label>
-                    <input
-                      id="ch-apprise-targets"
-                      type="text"
-                      value={appriseTargets}
-                      onChange={(e) => setAppriseTargets(e.target.value)}
-                      placeholder="pover://user@token, gotify://host/token"
-                      className="pg-input font-mono"
-                    />
-                  </div>
-                </>
-              )}
-
-              {type === "telegram" && (
-                <>
-                  <div>
-                    <label htmlFor="ch-tg-token" className="pg-label">
-                      Bot token
-                    </label>
-                    <input
-                      id="ch-tg-token"
-                      type="password"
-                      autoComplete="off"
-                      required
-                      value={botToken}
-                      onChange={(e) => setBotToken(e.target.value)}
-                      placeholder="123456:ABC-DEF..."
-                      className="pg-input font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="ch-tg-chat" className="pg-label">
-                      Chat ID
-                    </label>
-                    <input
-                      id="ch-tg-chat"
-                      type="text"
-                      required
-                      value={chatId}
-                      onChange={(e) => setChatId(e.target.value)}
-                      placeholder="-1001234567890"
-                      className="pg-input font-mono"
-                    />
-                  </div>
-                </>
-              )}
-
-              {type === "ntfy" && (
-                <>
-                  <div>
-                    <label htmlFor="ch-ntfy-server" className="pg-label">
-                      Server URL
-                    </label>
-                    <input
-                      id="ch-ntfy-server"
-                      type="url"
-                      value={ntfyServer}
-                      onChange={(e) => setNtfyServer(e.target.value)}
-                      placeholder="https://ntfy.sh"
-                      className="pg-input font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="ch-ntfy-topic" className="pg-label">
-                      Topic name
-                    </label>
-                    <input
-                      id="ch-ntfy-topic"
-                      type="text"
-                      required
-                      value={ntfyTopic}
-                      onChange={(e) => setNtfyTopic(e.target.value)}
-                      placeholder="uptime-ops"
-                      className="pg-input font-mono"
-                    />
-                  </div>
-                  <div className="md:col-span-2">
-                    <label htmlFor="ch-ntfy-token" className="pg-label">
-                      Access token (optional)
-                    </label>
-                    <input
-                      id="ch-ntfy-token"
-                      type="password"
-                      autoComplete="off"
-                      value={ntfyToken}
-                      onChange={(e) => setNtfyToken(e.target.value)}
-                      placeholder="tk_..."
-                      className="pg-input font-mono"
-                    />
-                  </div>
-                </>
-              )}
-
-              {type === "smtp" && (
-                <>
-                  <div>
-                    <label htmlFor="ch-smtp-host" className="pg-label">
-                      SMTP host
-                    </label>
-                    <input
-                      id="ch-smtp-host"
-                      type="text"
-                      required
-                      value={smtpHost}
-                      onChange={(e) => setSmtpHost(e.target.value)}
-                      placeholder="smtp.mailgun.org"
-                      className="pg-input font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="ch-smtp-port" className="pg-label">
-                      Port
-                    </label>
-                    <input
-                      id="ch-smtp-port"
-                      type="number"
-                      required
-                      min={1}
-                      max={65535}
-                      value={smtpPort}
-                      onChange={(e) => setSmtpPort(Number(e.target.value))}
-                      aria-describedby="ch-smtp-hint"
-                      className="pg-input font-mono"
-                    />
-                    <p id="ch-smtp-hint" className="pg-hint">
-                      465 uses implicit TLS. Other ports upgrade with STARTTLS.
-                    </p>
-                  </div>
-                  <div>
-                    <label htmlFor="ch-smtp-user" className="pg-label">
-                      Username (optional)
-                    </label>
-                    <input
-                      id="ch-smtp-user"
-                      type="text"
-                      autoComplete="off"
-                      value={smtpUser}
-                      onChange={(e) => setSmtpUser(e.target.value)}
-                      className="pg-input font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="ch-smtp-password" className="pg-label">
-                      Password (optional)
-                    </label>
-                    <input
-                      id="ch-smtp-password"
-                      type="password"
-                      autoComplete="new-password"
-                      value={smtpPassword}
-                      onChange={(e) => setSmtpPassword(e.target.value)}
-                      className="pg-input font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="ch-smtp-from" className="pg-label">
-                      From address
-                    </label>
-                    <input
-                      id="ch-smtp-from"
-                      type="email"
-                      required
-                      value={smtpFrom}
-                      onChange={(e) => setSmtpFrom(e.target.value)}
-                      placeholder="alerts@company.example"
-                      className="pg-input"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="ch-smtp-to" className="pg-label">
-                      Recipient address
-                    </label>
-                    <input
-                      id="ch-smtp-to"
-                      type="email"
-                      required
-                      value={smtpTo}
-                      onChange={(e) => setSmtpTo(e.target.value)}
-                      placeholder="oncall@company.example"
-                      className="pg-input"
-                    />
-                  </div>
-                </>
-              )}
-            </div>
-
-            {channelError && <ErrorLine>{channelError}</ErrorLine>}
-
-            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-              <button
-                type="button"
-                onClick={() => setChannelFormOpen(false)}
-                className="pg-btn pg-btn--secondary"
-              >
-                Cancel
-              </button>
-              <button type="submit" disabled={savingChannel} className="pg-btn pg-btn--primary">
-                {savingChannel ? "Saving..." : "Save channel"}
-              </button>
-            </div>
-          </form>
-        )}
-
+      <Section
+        id="channels-title"
+        title="Channels"
+        aside={channels && channels.length > 0 && <span className="pg-num">{`${enabled} of ${channels.length} on`}</span>}
+      >
         {channels === null ? (
-          <RowsSkeleton />
+          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3" role="status" aria-label="Loading channels">
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="pg-skeleton h-52" />
+            ))}
+          </div>
         ) : channels.length === 0 ? (
-          !channelFormOpen && (
-            <EmptyState
-              icon={Bell}
-              title="No notification channels"
-              action={
-                <div className="space-y-4">
-                  <ul className="flex flex-wrap gap-x-4 gap-y-2">
-                    {KINDS.map((k) => (
-                      <li key={k.value} className="flex items-center gap-2 text-[13px]">
-                        <KindIcon kind={k.value} />
-                        <span style={{ color: "var(--p-muted)" }}>{k.name}</span>
-                      </li>
-                    ))}
-                  </ul>
-                  <button
-                    type="button"
-                    aria-expanded={channelFormOpen}
-                    aria-controls="channel-form"
-                    onClick={toggleChannelForm}
-                    className="pg-btn pg-btn--primary"
-                  >
-                    <span>Add channel</span>
-                    <ArrowGlyph />
-                  </button>
-                </div>
-              }
-            >
-              Add a channel so Uptime can tell your team when a monitor goes down or recovers.
+          <div className="pg-panel">
+            <EmptyState title="Nobody hears about an outage yet" action={addChannel}>
+              Send alerts to Slack, Discord, Telegram, Google Chat, ntfy, email, a webhook or Apprise.
             </EmptyState>
-          )
+          </div>
         ) : (
-          <>
-            <table className="pg-table hidden lg:table">
-              <thead>
-                <tr>
-                  <th scope="col">Channel</th>
-                  <th scope="col">Kind</th>
-                  <th scope="col">Destination</th>
-                  <th scope="col">Monitors</th>
-                  <th scope="col">State</th>
-                  <th scope="col">
-                    <span className="sr-only">Actions</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {channels.map((ch) => {
-                  const result = testResult(ch);
-                  return (
-                    <Fragment key={ch.id}>
-                      <tr>
-                        <td>
-                          <span className="flex min-w-0 items-center gap-2.5">
-                            <KindIcon kind={ch.channel_type} />
-                            <span className="truncate font-medium">{ch.name}</span>
-                          </span>
-                        </td>
-                        <td className="whitespace-nowrap">
-                          {KIND.get(ch.channel_type)?.name ?? ch.channel_type}
-                        </td>
-                        <td className="max-w-[260px]">{destination(ch)}</td>
-                        <td className="whitespace-nowrap">{usageButton(ch, `usage-t-${ch.id}`)}</td>
-                        <td>
-                          <OnOff on={ch.enabled} />
-                        </td>
-                        <td className="w-[1%] whitespace-nowrap py-1">
-                          <span className="flex items-center justify-end gap-1.5">
-                            {testButton(ch)}
-                            {channelMenu(ch)}
-                          </span>
-                        </td>
-                      </tr>
-                      {usageOpen === ch.id && usage[ch.id] && (
-                        <tr>
-                          <td colSpan={6} style={{ height: "auto" }}>
-                            {usagePanel(ch, `usage-t-${ch.id}`)}
-                          </td>
-                        </tr>
-                      )}
-                      {result && (
-                        <tr>
-                          <td colSpan={6} className="py-2" style={{ height: "auto" }}>
-                            {result}
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
-
-            {/* Stacked records below 1024px */}
-            <ul className="lg:hidden">
-              {channels.map((ch) => (
-                <li key={ch.id} className="ops-record">
-                  <div className="flex items-center gap-3">
-                    <KindIcon kind={ch.channel_type} large />
+          <ul className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+            {channels.map((ch) => {
+              const target = channelTarget(ch);
+              const result = results[ch.id];
+              return (
+                <li key={ch.id} className="pg-panel flex flex-col p-5">
+                  <div className="flex items-start gap-3">
+                    <ChannelIcon type={ch.channel_type} size={32} />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[14px] font-medium">{ch.name}</div>
-                      <div className="flex flex-wrap items-center gap-x-2.5 text-[12.5px]" style={{ color: "var(--p-muted)" }}>
-                        <span>{KIND.get(ch.channel_type)?.name ?? ch.channel_type}</span>
-                        <OnOff on={ch.enabled} />
-                      </div>
+                      <h3 className="truncate text-[19px] leading-tight">{ch.name}</h3>
+                      <p className="pg-muted truncate">{channelKind(ch.channel_type).label}</p>
                     </div>
-                    {channelMenu(ch)}
+                    <StatusText state={ch.enabled ? "up" : "paused"} label={ch.enabled ? "On" : "Off"} />
                   </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">{destination(ch)}</div>
-                    {testButton(ch)}
+                  <div className="mt-3 flex min-h-[38px] items-center justify-between gap-2 border-t border-[var(--p-line)] pt-2">
+                    <span className="truncate font-mono text-[14px]">{target?.shown ?? "Destination hidden"}</span>
+                    {target?.copy && <CopyButton value={target.copy} label={`Copy the URL of ${ch.name}`} />}
                   </div>
-                  <div className="text-[13px]">
-                    <span className="mr-2" style={{ color: "var(--p-muted)" }}>
-                      Monitors
-                    </span>
-                    {usageButton(ch, `usage-l-${ch.id}`)}
+                  <Usage usage={usage[ch.id]} />
+                  <div className="mt-auto flex items-center gap-2 pt-4">
+                    <button
+                      type="button"
+                      onClick={() => sendTest(ch)}
+                      disabled={result?.pending}
+                      className="pg-btn pg-btn--secondary flex-1"
+                    >
+                      {result?.pending ? "Sending" : "Send test"}
+                    </button>
+                    <Menu
+                      label={`Actions for ${ch.name}`}
+                      triggerLabel={`More actions for ${ch.name}`}
+                      triggerClassName="pg-icon-btn"
+                      align="end"
+                      items={[
+                        {
+                          label: "Rename channel",
+                          icon: Pencil,
+                          onSelect: () => {
+                            setDialogError(null);
+                            setNewName(ch.name);
+                            setRenaming(ch);
+                          },
+                        },
+                        {
+                          label: ch.enabled ? "Turn off" : "Turn on",
+                          icon: ch.enabled ? BellOff : Bell,
+                          onSelect: () => toggle(ch),
+                        },
+                        { separator: true },
+                        {
+                          label: "Delete channel",
+                          icon: Trash2,
+                          danger: true,
+                          onSelect: () => ask({ kind: "channel", id: ch.id, name: ch.name }),
+                        },
+                      ]}
+                    >
+                      <MoreHorizontal aria-hidden="true" />
+                    </Menu>
                   </div>
-                  {usagePanel(ch, `usage-l-${ch.id}`)}
-                  {testResult(ch)}
+                  <div aria-live="polite">
+                    {result?.text && (
+                      <p className="mt-3">
+                        <StatusText
+                          state={result.ok ? "up" : "down"}
+                          label={result.text}
+                          className="!whitespace-normal [overflow-wrap:anywhere]"
+                        />
+                      </p>
+                    )}
+                  </div>
                 </li>
-              ))}
-            </ul>
-
-            <p className="pg-hint border-t px-4 py-2.5 sm:px-5" style={{ borderColor: "var(--p-line)", marginTop: 0 }}>
-              A monitor with its own channels alerts only those. A monitor with none alerts every
-              enabled channel.
-            </p>
-          </>
+              );
+            })}
+          </ul>
         )}
-      </section>
+      </Section>
 
-      {/* Inbound Prometheus AlertManager receivers */}
-      <section aria-labelledby="am-title" className="pg-panel overflow-hidden">
-        <div className="flex flex-col gap-3 border-b px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5" style={{ borderColor: "var(--p-line)" }}>
-          <div className="flex min-w-0 items-start gap-3">
-            <span className="ops-brand ops-brand--lg" aria-hidden="true">
-              <PrometheusIcon />
-            </span>
-            <div className="min-w-0">
-              <h2 id="am-title" className="pg-section-title">
-                AlertManager receivers
-              </h2>
-              <p className="mt-0.5 max-w-[70ch] text-[13px] leading-relaxed" style={{ color: "var(--p-muted)" }}>
-                Accept Prometheus AlertManager v4 webhooks, deduplicate by fingerprint, fill{" "}
-                <code className="font-mono text-[12px]">{"{{label}}"}</code> templates and resolve
-                incidents when alerts clear.
-              </p>
-            </div>
-          </div>
-          {!(amEmpty && !amFormOpen && !createdAm) && (
-            <button
-              type="button"
-              aria-expanded={amFormOpen}
-              aria-controls="am-form"
-              onClick={toggleAmForm}
-              className="pg-btn pg-btn--secondary shrink-0 self-start sm:self-center"
-            >
-              <Webhook className="h-4 w-4" aria-hidden="true" />
-              <span>Add receiver</span>
+      <Section
+        id="am-title"
+        title={
+          <span className="inline-flex items-center gap-2.5">
+            <img src="/icons/prometheus.svg" alt="" width={22} height={22} />
+            AlertManager receivers
+          </span>
+        }
+        aside={
+          receivers &&
+          receivers.length > 0 && (
+            <button type="button" onClick={() => setAdding("receiver")} className="pg-btn pg-btn--secondary">
+              Add receiver
             </button>
-          )}
-        </div>
-
-        {amFormOpen && (
-          <form
-            id="am-form"
-            onSubmit={handleCreateAlertManager}
-            aria-label="Add AlertManager receiver"
-            className="ops-inset space-y-4 px-4 py-4 sm:px-5"
-            style={{ borderTop: 0, borderBottom: "1px solid var(--p-line)" }}
-          >
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-              <div>
-                <label htmlFor="am-name" className="pg-label">
-                  Receiver name
-                </label>
-                <input
-                  id="am-name"
-                  type="text"
-                  required
-                  autoFocus
-                  value={amName}
-                  onChange={(e) => setAmName(e.target.value)}
-                  placeholder="k8s-prod-alertmanager"
-                  className="pg-input"
-                />
-              </div>
-              <div>
-                <label htmlFor="am-template" className="pg-label">
-                  Incident title template (optional)
-                </label>
-                <input
-                  id="am-template"
-                  type="text"
-                  value={amTitleTemplate}
-                  onChange={(e) => setAmTitleTemplate(e.target.value)}
-                  placeholder="[{{severity}}] {{alertname}} ({{instance}})"
-                  className="pg-input font-mono text-[13px]"
-                />
-              </div>
-              <div>
-                <label htmlFor="am-monitor" className="pg-label">
-                  Link incidents to monitor (optional)
-                </label>
-                <select
-                  id="am-monitor"
-                  value={amDefaultMonitor}
-                  onChange={(e) => setAmDefaultMonitor(e.target.value)}
-                  className="pg-select"
-                >
-                  <option value="">Organization-level incidents</option>
-                  {monitors.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <label className="flex min-h-[44px] cursor-pointer items-start gap-2.5 text-[13.5px]">
-              <input
-                type="checkbox"
-                checked={amAutoResolve}
-                onChange={(e) => setAmAutoResolve(e.target.checked)}
-                className="pg-check mt-0.5 shrink-0"
-              />
-              <span>
-                Resolve matching open incidents when AlertManager sends{" "}
-                <code className="font-mono text-[12.5px]">status: resolved</code>
-              </span>
-            </label>
-
-            {amError && <ErrorLine>{amError}</ErrorLine>}
-
-            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-              <button
-                type="button"
-                onClick={() => setAmFormOpen(false)}
-                className="pg-btn pg-btn--secondary"
-              >
-                Cancel
-              </button>
-              <button type="submit" disabled={savingAm} className="pg-btn pg-btn--primary">
-                {savingAm ? "Creating..." : "Create receiver"}
-              </button>
-            </div>
-          </form>
-        )}
-
-        {createdAm && (
-          <div
-            className="space-y-4 border-b px-4 py-4 sm:px-5"
-            style={{ borderColor: "var(--st-up-line)", backgroundColor: "var(--st-up-bg)" }}
-          >
-            <div>
-              <h3 className="pg-state text-[14px]" data-state="up">
-                <StatusGlyph state="up" />
-                Receiver {createdAm.integration.name} created
-              </h3>
-              <p className="mt-1 text-[13.5px]" style={{ color: "var(--p-muted)" }}>
-                Copy the bearer token now. Uptime shows it once; point AlertManager's webhook
-                config at the URL and send the token in the Authorization header.
-              </p>
-            </div>
-            <SecretField id="am-created-url" label="Webhook URL" value={createdAm.webhook_url} />
-            <SecretField id="am-created-token" label="Bearer token" value={createdAm.raw_token} />
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={() => setCreatedAm(null)}
-                className="pg-btn pg-btn--secondary"
-              >
-                I saved the token
-              </button>
-            </div>
-          </div>
-        )}
-
-        {alertManagers === null ? (
-          <RowsSkeleton />
-        ) : alertManagers.length === 0 ? (
-          !amFormOpen &&
-          !createdAm && (
+          )
+        }
+      >
+        <div className="pg-panel overflow-hidden">
+          {receivers === null ? (
+            <div className="pg-skeleton m-5 h-16" />
+          ) : receivers.length === 0 ? (
             <EmptyState
-              icon={Webhook}
-              title="No AlertManager receivers"
+              title="No receiver"
               action={
-                <button
-                  type="button"
-                  aria-expanded={amFormOpen}
-                  aria-controls="am-form"
-                  onClick={toggleAmForm}
-                  className="pg-btn pg-btn--secondary"
-                >
-                  <Webhook className="h-4 w-4" aria-hidden="true" />
-                  <span>Add receiver</span>
+                <button type="button" onClick={() => setAdding("receiver")} className="pg-btn pg-btn--secondary">
+                  Add receiver
                 </button>
               }
             >
-              Add a receiver to turn firing Prometheus alerts into Uptime incidents.
+              A receiver turns firing Prometheus alerts into incidents here, and resolves them when the alert clears.
             </EmptyState>
-          )
-        ) : (
-          <>
-            <table className="pg-table hidden lg:table">
+          ) : (
+            <table className="pg-table pg-table--stack">
               <thead>
                 <tr>
                   <th scope="col">Receiver</th>
@@ -1262,119 +313,60 @@ export function IntegrationsPage() {
                 </tr>
               </thead>
               <tbody>
-                {alertManagers.map((am) => (
+                {receivers.map((am) => (
                   <tr key={am.id}>
-                    <td className="font-medium">{am.name}</td>
-                    <td className="max-w-[260px]">
+                    <td className="font-semibold">{am.name}</td>
+                    <td data-label="Webhook URL" className="md:max-w-[210px]">
                       <span className="flex min-w-0 items-center gap-1">
-                        <span className="pg-num truncate text-[12.5px]" style={{ color: "var(--p-muted)" }}>
-                          POST {maskUrl(am.webhook_url)}
-                        </span>
-                        <CopyButton value={am.webhook_url} label={`Copy webhook URL for ${am.name}`} />
+                        <span className="truncate font-mono text-[14px]">{maskUrl(am.webhook_url)}</span>
+                        <CopyButton value={am.webhook_url} label={`Copy the webhook URL of ${am.name}`} />
                       </span>
                     </td>
-                    <td>
-                      <span className="pg-num text-[12.5px]" style={{ color: "var(--p-muted)" }} title="Token prefix">
-                        {am.token_prefix}...
-                      </span>
+                    <td data-label="Token" className="font-mono text-[14px]">
+                      {am.token_prefix}...
                     </td>
-                    <td className="max-w-[180px] truncate">
+                    <td data-label="Incidents on">
                       {am.default_monitor_id
-                        ? (monitorNames.get(am.default_monitor_id) ?? "A monitor")
+                        ? (monitors?.find((m) => m.id === am.default_monitor_id)?.name ?? "A monitor")
                         : "Organization"}
                     </td>
-                    <td>{am.auto_resolve ? "Yes" : "No"}</td>
-                    <td>
-                      <OnOff on={am.enabled} />
+                    <td data-label="Auto-resolve">{am.auto_resolve ? "Yes" : "No"}</td>
+                    <td data-label="State">
+                      <StatusText state={am.enabled ? "up" : "paused"} label={am.enabled ? "On" : "Off"} />
                     </td>
-                    <td className="w-[1%] text-right">
-                      <Menu
-                        label={`Actions for ${am.name}`}
-                        triggerLabel={`More actions for ${am.name}`}
-                        triggerClassName="pg-icon-btn"
-                        align="end"
-                        items={[
-                          {
-                            label: "Delete receiver",
-                            icon: Trash2,
-                            danger: true,
-                            onSelect: () =>
-                              askDelete({ kind: "alertmanager", id: am.id, name: am.name }),
-                          },
-                        ]}
+                    <td className="pg-right">
+                      <button
+                        type="button"
+                        className="pg-icon-btn"
+                        aria-label={`Delete receiver ${am.name}`}
+                        onClick={() => ask({ kind: "receiver", id: am.id, name: am.name })}
                       >
-                        <MoreHorizontal className="h-4 w-4" />
-                      </Menu>
+                        <Trash2 aria-hidden="true" />
+                      </button>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
+          )}
+        </div>
+      </Section>
 
-            <ul className="lg:hidden">
-              {alertManagers.map((am) => (
-                <li key={am.id} className="ops-record">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="min-w-0 truncate text-[14px] font-medium">{am.name}</span>
-                    <span className="flex items-center gap-2">
-                      <OnOff on={am.enabled} />
-                      <Menu
-                        label={`Actions for ${am.name}`}
-                        triggerLabel={`More actions for ${am.name}`}
-                        triggerClassName="pg-icon-btn"
-                        align="end"
-                        items={[
-                          {
-                            label: "Delete receiver",
-                            icon: Trash2,
-                            danger: true,
-                            onSelect: () =>
-                              askDelete({ kind: "alertmanager", id: am.id, name: am.name }),
-                          },
-                        ]}
-                      >
-                        <MoreHorizontal className="h-4 w-4" />
-                      </Menu>
-                    </span>
-                  </div>
-                  <span className="flex min-w-0 items-center gap-1">
-                    <span className="pg-num truncate text-[12.5px]" style={{ color: "var(--p-muted)" }}>
-                      POST {maskUrl(am.webhook_url)}
-                    </span>
-                    <CopyButton value={am.webhook_url} label={`Copy webhook URL for ${am.name}`} />
-                  </span>
-                  <dl>
-                    <div>
-                      <dt>Token</dt>
-                      <dd className="pg-num">{am.token_prefix}...</dd>
-                    </div>
-                    <div>
-                      <dt>Auto-resolve</dt>
-                      <dd>{am.auto_resolve ? "Yes" : "No"}</dd>
-                    </div>
-                    <div>
-                      <dt>Incidents on</dt>
-                      <dd>
-                        {am.default_monitor_id
-                          ? (monitorNames.get(am.default_monitor_id) ?? "A monitor")
-                          : "Organization"}
-                      </dd>
-                    </div>
-                  </dl>
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
-      </section>
+      <ChannelDialog open={adding === "channel"} onClose={() => setAdding(null)} onSaved={load} />
+      <ReceiverDialog
+        open={adding === "receiver"}
+        onClose={() => setAdding(null)}
+        onSaved={load}
+        monitors={monitors ?? []}
+      />
 
       <Dialog
         open={renaming !== null}
         onClose={() => setRenaming(null)}
         title="Rename channel"
-        description="The new name shows in this list and in the monitor editor. Delivery does not change."
+        description="Only the name changes. Alerts keep going to the same place."
       >
-        <form onSubmit={handleRename} className="space-y-4">
+        <form onSubmit={rename} className="space-y-4">
           <div>
             <label htmlFor="ch-rename" className="pg-label">
               Channel name
@@ -1383,62 +375,90 @@ export function IntegrationsPage() {
               id="ch-rename"
               type="text"
               required
-              value={renameValue}
-              onChange={(e) => setRenameValue(e.target.value)}
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
               className="pg-input"
             />
+            {dialogError && (
+              <p role="alert" className="pg-field-error">
+                {dialogError}
+              </p>
+            )}
           </div>
-          {renameError && <ErrorLine>{renameError}</ErrorLine>}
-          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <div className="flex flex-wrap justify-end gap-2">
             <button type="button" onClick={() => setRenaming(null)} className="pg-btn pg-btn--secondary">
               Cancel
             </button>
-            <button type="submit" disabled={savingRename} className="pg-btn pg-btn--primary">
-              {savingRename ? "Saving..." : "Save name"}
+            <button type="submit" disabled={busy} className="pg-btn pg-btn--primary">
+              {busy ? "Saving" : "Save name"}
             </button>
           </div>
         </form>
       </Dialog>
 
       <Dialog
-        open={pendingDelete !== null}
-        onClose={() => setPendingDelete(null)}
-        title={pendingDelete?.kind === "alertmanager" ? "Delete receiver" : "Delete channel"}
+        open={removing !== null}
+        onClose={() => setRemoving(null)}
+        title={`Delete ${removing?.name ?? ""}?`}
         description={
-          pendingDelete
-            ? pendingDelete.kind === "alertmanager"
-              ? `AlertManager webhooks sent to ${pendingDelete.name} stop opening incidents and its token stops working.`
-              : `Uptime stops sending alerts to ${pendingDelete.name}. Monitors that use it lose this route.`
-            : undefined
+          removing?.kind === "receiver"
+            ? "Its token stops working and AlertManager alerts sent to it no longer open incidents."
+            : "Alerts stop going there. Monitors that use only this channel fall back to every enabled channel."
         }
       >
-        {deleteError && (
-          <div className="mb-3">
-            <ErrorLine>{deleteError}</ErrorLine>
-          </div>
+        {dialogError && (
+          <p role="alert" className="pg-field-error mb-3">
+            {dialogError}
+          </p>
         )}
-        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-          <button
-            type="button"
-            onClick={() => setPendingDelete(null)}
-            className="pg-btn pg-btn--secondary"
-          >
+        <div className="flex flex-wrap justify-end gap-2">
+          <button type="button" onClick={() => setRemoving(null)} className="pg-btn pg-btn--secondary">
             Cancel
           </button>
-          <button
-            type="button"
-            onClick={confirmDelete}
-            disabled={deleting}
-            className="pg-btn pg-btn--danger"
-          >
-            {deleting
-              ? "Deleting..."
-              : pendingDelete?.kind === "alertmanager"
-                ? "Delete receiver"
-                : "Delete channel"}
+          <button type="button" onClick={remove} disabled={busy} className="pg-btn pg-btn--danger">
+            {busy ? "Deleting" : `Delete ${removing?.kind ?? ""}`}
           </button>
         </div>
       </Dialog>
     </div>
+  );
+}
+
+/** Which monitors alert through a channel: a count that opens to the names. */
+function Usage({ usage }: { usage: ChannelUsage | undefined }) {
+  if (!usage) return <div className="pg-skeleton mt-3 h-5 w-40" />;
+  const own = usage.attached.length;
+  const rest = usage.fallback.length;
+  if (own + rest === 0) {
+    return <p className="pg-muted mt-2">No monitor alerts here.</p>;
+  }
+  const list = (title: string, monitors: ChannelUsage["attached"]) =>
+    monitors.length > 0 && (
+      <div>
+        <p className="pg-muted text-[14px]">{title}</p>
+        <ul className="mt-1 space-y-1">
+          {monitors.map((m) => (
+            <li key={m.id}>
+              <Link to={`/monitors/${m.id}`} className="pg-link">
+                <StatusGlyph state={uiState(m.status, m.paused)} size={9} />
+                {m.name}
+                <span className="sr-only">, {uiState(m.status, m.paused)}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  return (
+    <details className="mt-2">
+      <summary className="pg-link min-h-[30px] list-none">
+        {plural(own + rest, "monitor")}
+        {!usage.enabled && own > 0 ? ", muted" : ""}
+      </summary>
+      <div className="mt-2 space-y-3">
+        {list(usage.enabled ? "Attached to this channel" : "Attached, muted while the channel is off", usage.attached)}
+        {list("Without a channel of their own", usage.fallback)}
+      </div>
+    </details>
   );
 }

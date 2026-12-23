@@ -1,9 +1,7 @@
-import { FileQuestion } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { AppShell } from "./components/AppShell";
 import { BrandMark } from "./components/BrandMark";
-import { EmptyState } from "./components/EmptyState";
 import {
   type AuthMeResponse,
   type PublicStatusLockedPayload,
@@ -40,6 +38,9 @@ const IncidentsPage = lazy(() =>
 const StatusPagesPage = lazy(() =>
   import("./pages/StatusPagesPage").then((m) => ({ default: m.StatusPagesPage })),
 );
+const MaintenancePage = lazy(() =>
+  import("./pages/MaintenancePage").then((m) => ({ default: m.MaintenancePage })),
+);
 const WorkersPage = lazy(() =>
   import("./pages/WorkersPage").then((m) => ({ default: m.WorkersPage })),
 );
@@ -56,51 +57,42 @@ const AdminPage = lazy(() => import("./pages/AdminPage").then((m) => ({ default:
 
 function FullScreenLoading() {
   return (
-    <div
-      className="flex min-h-dvh items-center justify-center gap-3 text-[14px]"
-      role="status"
-      style={{ backgroundColor: "var(--p-bg)", color: "var(--p-muted)" }}
-    >
-      <BrandMark size={22} />
-      <span>Loading Uptime</span>
+    <div className="flex min-h-dvh items-center justify-center gap-4 text-[19px] font-semibold" role="status">
+      <BrandMark size={40} />
+      Loading Uptime
     </div>
   );
 }
 
 /** Unbranded blank ground while a public status page's code loads (it is a customer's page). */
 function PublicLoading() {
-  return <div className="min-h-dvh" style={{ backgroundColor: "var(--p-bg)" }} />;
+  return <div className="min-h-dvh" />;
 }
 
-/** Placeholder while a dashboard view's code loads: shaped like a page header. */
+/** Placeholder while a dashboard view's code loads: shaped like a page header and a plate. */
 function ViewLoading() {
   return (
-    <div className="space-y-6" role="status" aria-label="Loading page">
-      <div className="space-y-3">
-        <div className="pg-skeleton h-8 w-56" />
-        <div className="pg-skeleton h-4 w-80 max-w-full" />
-      </div>
-      <div className="pg-skeleton h-40 w-full" />
+    <div className="space-y-8" role="status" aria-label="Loading page">
+      <div className="pg-skeleton h-11 w-64" />
+      <div className="pg-skeleton h-64" />
     </div>
   );
 }
 
 function NotFoundView() {
-  const location = useLocation();
+  const { pathname } = useLocation();
   return (
-    <section className="pg-panel">
-      <EmptyState
-        icon={FileQuestion}
-        title="Page not found"
-        action={
-          <Link to="/" className="pg-btn pg-btn--secondary">
-            Go to overview
-          </Link>
-        }
-      >
-        Nothing lives at <code className="font-mono">{location.pathname}</code>. It may have been
-        moved or deleted.
-      </EmptyState>
+    <section className="pg-board">
+      <div className="px-[var(--board-x)] py-9">
+        <h1 className="pg-board__title">No page here</h1>
+        <p className="mt-4 text-[17px]">
+          Nothing lives at <code className="[overflow-wrap:anywhere]">{pathname}</code>. It may have moved or been
+          deleted.
+        </p>
+        <Link to="/" className="pg-btn pg-btn--primary mt-6">
+          Go to the overview
+        </Link>
+      </div>
     </section>
   );
 }
@@ -172,15 +164,29 @@ function ProtectedApp() {
 
   useEffect(() => {
     if (!me) return;
-    const es = new EventSource("/api/v1/events", { withCredentials: true });
-    es.onopen = () => setLiveConnected(true);
-    es.onerror = () => setLiveConnected(false);
-    es.onmessage = () => {
-      setLiveTick((t) => t + 1);
+    let es: EventSource | null = null;
+    const connect = () => {
+      es = new EventSource("/api/v1/events", { withCredentials: true });
+      es.onopen = () => setLiveConnected(true);
+      es.onerror = () => setLiveConnected(false);
+      es.onmessage = () => setLiveTick((t) => t + 1);
     };
-    return () => {
-      es.close();
+    const disconnect = () => {
+      es?.close();
       setLiveConnected(false);
+    };
+    // A page kept in the back/forward cache would hold its connection, and a browser opens only
+    // six per HTTP/1.1 host: a few full page loads would leave none for the next page.
+    const onShow = (e: PageTransitionEvent) => {
+      if (e.persisted) connect();
+    };
+    connect();
+    window.addEventListener("pagehide", disconnect);
+    window.addEventListener("pageshow", onShow);
+    return () => {
+      window.removeEventListener("pagehide", disconnect);
+      window.removeEventListener("pageshow", onShow);
+      disconnect();
     };
   }, [me?.user.id, me?.active_organization_id]);
 
@@ -247,7 +253,7 @@ function ProtectedApp() {
                     <Route path="/status-pages" element={inWorkspace(<StatusPagesPage />)} />
                     <Route
                       path="/maintenance"
-                      element={inWorkspace(<StatusPagesPage view="maintenance" />)}
+                      element={inWorkspace(<MaintenancePage />)}
                     />
                     <Route
                       path="/workers"

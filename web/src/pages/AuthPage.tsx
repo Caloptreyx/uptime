@@ -1,173 +1,10 @@
-import { Eye, EyeOff, KeyRound, MailCheck, ShieldCheck } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { KeyRound } from "lucide-react";
+import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { ArrowGlyph, BrandMark } from "../components/BrandMark";
-import { StatusGlyph, type UiState, stateLabel } from "../components/StatusBadge";
+import { StatusText } from "../components/StatusBadge";
 import { type AuthProvidersResponse, api } from "../lib/api";
 import { authClient } from "../lib/auth-client";
-import "../styles/settings.css";
-
-export function FormError({ children, id }: { children: ReactNode; id?: string }) {
-  return (
-    <div id={id} role="alert" className="pg-notice" data-tone="down">
-      <StatusGlyph state="down" size={9} />
-      <span>{children}</span>
-    </div>
-  );
-}
-
-function FormNotice({ children }: { children: ReactNode }) {
-  return (
-    <div role="status" className="pg-notice" data-tone="up">
-      <StatusGlyph state="up" size={9} />
-      <span>{children}</span>
-    </div>
-  );
-}
-
-function Wordmark({ className }: { className: string }) {
-  return (
-    <div className={className}>
-      <BrandMark size={26} />
-      <span>Uptime</span>
-    </div>
-  );
-}
-
-/** Deterministic 24-tick strip for the decorative wall: mostly up, a few marked hours. */
-function demoTicks(seed: number, marks: Array<[number, UiState]> = []) {
-  return Array.from({ length: 24 }, (_, i) => {
-    const mark = marks.find(([at]) => at === i);
-    const wave = ((seed * 31 + i * 17) % 23) / 23;
-    return { state: mark ? mark[1] : "up", height: 38 + Math.round(wave * 62) };
-  });
-}
-
-const DEMO_TILES: Array<{
-  name: string;
-  kind: string;
-  state: UiState;
-  ms?: string;
-  cause?: string;
-  ticks: ReturnType<typeof demoTicks>;
-  extra?: boolean;
-}> = [
-  {
-    name: "Billing webhooks",
-    kind: "HTTP",
-    state: "down",
-    ms: "4m",
-    cause: "connection refused on port 443",
-    ticks: demoTicks(1, [[20, "down"], [21, "down"], [22, "down"], [23, "down"]]),
-  },
-  { name: "Search indexer", kind: "HTTP", state: "degraded", ms: "612", ticks: demoTicks(2, [[9, "degraded"], [22, "degraded"], [23, "degraded"]]) },
-  { name: "Website", kind: "HTTP", state: "up", ms: "142", ticks: demoTicks(3) },
-  { name: "Public API", kind: "JSON", state: "up", ms: "96", ticks: demoTicks(4, [[5, "degraded"]]) },
-  { name: "Edge DNS", kind: "DNS", state: "up", ms: "31", ticks: demoTicks(5), extra: true },
-  { name: "Primary database", kind: "TCP", state: "maintenance", ms: "28", ticks: demoTicks(6, [[14, "maintenance"], [15, "maintenance"]]), extra: true },
-  { name: "Survival (Java)", kind: "MC Java", state: "up", ms: "78", ticks: demoTicks(7), extra: true },
-];
-
-/** A still excerpt of the monitor wall, drawn with the app's own classes. Decorative only. */
-function WallExcerpt() {
-  return (
-    <div className="pg-panel pg-auth__wall" aria-hidden="true" inert>
-      <div className="pg-auth__wall-head">
-        <span>Overview</span>
-        <span className="pg-state" data-state="up">
-          <StatusGlyph state="up" size={8} />
-          Live
-        </span>
-      </div>
-      <div className="pg-auth__kpis">
-        <div className="pg-kpi">
-          <span className="pg-kpi__label">Uptime, 24 hours</span>
-          <span className="pg-kpi__value">
-            99.62<span className="pg-unit">%</span>
-          </span>
-        </div>
-        <div className="pg-kpi">
-          <span className="pg-kpi__label">Monitors up</span>
-          <span className="pg-kpi__value">
-            14<span className="pg-unit">of 17</span>
-          </span>
-        </div>
-        <div className="pg-kpi">
-          <span className="pg-kpi__label">Average latency</span>
-          <span className="pg-kpi__value">
-            139<span className="pg-unit">ms</span>
-          </span>
-        </div>
-      </div>
-      <div className="pg-auth__tiles">
-        {DEMO_TILES.map((t) => (
-          <div key={t.name} className="pg-auth__tile" data-state={t.state} data-extra={t.extra ? "" : undefined}>
-            <div className="pg-auth__tile-top">
-              <span className="pg-state" data-state={t.state}>
-                <StatusGlyph state={t.state} />
-                {stateLabel(t.state)}
-              </span>
-              <span className="pg-auth__kind">{t.kind}</span>
-            </div>
-            <span className="pg-auth__tile-name">{t.name}</span>
-            {t.cause && <span className="pg-auth__cause">{t.cause}</span>}
-            <div className="pg-auth__tile-foot">
-              <div className="pg-strip" style={{ height: 18 }}>
-                {t.ticks.map((tick, i) => (
-                  <span
-                    key={i}
-                    className="pg-strip__tick"
-                    data-state={tick.state}
-                    style={{ height: tick.state === "up" ? `${tick.height}%` : "100%" }}
-                  />
-                ))}
-              </div>
-              <span className="pg-auth__ms" style={t.state === "down" ? { color: "var(--st-down)" } : undefined}>
-                {t.ms}
-                {t.state !== "down" && <span className="pg-unit">ms</span>}
-              </span>
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-/**
- * Shared frame for sign in, sign up and password reset: on desktop a product panel on the left
- * shows a slice of the monitor wall; the form card sits on the right. Phones get the form first.
- */
-export function AuthLayout({ children }: { children: ReactNode }) {
-  return (
-    <div className="pg-auth">
-      <main className="pg-auth__main">
-        <Wordmark className="pg-auth__brand" />
-        <div className="pg-panel pg-auth__card pg-enter">{children}</div>
-      </main>
-      <aside className="pg-auth__product" aria-label="About Uptime">
-        <Wordmark className="pg-auth__wordmark" />
-        <div className="pg-auth__stage">
-          <WallExcerpt />
-          <p className="pg-auth__line">
-            Self-hosted uptime monitoring: checks from your own probes, alerts when something
-            breaks, and public status pages.
-          </p>
-        </div>
-      </aside>
-    </div>
-  );
-}
-
-/** Eyebrow above an auth card title: an icon and a short label. */
-export function AuthEyebrow({ icon: Icon, children }: { icon: typeof KeyRound; children: ReactNode }) {
-  return (
-    <div className="pg-auth__eyebrow">
-      <Icon className="h-4 w-4" aria-hidden="true" />
-      <span>{children}</span>
-    </div>
-  );
-}
+import { AuthLayout, FormMessage, PasswordInput } from "./auth/AuthLayout";
 
 /**
  * Where the emailed verification link returns the browser. Better Auth signs the user in and
@@ -217,7 +54,6 @@ export function AuthPage({
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [ssoPending, setSsoPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -435,62 +271,23 @@ export function AuthPage({
   const errorId = "auth-error";
   // The register page hides the password form when the auth service has closed password sign-up.
   const showPasswordForm = passwordEnabled && (!isRegister || passwordSignup);
+  const errorMessage = error && (
+    <FormMessage id={errorId} failed>
+      {error}
+    </FormMessage>
+  );
 
-  return (
-    <AuthLayout>
-      {needsTwoFactor ? (
-        <>
-          <AuthEyebrow icon={ShieldCheck}>Two-factor verification</AuthEyebrow>
-          <h1 className="pg-auth__title">
-            {useBackupCode ? "Enter a backup code" : "Enter authenticator code"}
-          </h1>
-          <p className="pg-auth__lede">
-            {useBackupCode
-              ? "Use one of your saved single-use recovery codes to finish signing in."
-              : "Open your authenticator app and enter the 6-digit code for Uptime."}
-          </p>
-
-          <form onSubmit={handleVerifyTwoFactor} className="mt-6 space-y-4" aria-busy={loading}>
-            <div>
-              <label htmlFor="auth-totp" className="pg-label">
-                {useBackupCode ? "Recovery code" : "6-digit code"}
-              </label>
-              <input
-                id="auth-totp"
-                name="code"
-                type="text"
-                required
-                autoFocus
-                inputMode={useBackupCode ? "text" : "numeric"}
-                autoComplete="one-time-code"
-                value={totpCode}
-                onChange={(e) => setTotpCode(e.target.value)}
-                placeholder={useBackupCode ? "abcde-12345" : "123456"}
-                aria-invalid={error ? true : undefined}
-                aria-describedby={error ? errorId : undefined}
-                className="pg-input font-mono text-[16px] tracking-[0.14em]"
-              />
-            </div>
-
-            <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5 text-[13.5px]">
-              <input
-                type="checkbox"
-                checked={trustDevice}
-                onChange={(e) => setTrustDevice(e.target.checked)}
-                className="pg-check"
-              />
-              <span className="pg-muted">Trust this device for 30 days</span>
-            </label>
-
-            {error && <FormError id={errorId}>{error}</FormError>}
-
-            <button type="submit" disabled={loading} className="pg-btn pg-btn--primary w-full">
-              <span>{loading ? "Verifying..." : "Verify and sign in"}</span>
-              {!loading && <ArrowGlyph />}
-            </button>
-          </form>
-
-          <div className="pg-auth__foot flex flex-wrap items-center justify-between gap-3">
+  if (needsTwoFactor) {
+    return (
+      <AuthLayout
+        title="Two-factor"
+        lede={
+          useBackupCode
+            ? "Use one of the backup codes you saved. Each works once."
+            : "Open your authenticator app and type the 6 digits it shows for Uptime."
+        }
+        footer={
+          <>
             <button
               type="button"
               onClick={() => {
@@ -498,9 +295,9 @@ export function AuthPage({
                 setTotpCode("");
                 setError(null);
               }}
-              className="pg-link bg-transparent p-0"
+              className="pg-link"
             >
-              {useBackupCode ? "Use authenticator code" : "Use a backup code"}
+              {useBackupCode ? "Use the authenticator app" : "Use a backup code"}
             </button>
             <button
               type="button"
@@ -509,265 +306,235 @@ export function AuthPage({
                 setTotpCode("");
                 setError(null);
               }}
-              className="pg-muted bg-transparent p-0 hover:underline"
+              className="pg-link"
             >
               Back to sign in
             </button>
+          </>
+        }
+      >
+        <form onSubmit={handleVerifyTwoFactor} className="space-y-5" aria-busy={loading}>
+          <div>
+            <label htmlFor="auth-totp" className="pg-label">
+              {useBackupCode ? "Backup code" : "6-digit code"}
+            </label>
+            <input
+              id="auth-totp"
+              name="code"
+              type="text"
+              required
+              // biome-ignore lint/a11y/noAutofocus: the only field of this step
+              autoFocus
+              inputMode={useBackupCode ? "text" : "numeric"}
+              autoComplete="one-time-code"
+              value={totpCode}
+              onChange={(e) => setTotpCode(e.target.value)}
+              placeholder={useBackupCode ? "abcde-12345" : "123456"}
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? errorId : undefined}
+              className="pg-input font-mono"
+            />
           </div>
-        </>
-      ) : verification ? (
-        <>
-          <AuthEyebrow icon={MailCheck}>Email verification</AuthEyebrow>
-          <h1 className="pg-auth__title">
-            {verification.reason === "signup" ? "Check your email" : "Verify your email address"}
-          </h1>
-          <p className="pg-auth__lede">
-            {verification.reason === "signup" ? "We sent a verification link to " : "The address "}
-            <strong className="font-medium" style={{ color: "var(--p-ink)" }}>
-              {verification.email}
-            </strong>
-            {verification.reason === "signup"
-              ? ". Open it to confirm the address and finish creating your account. The link expires in 1 hour."
-              : " is not verified yet. Send a new verification link and open it to finish signing in."}
-          </p>
+          <label className="flex min-h-[44px] cursor-pointer items-center gap-3">
+            <input
+              type="checkbox"
+              checked={trustDevice}
+              onChange={(e) => setTrustDevice(e.target.checked)}
+              className="pg-check"
+            />
+            Trust this device for 30 days
+          </label>
+          {errorMessage}
+          <button type="submit" disabled={loading} className="pg-btn pg-btn--primary w-full">
+            {loading ? "Checking" : "Sign in"}
+          </button>
+        </form>
+      </AuthLayout>
+    );
+  }
 
-          <div className="mt-6 space-y-4">
-            {resend === "sent" && (
-              <FormNotice>
-                A new verification link is on its way. It can take a minute to arrive; check your
-                spam folder too.
-              </FormNotice>
-            )}
-            {error && <FormError id={errorId}>{error}</FormError>}
+  if (verification) {
+    const signup = verification.reason === "signup";
+    return (
+      <AuthLayout
+        title={signup ? "Check your email" : "Confirm your email"}
+        lede={
+          signup
+            ? "Open the link we sent to finish creating your account. It works for 1 hour."
+            : "This address is not confirmed yet. Open the link in the email to finish signing in."
+        }
+        footer={
+          <button
+            type="button"
+            onClick={() => {
+              setVerification(null);
+              setResend("idle");
+              setError(null);
+              if (isRegister) navigate("/login", { state: location.state });
+            }}
+            className="pg-link"
+          >
+            Back to sign in
+          </button>
+        }
+      >
+        <div className="space-y-5">
+          <div>
+            <p className="pg-muted">{signup ? "Sent to" : "Your address"}</p>
+            <p className="text-[21px] font-semibold [overflow-wrap:anywhere]">{verification.email}</p>
+          </div>
+          {resend === "sent" && (
+            <FormMessage>A new link is on its way. It can take a minute; look in your spam folder too.</FormMessage>
+          )}
+          {errorMessage}
+          <button
+            type="button"
+            onClick={handleResendVerification}
+            disabled={resend !== "idle"}
+            aria-busy={resend === "sending"}
+            className={`pg-btn ${signup ? "pg-btn--secondary" : "pg-btn--primary"} w-full`}
+          >
+            {resend === "sending" ? "Sending" : resend === "sent" ? "Link sent" : "Send a new link"}
+          </button>
+        </div>
+      </AuthLayout>
+    );
+  }
+
+  const registerLede = `${
+    inviteOnly
+      ? "This server is by invitation only. Register with the address you were invited at, then open the invitation link."
+      : "The first account on a new server runs it. Everyone after that joins an organization by invitation or starts one."
+  }${emailVerification && passwordSignup ? " We email you a link to confirm your address." : ""}`;
+
+  return (
+    <AuthLayout
+      title={isRegister ? "Create account" : "Sign in"}
+      lede={isRegister ? registerLede : "Monitors, incidents and status pages of your organization."}
+      footer={
+        passwordEnabled && (
+          <span>
+            {isRegister ? "Already have an account?" : "No account yet?"}{" "}
             <button
               type="button"
-              onClick={handleResendVerification}
-              disabled={resend !== "idle"}
-              aria-busy={resend === "sending"}
-              className={`pg-btn ${verification.reason === "signin" ? "pg-btn--primary" : "pg-btn--secondary"} w-full`}
+              onClick={() => navigate(isRegister ? "/login" : "/register", { state: location.state })}
+              className="pg-link"
             >
-              {resend === "sending"
-                ? "Sending..."
-                : resend === "sent"
-                  ? "Link sent"
-                  : verification.reason === "signup"
-                    ? "Resend link"
-                    : "Send a new link"}
+              {isRegister ? "Sign in" : "Create one"}
             </button>
+          </span>
+        )
+      }
+    >
+      <div className="space-y-5">
+        {notice && <FormMessage>{notice}</FormMessage>}
+
+        {providers.length > 0 && (
+          <div className="space-y-2">
+            {providers.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => handleSsoSignIn(p.id)}
+                disabled={ssoPending !== null}
+                aria-busy={ssoPending === p.id}
+                className="pg-btn pg-btn--secondary w-full"
+              >
+                <KeyRound aria-hidden="true" />
+                {ssoPending === p.id ? `Going to ${p.name}` : `Continue with ${p.name}`}
+              </button>
+            ))}
+            {showPasswordForm && <p className="au__or">or with your email</p>}
           </div>
+        )}
 
-          <div className="pg-auth__foot">
-            <button
-              type="button"
-              onClick={() => {
-                setVerification(null);
-                setResend("idle");
-                setError(null);
-                if (isRegister) navigate("/login", { state: location.state });
-              }}
-              className="pg-muted bg-transparent p-0 hover:underline"
-            >
-              Back to sign in
-            </button>
-          </div>
-        </>
-      ) : (
-        <>
-          <h1 className="pg-auth__title">{isRegister ? "Create your account" : "Sign in to Uptime"}</h1>
-          <p className="pg-auth__lede">
-            {isRegister
-              ? `${
-                  inviteOnly
-                    ? "This instance is invitation-only. Register with the email address your invitation was sent to, then open the invitation link."
-                    : "On a new instance the first account becomes the server admin and owns the default workspace. Later accounts join a workspace by invitation or create their own."
-                }${
-                  emailVerification && passwordSignup
-                    ? " We email you a link to confirm the address before you can sign in."
-                    : ""
-                }`
-              : "Use your workspace account to reach monitors, probes and incidents."}
-          </p>
-
-          {notice && (
-            <div className="mt-4">
-              <FormNotice>{notice}</FormNotice>
-            </div>
-          )}
-
-          {/* OIDC / SSO / social sign-in when configured */}
-          {providers.length > 0 && (
-            <div className="mt-6 space-y-2">
-              {providers.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => handleSsoSignIn(p.id)}
-                  disabled={ssoPending !== null}
-                  aria-busy={ssoPending === p.id}
-                  className="pg-btn pg-btn--secondary w-full"
-                >
-                  <KeyRound className="h-4 w-4" aria-hidden="true" />
-                  <span>
-                    {ssoPending === p.id ? `Redirecting to ${p.name}...` : `Continue with ${p.name}`}
-                  </span>
-                </button>
-              ))}
-              {showPasswordForm && <div className="pg-auth__divider">or use your email</div>}
-            </div>
-          )}
-
-          {showPasswordForm && (
-            <form
-              onSubmit={handleSubmit}
-              className={`${providers.length > 0 ? "mt-4" : "mt-6"} space-y-4`}
-              aria-busy={loading}
-            >
-              {isRegister && (
-                <div>
-                  <label htmlFor="auth-name" className="pg-label">
-                    Full name
-                  </label>
-                  <input
-                    id="auth-name"
-                    name="name"
-                    type="text"
-                    required
-                    autoComplete="name"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Jordan Patel"
-                    className="pg-input"
-                  />
-                </div>
-              )}
-
+        {showPasswordForm && (
+          <form onSubmit={handleSubmit} className="space-y-5" aria-busy={loading}>
+            {isRegister && (
               <div>
-                <label htmlFor="auth-email" className="pg-label">
-                  Email address
+                <label htmlFor="auth-name" className="pg-label">
+                  Name
                 </label>
                 <input
-                  id="auth-email"
-                  name="email"
-                  type="email"
+                  id="auth-name"
+                  name="name"
+                  type="text"
                   required
-                  autoComplete="email"
-                  inputMode="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="ops@company.example"
-                  aria-invalid={error ? true : undefined}
-                  aria-describedby={error ? errorId : undefined}
+                  autoComplete="name"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Jordan Patel"
                   className="pg-input"
                 />
               </div>
-
-              <div>
-                <div className="flex items-baseline justify-between gap-3">
-                  <label htmlFor="auth-password" className="pg-label">
-                    Password
-                  </label>
-                  {!isRegister && passwordReset && (
-                    <Link to="/forgot-password" state={{ email: email.trim() }} className="pg-link text-[12.5px]">
-                      Forgot password?
-                    </Link>
-                  )}
-                </div>
-                <div className="relative">
-                  <input
-                    id="auth-password"
-                    name="password"
-                    type={showPassword ? "text" : "password"}
-                    required
-                    minLength={8}
-                    autoComplete={isRegister ? "new-password" : "current-password"}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    aria-invalid={error ? true : undefined}
-                    aria-describedby={
-                      [isRegister ? "auth-password-hint" : null, error ? errorId : null]
-                        .filter(Boolean)
-                        .join(" ") || undefined
-                    }
-                    className="pg-input pr-12"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((v) => !v)}
-                    aria-pressed={showPassword}
-                    aria-label={showPassword ? "Hide password" : "Show password"}
-                    className="pg-icon-btn absolute right-1 top-1/2 -translate-y-1/2"
-                  >
-                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
-                {isRegister && (
-                  <p id="auth-password-hint" className="pg-hint">
-                    At least 8 characters.
-                  </p>
-                )}
-              </div>
-
-              {error && <FormError id={errorId}>{error}</FormError>}
-
-              <button type="submit" disabled={loading} className="pg-btn pg-btn--primary w-full">
-                <span>
-                  {loading
-                    ? isRegister
-                      ? "Creating account..."
-                      : "Signing in..."
-                    : isRegister
-                      ? "Create account"
-                      : "Sign in"}
-                </span>
-                {!loading && <ArrowGlyph />}
-              </button>
-            </form>
-          )}
-
-          {!passwordEnabled && providers.length === 0 && (
-            <p className="pg-auth__lede mt-6">
-              No sign-in method is configured on this instance. Ask your administrator to enable
-              password sign-in or a single sign-on provider.
-            </p>
-          )}
-
-          {isRegister && passwordEnabled && !passwordSignup && (
-            <div className={providers.length > 0 ? "mt-4" : "mt-6"}>
-              <div className="pg-notice" data-tone="warn" role="status">
-                <StatusGlyph state="degraded" size={9} />
-                <span>
-                  {signupClosedReason === "invite_only_without_email_verification"
-                    ? `Password sign-up is closed: this instance cannot send email, so it cannot confirm that an invited address is yours. ${
-                        providers.length > 0
-                          ? "Continue with single sign-on using the invited address, or ask an administrator to configure SMTP."
-                          : "Ask an administrator to configure SMTP or a single sign-on provider."
-                      }`
-                    : "Password sign-up is closed on this instance."}
-                </span>
-              </div>
+            )}
+            <div>
+              <label htmlFor="auth-email" className="pg-label">
+                Email address
+              </label>
+              <input
+                id="auth-email"
+                name="email"
+                type="email"
+                required
+                autoComplete="email"
+                inputMode="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="ops@company.example"
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? errorId : undefined}
+                className="pg-input"
+              />
             </div>
-          )}
+            <PasswordInput
+              id="auth-password"
+              name="password"
+              label="Password"
+              aside={
+                !isRegister &&
+                passwordReset && (
+                  <Link to="/forgot-password" state={{ email: email.trim() }} className="pg-link">
+                    Forgot password?
+                  </Link>
+                )
+              }
+              hint={isRegister ? "At least 8 characters." : undefined}
+              autoComplete={isRegister ? "new-password" : "current-password"}
+              value={password}
+              onChange={setPassword}
+              errorId={error ? errorId : undefined}
+            />
+            {errorMessage}
+            <button type="submit" disabled={loading} className="pg-btn pg-btn--primary w-full">
+              {isRegister ? (loading ? "Creating account" : "Create account") : loading ? "Signing in" : "Sign in"}
+            </button>
+          </form>
+        )}
 
-          {!showPasswordForm && error && (
-            <div className="mt-4">
-              <FormError id={errorId}>{error}</FormError>
-            </div>
-          )}
+        {!passwordEnabled && providers.length === 0 && (
+          <p>No way to sign in is set up on this server. Ask its administrator to turn on passwords or single sign-on.</p>
+        )}
 
-          {passwordEnabled && (
-            <p className="pg-auth__foot text-center">
-              {isRegister ? "Already have an account?" : "Need a workspace account?"}{" "}
-              <button
-                type="button"
-                onClick={() => navigate(isRegister ? "/login" : "/register", { state: location.state })}
-                className="pg-link bg-transparent p-0"
-              >
-                {isRegister ? "Sign in" : "Create account"}
-              </button>
-            </p>
-          )}
-        </>
-      )}
+        {isRegister && passwordEnabled && !passwordSignup && (
+          <p role="status">
+            <StatusText
+              state="paused"
+              label={
+                signupClosedReason === "invite_only_without_email_verification"
+                  ? `Password sign-up is closed: this server cannot send email, so it cannot confirm that an invited address is yours. ${
+                      providers.length > 0
+                        ? "Continue with single sign-on using the invited address, or ask an administrator to set up SMTP."
+                        : "Ask an administrator to set up SMTP or single sign-on."
+                    }`
+                  : "Password sign-up is closed on this server."
+              }
+              className="!whitespace-normal"
+            />
+          </p>
+        )}
+        {!showPasswordForm && errorMessage}
+      </div>
     </AuthLayout>
   );
 }

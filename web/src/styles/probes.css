@@ -1,0 +1,133 @@
+/* Probes: a region is a station sign, its probes are stops on the line beside it */
+.rg {
+  display: grid;
+}
+
+.rg__sign {
+  padding: 20px;
+}
+
+.rg__name {
+  margin-bottom: 6px;
+  font-size: 30px;
+  font-stretch: 80%;
+  line-height: 1.05;
+  letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
+}
+
+.rg__probes {
+  min-width: 0;
+  padding: 0 20px;
+}
+
+.rg__probe {
+  position: relative;
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) auto;
+  gap: 10px 14px;
+  align-items: center;
+  padding: 18px 0;
+}
+
+/* The line through the region's stops; dashed where no probe reports */
+.rg__probe::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 10px;
+  width: 6px;
+  background-color: var(--st-up);
+}
+
+.rg__probe[data-state="down"]::before {
+  background: repeating-linear-gradient(var(--st-down) 0 8px, transparent 8px 14px);
+}
+
+.rg__probe[data-state="pending"]::before {
+  background: repeating-linear-gradient(var(--p-line-strong) 0 8px, transparent 8px 14px);
+}
+
+.rg__stop {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 4px solid var(--p-ink);
+  border-radius: 99px;
+  background-color: var(--p-surface);
+}
+
+.rg__who {
+  min-width: 0;
+}
+
+.rg__facts {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+}
+
+.rg__facts > div {
+  display: flex;
+  flex-direction: column-reverse;
+}
+
+.rg__facts dt {
+  font-size: 14px;
+  color: var(--p-muted);
+}
+
+.rg__facts dd {
+  font-size: 20px;
+  font-stretch: 88%;
+  font-weight: 680;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.rg__more {
+  grid-column: 2 / -1;
+}
+
+.rg__menu {
+  grid-row: 1;
+  grid-column: 3;
+}
+
+@media (min-width: 900px) {
+  .rg {
+    grid-template-columns: 250px minmax(0, 1fr);
+  }
+
+  .rg__sign {
+    border-right: 1px solid var(--p-line);
+  }
+
+  .rg__probe {
+    grid-template-columns: 26px minmax(180px, 1fr) minmax(0, 340px) auto 44px;
+    gap: 0 20px;
+  }
+
+  .rg__facts {
+    grid-column: 3;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .rg__more {
+    grid-column: 4;
+  }
+
+  .rg__more[open] {
+    grid-row: 2;
+    grid-column: 2 / -1;
+    padding-top: 14px;
+  }
+
+  .rg__menu {
+    grid-column: 5;
+  }
+}

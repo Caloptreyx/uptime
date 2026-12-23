@@ -1,0 +1,216 @@
+/* Status pages: a plate per page, and the editor with its preview */
+.sp-grid {
+  display: grid;
+  gap: 16px;
+}
+
+@media (min-width: 700px) {
+  .sp-grid {
+    grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  }
+}
+
+.sp-page {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.pt {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  border-radius: 6px;
+}
+
+.sp-page__thumb {
+  display: block;
+  padding: 10px 10px 0;
+}
+
+.sp-page__thumb .pt {
+  box-shadow: inset 0 0 0 1px var(--p-line);
+}
+
+.pick {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 12px;
+  background-color: var(--p-surface-2);
+  cursor: pointer;
+}
+
+.pick:has(:checked) {
+  box-shadow: inset 0 0 0 3px var(--p-ink);
+}
+
+.pick:has(:focus-visible) {
+  outline: 3px solid var(--p-focus);
+  outline-offset: 2px;
+}
+
+.pick .pg-inset {
+  background-color: var(--p-surface);
+}
+
+.ed {
+  display: grid;
+  gap: 16px;
+  align-items: start;
+}
+
+@media (min-width: 1180px) {
+  .ed {
+    grid-template-columns: minmax(440px, 5fr) minmax(0, 7fr);
+  }
+}
+
+.ed__form {
+  overflow: clip;
+}
+
+.ed__tabs {
+  display: flex;
+  border-bottom: 1px solid var(--p-line);
+}
+
+.ed__tabs button {
+  position: relative;
+  flex: 1;
+  min-height: 56px;
+  border: 0;
+  background: none;
+  color: var(--p-muted);
+  font: inherit;
+  font-size: 17px;
+  font-stretch: 92%;
+  font-weight: 640;
+}
+
+.ed__tabs button[aria-selected="true"] {
+  color: var(--p-ink);
+}
+
+.ed__tabs button[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 5px;
+  background-color: var(--p-ink);
+}
+
+.ed__tabs button:focus-visible {
+  outline-offset: -4px;
+}
+
+.ed__part {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  padding: 20px;
+}
+
+.ed__group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+  padding-top: 14px;
+  border-top: 3px solid var(--p-ink);
+}
+
+.ed__group legend {
+  float: left;
+  width: 100%;
+  font-size: 19px;
+  font-stretch: 88%;
+  font-weight: 700;
+}
+
+.ed__group legend + * {
+  clear: both;
+}
+
+.ed__swatch {
+  width: 52px;
+  height: 42px;
+  padding: 3px;
+  border: 1.5px solid var(--p-line-strong);
+  border-radius: var(--r-md);
+  background: var(--p-surface);
+}
+
+.ed__save {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--p-line);
+  background-color: var(--p-surface);
+}
+
+.se-monitor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-top: 1px solid var(--p-line);
+}
+
+.se-monitor .pg-input {
+  flex: 1 1 150px;
+}
+
+.se-monitor__section {
+  flex: 1 1 96px;
+  width: auto;
+  min-width: 0;
+  max-width: 170px;
+}
+
+/* The preview fills the window beside the form */
+.pv {
+  position: sticky;
+  top: 76px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: calc(100dvh - 92px);
+  max-height: 1100px;
+}
+
+.ed__part .pv {
+  position: static;
+  height: min(74dvh, 900px);
+}
+
+.pv__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.pv__box {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+  border-radius: var(--r-lg);
+  background-color: var(--p-active);
+}
+
+.pv__box iframe {
+  position: absolute;
+  top: 0;
+  border: 0;
+  background: transparent;
+  transform-origin: 0 0;
+}

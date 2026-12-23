@@ -1,32 +1,24 @@
-import type { ComponentType, ReactNode } from "react";
+import type { ReactNode } from "react";
 
 interface EmptyStateProps {
-  icon?: ComponentType<{ className?: string }>;
   title: string;
   children?: ReactNode;
   /** One action that fills the empty space, e.g. a primary link. */
   action?: ReactNode;
 }
 
-/** A composed "nothing here yet" block that says how to populate the view. */
-export function EmptyState({ icon: Icon, title, children, action }: EmptyStateProps) {
+/** "Nothing here yet": a planned line with no service on it, what belongs here, and how to add it. */
+export function EmptyState({ title, children, action }: EmptyStateProps) {
   return (
     <div className="pg-empty">
-      {Icon && (
-        <span className="pg-empty__icon" aria-hidden="true">
-          <Icon className="h-5 w-5" />
-        </span>
-      )}
+      <svg width="148" height="20" viewBox="0 0 148 20" fill="none" aria-hidden="true">
+        <path d="M18 10h112" stroke="var(--p-line-strong)" strokeWidth="6" strokeDasharray="10 7" />
+        <circle cx="10" cy="10" r="7.5" fill="var(--p-surface)" stroke="var(--p-ink)" strokeWidth="4" />
+        <circle cx="138" cy="10" r="7.5" fill="var(--p-surface)" stroke="var(--p-line-strong)" strokeWidth="4" />
+      </svg>
       <div>
-        <h3 className="text-[16px] font-medium leading-snug">{title}</h3>
-        {children && (
-          <p
-            className="mt-1 max-w-[60ch] text-[14px] leading-relaxed"
-            style={{ color: "var(--p-muted)" }}
-          >
-            {children}
-          </p>
-        )}
+        <h3 className="pg-empty__title">{title}</h3>
+        {children && <p className="pg-muted mt-2 max-w-[62ch]">{children}</p>}
       </div>
       {action}
     </div>

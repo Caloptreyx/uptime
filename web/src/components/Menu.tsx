@@ -49,8 +49,6 @@ interface MenuProps {
   triggerLabel?: string;
   align?: "start" | "end";
   side?: "bottom" | "top";
-  /** Make the menu as wide as the trigger (org switcher). */
-  matchWidth?: boolean;
   minWidth?: number;
 }
 
@@ -69,13 +67,10 @@ export function Menu({
   triggerLabel,
   align = "start",
   side = "bottom",
-  matchWidth,
   minWidth = 220,
 }: MenuProps) {
   const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<{ top: number; left: number; width: number } | null>(
-    null,
-  );
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Array<HTMLElement | null>>([]);
@@ -93,9 +88,8 @@ export function Menu({
     const m = menuRef.current;
     if (!t) return;
     const r = t.getBoundingClientRect();
-    const width = matchWidth ? Math.max(r.width, minWidth) : minWidth;
     const mh = m?.offsetHeight ?? 0;
-    const mw = Math.max(m?.offsetWidth ?? width, width);
+    const mw = Math.max(m?.offsetWidth ?? minWidth, minWidth);
     let top = side === "top" ? r.top - mh - 6 : r.bottom + 6;
     if (side === "bottom" && top + mh > window.innerHeight - 8 && r.top - mh - 6 > 8) {
       top = r.top - mh - 6;
@@ -103,8 +97,8 @@ export function Menu({
     if (side === "top" && top < 8) top = r.bottom + 6;
     let left = align === "end" ? r.right - mw : r.left;
     left = Math.min(Math.max(8, left), window.innerWidth - mw - 8);
-    setPos({ top: Math.max(8, top), left, width });
-  }, [align, side, matchWidth, minWidth]);
+    setPos({ top: Math.max(8, top), left });
+  }, [align, side, minWidth]);
 
   const openMenu = (focus: "first" | "last") => {
     focusOnOpen.current = focus;
@@ -212,7 +206,7 @@ export function Menu({
             style={{
               top: pos?.top ?? -9999,
               left: pos?.left ?? -9999,
-              minWidth: pos?.width ?? minWidth,
+              minWidth,
               visibility: pos ? "visible" : "hidden",
             }}
             onKeyDown={onMenuKey}
@@ -236,7 +230,7 @@ export function Menu({
               const body = (
                 <>
                   {entry.checked !== undefined ? (
-                    <Check style={{ visibility: entry.checked ? "visible" : "hidden", color: "var(--p-accent)" }} />
+                    <Check style={{ visibility: entry.checked ? "visible" : "hidden" }} />
                   ) : (
                     IconC && <IconC />
                   )}

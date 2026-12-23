@@ -1,20 +1,23 @@
 import { type KeyboardEvent as ReactKeyboardEvent, useLayoutEffect, useRef, useState } from "react";
-import type { DailyUptimeBar } from "../../lib/api";
+import { StatusGlyph, type UiState } from "./StatusBadge";
+import type { DailyUptimeBar } from "../lib/api";
+import { plural } from "../lib/format";
+import "../styles/days.css";
 
 type DayBucket = "up" | "warn" | "down" | "none";
 
-export function dayBucket(b: DailyUptimeBar): DayBucket {
+function dayBucket(b: DailyUptimeBar): DayBucket {
   if (b.total_checks === 0) return "none";
   if (b.uptime_pct >= 99.5) return "up";
   if (b.uptime_pct >= 95) return "warn";
   return "down";
 }
 
-const BUCKET_COLOR: Record<DayBucket, string> = {
-  up: "var(--st-up)",
-  warn: "var(--st-warn)",
-  down: "var(--st-down)",
-  none: "var(--st-empty)",
+const BUCKET_STATE: Record<DayBucket, UiState> = {
+  up: "up",
+  warn: "degraded",
+  down: "down",
+  none: "pending",
 };
 
 const BUCKET_WORD: Record<DayBucket, string> = {
@@ -25,7 +28,7 @@ const BUCKET_WORD: Record<DayBucket, string> = {
 };
 
 /** Daily bars are keyed by UTC midnight; format in UTC so the label never slips a day. */
-export function formatBarDay(day: string): string {
+function formatBarDay(day: string): string {
   return new Date(day).toLocaleDateString(undefined, {
     weekday: "short",
     month: "short",
@@ -33,10 +36,6 @@ export function formatBarDay(day: string): string {
     year: "numeric",
     timeZone: "UTC",
   });
-}
-
-function plural(n: number, one: string, many = `${one}s`): string {
-  return `${n} ${n === 1 ? one : many}`;
 }
 
 function useElementWidth<T extends HTMLElement>() {
@@ -54,15 +53,16 @@ function useElementWidth<T extends HTMLElement>() {
 }
 
 /** Smallest day mark, in px. Narrow screens show the most recent days instead of squeezing. */
-const MIN_STRIP_PX = 3;
-const MIN_CELL_PX = 6;
-const CELL_GAP = 2;
-const MAX_CELL_PX = 13;
+const MIN_STRIP_PX = 2.2;
+const MIN_CELL_PX = 7;
+const CELL_GAP = 3;
+const MAX_CELL_PX = 15;
 
 /**
  * Daily uptime history. `strip` draws one mark per day in the page's bar style (bars, ribbon,
- * blocks); `calendar` draws a grid of day squares (3 rows of 30 for 90 days). One focusable
- * element per component: arrow keys walk the days, hover shows the same detail.
+ * blocks); `calendar` draws a grid of days (3 rows of 30 for 90 days). A day's shape carries its
+ * state as well as its colour (`.ps-day` in days.css). One focusable element per
+ * component: arrow keys walk the days, hover shows the same detail.
  */
 export function UptimeBars({
   bars,
@@ -176,9 +176,6 @@ export function UptimeBars({
   const tipLeft = calendar ? `${col * (cell + CELL_GAP) + cell / 2}px` : `${leftPct}%`;
   const tipShift = calendar ? (gridWidth > 0 ? ((col * (cell + CELL_GAP) + cell / 2) / gridWidth) * 100 : 50) : leftPct;
 
-  const cellRadius = style === "signal" ? "50%" : style === "blocks" ? "1px" : "3px";
-  const stripHeight = style === "signal" ? Math.max(10, Math.round(height * 0.55)) : height;
-
   return (
     <div className="min-w-0">
       <div ref={ref} className="relative">
@@ -194,55 +191,28 @@ export function UptimeBars({
           }}
           onBlur={() => setActive(null)}
           onKeyDown={onKey}
-          className="ps-bars relative"
+          className="ps-bars"
+          data-style={calendar ? "calendar" : style}
           style={
             calendar
               ? {
-                  display: "grid",
                   gridTemplateColumns: `repeat(${cols}, ${cell}px)`,
+                  gridAutoRows: cell,
                   gap: CELL_GAP,
                   width: n > 0 ? gridWidth : "100%",
                 }
-              : {
-                  display: "flex",
-                  gap: style === "bars" && n * (MIN_STRIP_PX + 2) - 2 <= width ? 2 : 1,
-                  height: stripHeight,
-                  borderRadius: style === "signal" ? "var(--r-sm)" : undefined,
-                  overflow: style === "signal" ? "hidden" : undefined,
-                }
+              : { gap: style === "signal" ? 0 : style === "bars" && n * (MIN_STRIP_PX + 2) - 2 <= width ? 2 : 1, height }
           }
         >
-          {n === 0 ? (
-            <div
-              className="w-full rounded-[var(--r-sm)]"
-              style={{ height: calendar ? MAX_CELL_PX : "100%", backgroundColor: "var(--st-empty)" }}
+          {shown.map((b, i) => (
+            <span
+              key={b.day}
+              data-day={i}
+              data-bucket={dayBucket(b)}
+              className="ps-day"
+              data-active={i === active ? "" : undefined}
             />
-          ) : (
-            shown.map((b, i) => (
-              <span
-                key={b.day}
-                data-day={i}
-                className="ps-bars__day"
-                data-active={i === active ? "" : undefined}
-                style={
-                  calendar
-                    ? {
-                        width: cell,
-                        height: cell,
-                        borderRadius: cellRadius,
-                        backgroundColor: BUCKET_COLOR[dayBucket(b)],
-                      }
-                    : {
-                        flex: "1 1 0",
-                        minWidth: 0,
-                        height: "100%",
-                        borderRadius: style === "bars" ? "var(--r-sm)" : undefined,
-                        backgroundColor: BUCKET_COLOR[dayBucket(b)],
-                      }
-                }
-              />
-            ))
-          )}
+          ))}
         </div>
 
         {activeBar && (
@@ -255,20 +225,14 @@ export function UptimeBars({
               bottom: calendar ? `calc(100% - ${row * (cell + CELL_GAP)}px + 8px)` : "calc(100% + 8px)",
             }}
           >
-            <div className="font-medium">{formatBarDay(activeBar.day)}</div>
+            <div className="font-semibold">{formatBarDay(activeBar.day)}</div>
             {activeBar.total_checks === 0 ? (
-              <div style={{ color: "var(--p-muted)" }}>No data for this day</div>
+              <div className="pg-muted">No checks on this day</div>
             ) : (
-              <div className="flex items-center gap-2">
-                <span
-                  className="h-2 w-2 shrink-0 rounded-full"
-                  style={{ backgroundColor: BUCKET_COLOR[dayBucket(activeBar)] }}
-                />
-                <span>{BUCKET_WORD[dayBucket(activeBar)]}</span>
-                <span className="pg-num">{activeBar.uptime_pct.toFixed(precision)}%</span>
-                <span style={{ color: "var(--p-muted)" }}>
-                  <span className="pg-num">{activeBar.total_checks.toLocaleString()}</span> checks
-                </span>
+              <div className="pg-num flex items-center gap-2">
+                <StatusGlyph state={BUCKET_STATE[dayBucket(activeBar)]} />
+                {BUCKET_WORD[dayBucket(activeBar)]}, {activeBar.uptime_pct.toFixed(precision)}% of{" "}
+                {plural(activeBar.total_checks, "check")}
               </div>
             )}
           </div>
@@ -284,13 +248,11 @@ export function UptimeBars({
 
       {axis && n > 0 && (
         <div
-          className="mt-1.5 flex justify-between text-[12px]"
-          style={{ color: "var(--p-muted)", width: calendar ? gridWidth : undefined }}
+          className="pg-muted pg-num mt-2 flex justify-between text-[14px]"
+          style={{ width: calendar ? gridWidth : undefined }}
           aria-hidden="true"
         >
-          <span>
-            <span className="pg-num">{days}</span> days ago
-          </span>
+          <span>{days} days ago</span>
           <span>Today</span>
         </div>
       )}

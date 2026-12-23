@@ -2,7 +2,7 @@ import { ArrowRight, CalendarClock, ExternalLink, LogOut, Plus, Search } from "l
 import { type ComponentType, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { type MonitorItem, type StatusPageItem, api } from "../lib/api";
-import { NAV_GROUPS } from "./navigation";
+import { NAV_AREAS } from "./navigation";
 
 interface Command {
   id: string;
@@ -81,14 +81,14 @@ export function CommandPalette({ open, onClose, isServerAdmin, onSignOut }: Comm
         run: go("/maintenance"),
       },
     ];
-    for (const g of NAV_GROUPS) {
-      for (const item of g.items) {
+    for (const area of NAV_AREAS) {
+      for (const item of area.items) {
         if (item.adminOnly && !isServerAdmin) continue;
         list.push({
           id: `nav-${item.to}`,
           group: "Go to",
           label: item.label,
-          hint: g.label,
+          hint: area.items.length > 1 ? area.label : undefined,
           keywords: item.keywords,
           icon: item.icon,
           run: go(item.to),
@@ -178,18 +178,15 @@ export function CommandPalette({ open, onClose, isServerAdmin, onSignOut }: Comm
   return (
     <dialog
       ref={ref}
-      className="pg-dialog pg-command"
+      className="pg-dialog pg-sign pg-command"
       aria-label="Command menu"
       onClose={onClose}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div
-        className="flex items-center gap-3 border-b px-4"
-        style={{ borderColor: "var(--p-line)" }}
-      >
-        <Search className="h-4 w-4 shrink-0" style={{ color: "var(--p-muted)" }} aria-hidden="true" />
+      <div className="flex items-center gap-3 border-b border-[var(--p-line)] px-5">
+        <Search className="h-5 w-5 shrink-0" aria-hidden="true" />
         <input
           ref={inputRef}
           type="text"
@@ -203,8 +200,7 @@ export function CommandPalette({ open, onClose, isServerAdmin, onSignOut }: Comm
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={onKeyDown}
-          className="h-14 min-w-0 flex-1 bg-transparent text-[16px] outline-none"
-          style={{ color: "var(--p-ink)" }}
+          className="h-16 min-w-0 flex-1 bg-transparent text-[19px] font-medium text-[var(--p-ink)] outline-none placeholder:text-[var(--p-muted)]"
           autoComplete="off"
           spellCheck={false}
         />
@@ -220,7 +216,7 @@ export function CommandPalette({ open, onClose, isServerAdmin, onSignOut }: Comm
         className="max-h-[min(420px,60dvh)] overflow-y-auto p-2"
       >
         {filtered.length === 0 && (
-          <p className="px-3 py-6 text-[14px]" style={{ color: "var(--p-muted)" }}>
+          <p className="pg-muted px-3 py-6">
             Nothing matches “{query}”. Try a monitor name, a page or an action.
           </p>
         )}
@@ -254,8 +250,7 @@ export function CommandPalette({ open, onClose, isServerAdmin, onSignOut }: Comm
         })}
       </div>
       <div
-        className="hidden items-center gap-4 border-t px-4 py-2.5 text-[13px] sm:flex"
-        style={{ borderColor: "var(--p-line)", color: "var(--p-muted)" }}
+        className="pg-muted hidden items-center gap-4 border-t border-[var(--p-line)] px-5 py-3 text-[14px] sm:flex"
         aria-hidden="true"
       >
         <span className="flex items-center gap-1.5">
