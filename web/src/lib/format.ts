@@ -89,7 +89,7 @@ export function shortError(raw: string): string {
 
 /** Black or white, whichever reads better on a hex colour (`#rgb` or `#rrggbb`). */
 export function inkOn(hex: string): string {
-  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})/i.exec(hex.trim());
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(hex.trim());
   if (!m) return "#111213";
   const h = m[1].length === 3 ? m[1].replace(/./g, "$&$&") : m[1];
   const [r, g, b] = [0, 2, 4].map((i) => {

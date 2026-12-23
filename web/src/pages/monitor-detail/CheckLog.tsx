@@ -1,7 +1,16 @@
 import { Section } from "../../components/PageHeader";
 import { StatusText, stateLabel } from "../../components/StatusBadge";
 import { formatCount, formatDateTime, formatMs, plural, shortError } from "../../lib/format";
-import { CHECK_STATE, type Check, type Json, numOr, utcStamp } from "./shared";
+import { CHECK_STATE, type Check, type Json, PHASES, numOr, utcStamp } from "./shared";
+
+/** Where a request spent its time: "DNS 15, TCP 27, TLS 51, First byte 87 ms". */
+function phaseSummary(ch: Check): string {
+  const parts = PHASES.flatMap(([key, label]) => {
+    const ms = ch[`${key}_ms`];
+    return ms != null && ms > 0 ? [`${label} ${Math.round(ms)}`] : [];
+  });
+  return parts.length ? `${parts.join(", ")} ms` : "";
+}
 
 /** What a successful result reported besides its latency: size, records, players, certificate. */
 function resultSummary(meta: Json): string {
@@ -60,7 +69,11 @@ export function CheckLog({ checks, heartbeat }: { checks: Check[]; heartbeat: bo
                       {!heartbeat && <td className="cl__region">{ch.region}</td>}
                       {!heartbeat && <td className="pg-num pg-right cl__ms">{formatMs(ch.latency_ms)}</td>}
                       <td className="cl__detail" title={ch.error ?? undefined}>
-                        {ch.error ? shortError(ch.error) : <span className="pg-muted">{resultSummary(ch.metadata ?? {})}</span>}
+                        {ch.error ? shortError(ch.error) : (
+                          <span className="pg-muted">
+                            {[phaseSummary(ch), resultSummary(ch.metadata ?? {})].filter(Boolean).join("; ")}
+                          </span>
+                        )}
                       </td>
                     </tr>
                   );

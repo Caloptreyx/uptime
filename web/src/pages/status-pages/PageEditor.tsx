@@ -140,6 +140,14 @@ export function PageEditor({
       setError(draft.title.trim() ? "Give the page an address." : "Give the page a title.");
       return;
     }
+    const badUrl = [["logo", draft.logo_url] as const, ["favicon", draft.favicon_url] as const].find(
+      ([, url]) => url.trim() !== "" && !URL.canParse(url.trim()),
+    );
+    if (badUrl) {
+      setPart("look");
+      setError(`The ${badUrl[0]} needs a full address, such as https://example.com/${badUrl[0]}.png.`);
+      return;
+    }
     setBusy(true);
     try {
       if (page === null) {

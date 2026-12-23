@@ -305,6 +305,7 @@ function AddProbeDialog({
       <Dialog
         open={open}
         onClose={close}
+        sticky
         title={`Start ${created.worker.name}`}
         description="Run one of these commands on the host. Uptime shows the token this once; a lost token means a new probe."
         width={720}

@@ -189,6 +189,7 @@ function CreateTokenDialog({
       <Dialog
         open={open}
         onClose={close}
+        sticky
         title="Copy the token now"
         description="Uptime shows it this once. Keep it where your other secrets are."
         width={620}

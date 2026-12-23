@@ -1,7 +1,7 @@
 import { Section } from "../../components/PageHeader";
 import { StatusGlyph, StatusText, type UiState, uiState } from "../../components/StatusBadge";
 import type { MonitorDetail, RegionPercentileRow, WorkerItem } from "../../lib/api";
-import { formatDateTime, formatMs, formatPct, shortError } from "../../lib/format";
+import { formatCount, formatDateTime, formatMs, formatPct, shortError } from "../../lib/format";
 import { relativeTime } from "../../lib/time";
 import { type Check, PHASES, type RegionState, expectedRegions, uptimeTone } from "./shared";
 
@@ -127,6 +127,10 @@ function Region({
           </div>
         ))}
         <div>
+          <dt>Checks</dt>
+          <dd>{formatCount(figures?.checks_24h)}</dd>
+        </div>
+        <div>
           <dt>Checked</dt>
           <dd title={state ? formatDateTime(state.last_checked_at) : undefined}>
             {state ? relativeTime(state.last_checked_at) : "n/a"}
@@ -164,7 +168,7 @@ function CheckRoute({ check: ch, state, longest }: { check: Check; state: UiStat
             className="cr__leg"
             style={{ flexGrow: Math.max(rest, 1), "--leg": phases.length ? "var(--mon-ph-rest)" : "var(--p-ink)" } as React.CSSProperties}
           >
-            <span>{phases.length ? `Body ${Math.round(rest)}` : ""}</span>
+            <span>{phases.length > 0 && rest > ch.latency_ms * 0.12 && `Body ${Math.round(rest)}`}</span>
           </span>
         )}
         <span className="cr__end">

@@ -11,7 +11,7 @@ import { PageHeader, Section } from "../components/PageHeader";
 import { StatusBadge, StatusGlyph, type UiState, stateLabel, uiState } from "../components/StatusBadge";
 import { UptimeBars } from "../components/UptimeBars";
 import { type DailyUptimeBar, type MonitorDetail, type MonitorItem, type WorkerItem, api } from "../lib/api";
-import { capitalize, formatCount, formatDateTime, formatPct, plural, shortError } from "../lib/format";
+import { capitalize, formatCount, formatDateTime, formatMs, formatPct, plural, shortError } from "../lib/format";
 import { useMonitorData } from "../lib/monitor-data";
 import { groupMonitors } from "../lib/monitor-groups";
 import { getMonitorTypeMeta } from "../lib/monitor-types";
@@ -387,16 +387,16 @@ function Figures({ detail: d, latest }: { detail: MonitorDetail; latest: Json })
   const checks = d.region_percentiles.reduce((sum, r) => sum + r.checks_24h, 0);
   const pct = (v: number | null): [string, string] => (v == null ? ["n/a", ""] : [v.toFixed(2), "%"]);
   const players = typeof latest.players_online === "number" ? latest.players_online : null;
-  const figures: Array<[string, [string, string], string?]> = [
+  const figures: Array<[label: string, value: [string, string], tone?: string, note?: string]> = [
     ["Uptime, 24 hours", pct(d.uptime_24h), uptimeTone(d.uptime_24h)],
     ["Uptime, 30 days", pct(d.uptime_30d), uptimeTone(d.uptime_30d)],
     ...(heartbeat
       ? []
       : ([
-          ["Median response", msParts(d.p50_latency_24h)],
-          ["90% are under", msParts(d.p90_latency_24h)],
+          ["Median response", msParts(d.p50_latency_24h), undefined, `${formatMs(d.avg_latency_24h)} on average`],
+          ["90% are under", msParts(d.p90_latency_24h), undefined, `95% under ${formatMs(d.p95_latency_24h)}`],
           ["99% are under", msParts(d.p99_latency_24h)],
-        ] as Array<[string, [string, string]]>)),
+        ] as typeof figures)),
     ...(players != null
       ? ([["Players online", [formatCount(players), typeof latest.players_max === "number" ? `of ${formatCount(latest.players_max)}` : ""]]] as Array<
           [string, [string, string]]
@@ -406,9 +406,12 @@ function Figures({ detail: d, latest }: { detail: MonitorDetail; latest: Json })
   ];
   return (
     <dl className="mb-figs">
-      {figures.map(([label, [value, unit], tone]) => (
+      {figures.map(([label, [value, unit], tone, note]) => (
         <div key={label} className="pg-fig flex flex-col-reverse justify-end">
-          <dt className="pg-fig__label">{label}</dt>
+          <dt className="pg-fig__label">
+            {label}
+            {note && <span className="block">{note}</span>}
+          </dt>
           <dd className="pg-fig__value" style={tone ? { color: tone } : undefined}>
             {value}
             {unit && <span className="pg-unit">{unit}</span>}
@@ -448,7 +451,7 @@ function NinetyDays({ bars, name }: { bars: DailyUptimeBar[]; name: string }) {
         {checked.length === 0 ? (
           <p>Waiting for the first check results.</p>
         ) : (
-          <UptimeBars bars={days} barStyle="bars" barDays={90} precision={2} label={name} height={56} axis />
+          <UptimeBars bars={days} barStyle="bars" barDays={90} precision={2} label={name} height={56} axis detailed />
         )}
       </div>
     </Section>

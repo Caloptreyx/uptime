@@ -1,15 +1,16 @@
 import { type KeyboardEvent as ReactKeyboardEvent, useLayoutEffect, useRef, useState } from "react";
 import { StatusGlyph, type UiState } from "./StatusBadge";
 import type { DailyUptimeBar } from "../lib/api";
-import { plural } from "../lib/format";
+import { formatCount, formatMs, plural } from "../lib/format";
 import "../styles/days.css";
 
 type DayBucket = "up" | "warn" | "down" | "none";
 
-function dayBucket(b: DailyUptimeBar): DayBucket {
+/** Status pages mark a day below 99.5% and 95%; the dashboard is stricter, at 99.9% and 99%. */
+function dayBucket(b: DailyUptimeBar, detailed: boolean): DayBucket {
   if (b.total_checks === 0) return "none";
-  if (b.uptime_pct >= 99.5) return "up";
-  if (b.uptime_pct >= 95) return "warn";
+  if (b.uptime_pct >= (detailed ? 99.9 : 99.5)) return "up";
+  if (b.uptime_pct >= (detailed ? 99 : 95)) return "warn";
   return "down";
 }
 
@@ -73,6 +74,7 @@ export function UptimeBars({
   height = 24,
   variant = "strip",
   axis = false,
+  detailed = false,
 }: {
   bars: DailyUptimeBar[];
   barStyle: string;
@@ -82,6 +84,8 @@ export function UptimeBars({
   height?: number;
   variant?: "strip" | "calendar";
   axis?: boolean;
+  /** For the dashboard: stricter day marks, and failures and response time in the tip. */
+  detailed?: boolean;
 }) {
   const [ref, width] = useElementWidth<HTMLDivElement>();
   const [active, setActive] = useState<number | null>(null);
@@ -120,7 +124,7 @@ export function UptimeBars({
   for (const b of shown) {
     checks += b.total_checks;
     upChecks += b.up_checks;
-    const k = dayBucket(b);
+    const k = dayBucket(b, detailed);
     if (k === "down") outageDays += 1;
     else if (k === "warn") degradedDays += 1;
   }
@@ -208,7 +212,7 @@ export function UptimeBars({
             <span
               key={b.day}
               data-day={i}
-              data-bucket={dayBucket(b)}
+              data-bucket={dayBucket(b, detailed)}
               className="ps-day"
               data-active={i === active ? "" : undefined}
             />
@@ -230,9 +234,14 @@ export function UptimeBars({
               <div className="pg-muted">No checks on this day</div>
             ) : (
               <div className="pg-num flex items-center gap-2">
-                <StatusGlyph state={BUCKET_STATE[dayBucket(activeBar)]} />
-                {BUCKET_WORD[dayBucket(activeBar)]}, {activeBar.uptime_pct.toFixed(precision)}% of{" "}
+                <StatusGlyph state={BUCKET_STATE[dayBucket(activeBar, detailed)]} />
+                {BUCKET_WORD[dayBucket(activeBar, detailed)]}, {activeBar.uptime_pct.toFixed(precision)}% of{" "}
                 {plural(activeBar.total_checks, "check")}
+              </div>
+            )}
+            {detailed && activeBar.total_checks > 0 && (
+              <div className="pg-num">
+                {formatCount(activeBar.down_checks)} failed, {formatMs(activeBar.avg_latency_ms)} on average
               </div>
             )}
           </div>

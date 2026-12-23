@@ -58,6 +58,7 @@ export function ReceiverDialog({
       <Dialog
         open={open}
         onClose={close}
+        sticky
         title="Copy the token now"
         description={`Uptime shows it once. In AlertManager, point a webhook config at the URL and send the token of ${created.integration.name} in the Authorization header.`}
         width={680}

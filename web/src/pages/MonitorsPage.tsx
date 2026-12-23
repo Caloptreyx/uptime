@@ -430,7 +430,7 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
               </div>
               <button
                 type="button"
-                className="pg-btn pg-btn--secondary lg:hidden"
+                className="pg-btn pg-btn--secondary xl:hidden"
                 aria-expanded={filtersOpen}
                 aria-controls="monitor-facets"
                 onClick={() => setFiltersOpen((v) => !v)}
