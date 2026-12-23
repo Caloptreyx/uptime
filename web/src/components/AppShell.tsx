@@ -203,13 +203,13 @@ function Shell({ me, liveConnected, onRefreshMe, onSwitchOrg, children }: AppShe
           </nav>
           <div className="flex-1" />
           <span
-            className="pg-live max-sm:hidden"
+            className="pg-live"
             data-live={liveConnected}
             role="status"
             title={liveConnected ? "Results arrive as they are checked" : "Live updates stopped. Reconnecting."}
           >
             <span className="pg-live__dot" aria-hidden="true" />
-            {liveConnected ? "Live" : "Reconnecting"}
+            <span className="max-sm:sr-only">{liveConnected ? "Live" : "Reconnecting"}</span>
           </span>
           <button
             type="button"

@@ -1,5 +1,6 @@
 import { ExternalLink } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useConfirm } from "../../components/Confirm";
 import { StatusText } from "../../components/StatusBadge";
 import {
@@ -75,6 +76,7 @@ export function PageEditor({
   const [live, setLive] = useState<PublicStatusPayload | null>(null);
   const [wide, setWide] = useState(() => window.matchMedia(WIDE).matches);
   const [ask, confirmDialog] = useConfirm();
+  const navigate = useNavigate();
 
   useEffect(() => {
     const mq = window.matchMedia(WIDE);
@@ -118,18 +120,37 @@ export function PageEditor({
   const sectionsDirty = page !== null && savedSections !== null && !same(sections, savedSections);
   const dirty = page === null ? draft.title !== "" || slug !== "" : pageDirty || sectionsDirty;
 
-  const close = () => {
+  const leave = (go: () => void) => {
     if (!dirty) {
-      onClose();
+      go();
       return;
     }
     ask({
       title: page ? "Discard your changes?" : "Discard this page?",
       body: "What you changed here is not saved yet.",
       action: "Discard changes",
-      run: async () => onClose(),
+      run: async () => go(),
     });
   };
+
+  // Links elsewhere in the dashboard, and closing the tab, would drop the draft without a word.
+  useEffect(() => {
+    if (!dirty) return;
+    const onClick = (e: MouseEvent) => {
+      const link = (e.target as Element).closest<HTMLAnchorElement>("a[href]");
+      if (!link || link.target === "_blank" || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      leave(() => navigate(link.pathname + link.search));
+    };
+    const onUnload = (e: BeforeUnloadEvent) => e.preventDefault();
+    document.addEventListener("click", onClick, true);
+    window.addEventListener("beforeunload", onUnload);
+    return () => {
+      document.removeEventListener("click", onClick, true);
+      window.removeEventListener("beforeunload", onUnload);
+    };
+  });
 
   const save = async (e: FormEvent) => {
     e.preventDefault();
@@ -212,7 +233,7 @@ export function PageEditor({
             </a>
           )}
         </div>
-        <button type="button" onClick={close} className="pg-btn pg-btn--secondary">
+        <button type="button" onClick={() => leave(onClose)} className="pg-btn pg-btn--secondary">
           {page ? "Back to all pages" : "Cancel"}
         </button>
       </header>

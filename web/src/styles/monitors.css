@@ -167,9 +167,12 @@
   white-space: nowrap;
 }
 
+/* One line: a tag that does not fit wraps out of sight instead of being cut */
 .ml-meta {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px 10px;
+  height: 21px;
   overflow: hidden;
   font-size: 14px;
   color: var(--p-muted);
