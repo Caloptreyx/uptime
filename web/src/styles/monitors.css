@@ -141,8 +141,14 @@
   white-space: nowrap;
 }
 
+/* The rule belongs to the row: the first cell is a flex box and would draw its own 1px off */
 .ml-table tbody tr {
+  border-top: 1px solid var(--p-line);
   cursor: pointer;
+}
+
+.ml-table tbody td {
+  border-top: 0;
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -167,11 +173,12 @@
   white-space: nowrap;
 }
 
-/* One line: the kind and the tags share it, and shorten with an ellipsis when it is tight */
+/* One line: the kind gives way to the first tag; "+3" counts the other tags, all in the title */
 .ml-meta {
   display: flex;
   gap: 10px;
   min-width: 0;
+  overflow: hidden;
   font-size: 14px;
   color: var(--p-muted);
   white-space: nowrap;
@@ -183,12 +190,22 @@
   text-overflow: ellipsis;
 }
 
+.ml-meta > :first-child:not(:only-child) {
+  flex-shrink: 4;
+}
+
 .ml-tag {
   display: inline-block;
   width: 8px;
   height: 8px;
   margin-right: 6px;
   border-radius: 99px;
+}
+
+@media (max-width: 360px) {
+  .ml-meta > :not(:first-child) {
+    display: none;
+  }
 }
 
 .ml-act {

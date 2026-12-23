@@ -210,7 +210,7 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
             </Link>
             <span className="ml-meta" title={[getMonitorTypeMeta(m.monitor_type).label, ...m.tags].join(", ")}>
               <span>{getMonitorTypeMeta(m.monitor_type).label}</span>
-              {m.tags.map((t) => (
+              {m.tags.slice(0, 1).map((t) => (
                 <span key={t}>
                   <span
                     className="ml-tag"
@@ -220,6 +220,7 @@ export function MonitorsPage({ liveTick }: { liveTick: number }) {
                   {t}
                 </span>
               ))}
+              {m.tags.length > 1 && <span className="shrink-0">+{m.tags.length - 1}</span>}
             </span>
           </span>
         </td>
