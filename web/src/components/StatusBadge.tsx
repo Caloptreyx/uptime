@@ -44,95 +44,58 @@ export const STATE_RANK: Record<UiState, number> = {
   paused: 5,
 };
 
-/** A 10px shape per state: circle, triangle, diamond, ring, pause bars, dashed ring. */
-export function StatusGlyph({ state, size = 10 }: { state: UiState; size?: number }) {
-  const common = {
-    width: size,
-    height: size,
-    viewBox: "0 0 10 10",
-    "aria-hidden": true as const,
-    className: "shrink-0",
-    style: { color: `var(--st-${cssState(state)})` },
-  };
-  switch (state) {
-    case "up":
-      return (
-        <svg {...common}>
-          <circle cx="5" cy="5" r="4" fill="currentColor" />
-        </svg>
-      );
-    case "degraded":
-      return (
-        <svg {...common}>
-          <path d="M5 0.8 9.6 9.2H0.4Z" fill="currentColor" />
-        </svg>
-      );
-    case "down":
-      return (
-        <svg {...common}>
-          <path d="M5 0.3 9.7 5 5 9.7 0.3 5Z" fill="currentColor" />
-        </svg>
-      );
-    case "maintenance":
-      return (
-        <svg {...common}>
-          <circle cx="5" cy="5" r="3.4" fill="none" stroke="currentColor" strokeWidth="1.8" />
-        </svg>
-      );
-    case "paused":
-      return (
-        <svg {...common}>
-          <rect x="1.6" y="1" width="2.4" height="8" rx="0.4" fill="currentColor" />
-          <rect x="6" y="1" width="2.4" height="8" rx="0.4" fill="currentColor" />
-        </svg>
-      );
-    default:
-      return (
-        <svg {...common}>
-          <circle cx="5" cy="5" r="3.6" fill="none" stroke="currentColor" strokeWidth="1.4" strokeDasharray="2 1.6" />
-        </svg>
-      );
-  }
-}
-
-function cssState(state: UiState): string {
-  switch (state) {
-    case "degraded":
-      return "warn";
-    case "maintenance":
-      return "info";
-    case "paused":
-    case "pending":
-      return "paused";
-    default:
-      return state;
-  }
-}
-
-/** Glyph and word, inline text: for lists, tiles and headers. */
-export function StatusText({ state, label }: { state: UiState; label?: string }) {
+/**
+ * A shape per state: disc, triangle, crossed-out square, ring, pause bars, dashed ring. Takes the
+ * state's colour, or the text colour inside a solid badge.
+ */
+export function StatusGlyph({ state, size = 11 }: { state: UiState; size?: number }) {
   return (
-    <span className="pg-state" data-state={state}>
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 12 12"
+      aria-hidden="true"
+      className="pg-glyph shrink-0"
+      data-state={state}
+      fill="none"
+      stroke="currentColor"
+    >
+      {GLYPH[state]}
+    </svg>
+  );
+}
+
+const GLYPH: Record<UiState, React.ReactNode> = {
+  up: <circle cx="6" cy="6" r="5.5" fill="currentColor" stroke="none" />,
+  degraded: <path d="M6 .8 11.8 11.2H.2Z" fill="currentColor" stroke="none" />,
+  down: (
+    <path
+      fill="currentColor"
+      stroke="none"
+      fillRule="evenodd"
+      d="M1.5.5h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1Zm2.6 2.2L2.7 4.1 4.6 6 2.7 7.9l1.4 1.4L6 7.4l1.9 1.9 1.4-1.4L7.4 6l1.9-1.9-1.4-1.4L6 4.6Z"
+    />
+  ),
+  maintenance: <circle cx="6" cy="6" r="4.3" strokeWidth="2.4" />,
+  paused: <path d="M3.4 1v10M8.6 1v10" strokeWidth="2.8" />,
+  pending: <circle cx="6" cy="6" r="4.8" strokeWidth="1.7" strokeDasharray="2.4 1.8" />,
+};
+
+/** Glyph and word, inline text: for lists and headers. */
+export function StatusText({ state, label, className = "" }: { state: UiState; label?: string; className?: string }) {
+  return (
+    <span className={`pg-state ${className}`} data-state={state}>
       <StatusGlyph state={state} />
       {label ?? LABELS[state]}
     </span>
   );
 }
 
-/** Boxed status pill: for page headers and table cells that need a stronger mark. */
-export function StatusBadge({
-  status,
-  paused,
-  label,
-}: {
-  status: string;
-  paused?: boolean;
-  label?: string;
-}) {
-  const state = uiState(status, paused);
+/** Solid state plate: for the states that need a reader. */
+export function StatusBadge({ state, label }: { state: UiState; label?: string }) {
   return (
     <span className="pg-badge" data-state={state}>
-      <StatusGlyph state={state} size={9} />
+      <StatusGlyph state={state} />
       {label ?? LABELS[state]}
     </span>
   );

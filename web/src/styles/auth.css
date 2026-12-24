@@ -1,0 +1,149 @@
+/* Sign in, sign up, reset: the sign names the step, the form stands beside it */
+.au {
+  display: grid;
+  min-height: 100dvh;
+  background-color: var(--p-surface);
+}
+
+.au__sign {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  padding: 20px clamp(20px, 4vw, 56px) 26px;
+  background-color: var(--p-action);
+  color: var(--p-action-ink);
+}
+
+.au__brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 21px;
+  font-weight: 700;
+}
+
+/* The mark inverts on its own colour */
+.au__brand rect {
+  fill: var(--p-action-ink);
+}
+
+.au__brand path {
+  stroke: var(--p-action);
+}
+
+.au__title {
+  font-size: clamp(46px, 8.6vw, 128px);
+  font-stretch: 72%;
+  font-weight: 800;
+  line-height: 0.9;
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+
+.au__lede {
+  max-width: 46ch;
+  margin-top: 14px;
+  font-size: 17px;
+  font-weight: 540;
+}
+
+/* What the product does, as four stops */
+.au__line {
+  display: none;
+}
+
+.au__form {
+  display: grid;
+  padding: 28px clamp(20px, 5vw, 72px) 48px;
+}
+
+.au__column {
+  width: 100%;
+  max-width: 420px;
+}
+
+.au__footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px 24px;
+  margin-top: 24px;
+  padding-top: 18px;
+  border-top: 1px solid var(--p-line);
+}
+
+.au__or {
+  padding-top: 14px;
+  color: var(--p-muted);
+}
+
+@media (max-width: 899px) {
+  .au {
+    grid-template-rows: auto 1fr;
+  }
+
+  .au__column {
+    margin-inline: auto;
+  }
+}
+
+@media (min-width: 900px) {
+  .au {
+    grid-template-columns: minmax(0, 11fr) minmax(0, 9fr);
+  }
+
+  .au__sign {
+    justify-content: space-between;
+    padding-block: 36px 44px;
+  }
+
+  .au__lede {
+    margin-top: 22px;
+    font-size: 19px;
+  }
+
+  .au__form {
+    align-items: center;
+  }
+
+  .au__line {
+    display: flex;
+  }
+
+  .au__line > li {
+    position: relative;
+    flex: 1;
+    padding-top: 32px;
+    font-weight: 640;
+  }
+
+  .au__line > li:last-child {
+    flex: 0 0 auto;
+  }
+
+  .au__line > li::before {
+    content: "";
+    position: absolute;
+    top: 7px;
+    right: 0;
+    left: 0;
+    height: 8px;
+    background-color: var(--p-action-ink);
+  }
+
+  .au__line > li:last-child::before {
+    display: none;
+  }
+
+  .au__line > li::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 22px;
+    height: 22px;
+    border: 5px solid var(--p-action-ink);
+    border-radius: 99px;
+    background-color: var(--p-action);
+  }
+}

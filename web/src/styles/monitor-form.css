@@ -1,0 +1,137 @@
+/* Add or edit a monitor: five stops on one line, and a board that reads the setup back */
+.mf {
+  display: grid;
+  gap: 28px 40px;
+}
+
+@media (min-width: 1100px) {
+  .mf {
+    grid-template-columns: minmax(0, 1fr) 340px;
+    align-items: start;
+  }
+
+  .mf-ticket {
+    position: sticky;
+    top: 84px;
+  }
+}
+
+.mf-ticket {
+  padding: 0 24px 22px;
+}
+
+.mf-ticket::before {
+  margin: 0 -24px 22px;
+}
+
+.mf-stop {
+  position: relative;
+  padding: 0 0 34px 52px;
+}
+
+.mf-stop:last-child {
+  padding-bottom: 0;
+}
+
+/* The line runs behind the numbers and ends at the last stop */
+.mf-stop:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  top: 16px;
+  bottom: -16px;
+  left: 13px;
+  width: 6px;
+  background-color: var(--p-ink);
+}
+
+.mf-stop__n {
+  position: absolute;
+  top: -4px;
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 4px solid var(--p-ink);
+  border-radius: 999px;
+  background-color: var(--p-surface);
+  font-weight: 720;
+  font-variant-numeric: tabular-nums;
+}
+
+.mf-stop:focus-within .mf-stop__n {
+  background-color: #ffd21f;
+  color: #111213;
+}
+
+.mf-stop:has([aria-invalid="true"]) .mf-stop__n {
+  border-color: var(--st-down);
+  background-color: var(--st-down);
+  color: var(--st-on);
+}
+
+@media (max-width: 639px) {
+  .mf-stop {
+    padding-left: 0;
+  }
+
+  .mf-stop::before {
+    display: none;
+  }
+
+  .mf-stop__n {
+    position: static;
+    float: left;
+    margin-right: 12px;
+  }
+
+  .mf-stop h2 {
+    min-height: 32px;
+    padding-top: 4px;
+  }
+}
+
+.mf-kinds {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 20px 16px;
+}
+
+.mf-kinds__family {
+  padding: 0 8px 6px;
+  color: var(--p-muted);
+}
+
+.mf-kind {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 8px;
+  border-radius: 99px 10px 10px 99px;
+  font-weight: 600;
+  line-height: 1.15;
+  cursor: pointer;
+}
+
+.mf-kind:has(:checked) {
+  background-color: var(--p-action);
+  color: var(--p-action-ink);
+}
+
+.mf-kind:has(:checked) .pg-bullet {
+  background-color: #111213;
+  color: #ffffff;
+}
+
+.mf-kind:has(:focus-visible) {
+  outline: 3px solid var(--p-focus);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .mf-kind:not(:has(:checked)):hover {
+    background-color: var(--p-hover);
+  }
+}

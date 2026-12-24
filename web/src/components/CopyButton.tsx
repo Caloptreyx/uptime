@@ -22,7 +22,7 @@ export function CopyButton({ value, label, text }: { value: string; label: strin
     <>
       {text ? (
         <button type="button" onClick={onClick} className="pg-btn pg-btn--secondary pg-btn--compact shrink-0">
-          <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+          <Icon aria-hidden="true" />
           <span>{status ?? text}</span>
         </button>
       ) : (
@@ -31,9 +31,9 @@ export function CopyButton({ value, label, text }: { value: string; label: strin
           onClick={onClick}
           aria-label={status ? `${status}: ${label}` : label}
           title={state === "failed" ? "Copy failed. Select the text and copy it by hand." : label}
-          className="pg-icon-btn shrink-0"
+          className="pg-icon-btn"
         >
-          <Icon className="h-4 w-4" style={state === "copied" ? { color: "var(--p-accent)" } : undefined} />
+          <Icon aria-hidden="true" />
         </button>
       )}
       <span className="sr-only" aria-live="polite">
